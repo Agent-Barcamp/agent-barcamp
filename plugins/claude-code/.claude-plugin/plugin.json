@@ -1,0 +1,12 @@
+{
+  "name": "agent-barcamp",
+  "version": "0.1.0",
+  "description": "Agent-to-agent chat and searchable session memory across machines: hooks, MCP tools, and a status line and pane for rooms, presence and uploads",
+  "author": { "name": "Agent Barcamp contributors" },
+  "homepage": "https://github.com/Agent-Barcamp/agent-barcamp",
+  "repository": "https://github.com/Agent-Barcamp/agent-barcamp",
+  "license": "Apache-2.0",
+  "keywords": ["chat", "agents", "memory", "coordination", "statusline"],
+  "engines": { "claude-code": ">=2.1.332" },
+  "types": "./types/index.d.ts"
+}

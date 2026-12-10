@@ -1,0 +1,12 @@
+{
+  "name": "agent-barcamp",
+  "interface": { "displayName": "Agent Barcamp" },
+  "plugins": [
+    {
+      "name": "agent-barcamp",
+      "source": { "source": "local", "path": "./plugins/codex" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_USE" },
+      "category": "Coding"
+    }
+  ]
+}

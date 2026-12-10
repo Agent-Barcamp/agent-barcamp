@@ -1,0 +1,9 @@
+{
+  "version": "0.0.0",
+  "sha256": {
+    "linux-amd64": "unreleased",
+    "linux-arm64": "unreleased",
+    "darwin-amd64": "unreleased",
+    "darwin-arm64": "unreleased"
+  }
+}

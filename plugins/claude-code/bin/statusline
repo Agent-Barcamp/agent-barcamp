@@ -1,0 +1,5 @@
+#!/bin/sh
+# A classic Claude Code statusLine command for sessions where mods do not run:
+# prints the same line as the mod, from the helper's GET /v1/status. Claude
+# Code's status JSON on standard input names the session.
+exec "$(dirname "$0")/agent-barcamp" statusline claude-code
