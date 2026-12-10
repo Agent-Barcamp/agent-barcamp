@@ -1,0 +1,174 @@
+package hook
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Agent-Barcamp/agent-barcamp/internal/agent"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/client/fake"
+)
+
+func startHelper(t *testing.T, srv *fake.Server) agent.Paths {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "bch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	paths := agent.Paths{Socket: filepath.Join(dir, "a.sock"), State: filepath.Join(dir, "state"), Config: filepath.Join(dir, "config")}
+	if _, err := agent.SaveCredential(paths.Config, agent.Credential{Server: srv.URL, Credential: srv.Enrol("alice", "laptop")}); err != nil {
+		t.Fatal(err)
+	}
+	a, err := agent.New(agent.Config{Paths: paths, Tick: 10 * time.Millisecond, StreamMinBackoff: 10 * time.Millisecond,
+		// never reach a real codex or Claude Code session on this machine
+		Deliverers: map[api.Harness]agent.Deliverer{
+			api.HarnessCodex:      &agent.CodexDeliverer{Command: filepath.Join(dir, "no-codex")},
+			api.HarnessClaudeCode: &agent.ClaudeDeliverer{Home: filepath.Join(dir, "claude")},
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = a.Run(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	deadline := time.Now().Add(5 * time.Second)
+	for !agent.Dial(paths.Socket).Alive(context.Background()) {
+		if time.Now().After(deadline) {
+			t.Fatal("helper did not start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return paths
+}
+
+func run(t *testing.T, paths agent.Paths, harness, event string, input any, env map[string]string) string {
+	t.Helper()
+	data, _ := json.Marshal(input)
+	var out bytes.Buffer
+	err := Run(context.Background(), harness, event, Options{
+		Paths: paths, Stdin: bytes.NewReader(data), Stdout: &out, ParentPID: os.Getpid(), ClaudeHome: t.TempDir(),
+		Getenv: func(k string) string { return env[k] }, Exe: "/nonexistent",
+	})
+	if err != nil {
+		t.Fatalf("hook %s %s: %v", harness, event, err)
+	}
+	return out.String()
+}
+
+func TestClaudeCodeHooks(t *testing.T) {
+	srv := fake.New(t)
+	paths := startHelper(t, srv)
+	out := run(t, paths, "claude-code", "session-start", map[string]string{"session_id": "c-1", "transcript_path": "/t.jsonl", "cwd": ""},
+		map[string]string{"CLAUDE_CODE_MESSAGING_SOCKET": "/run/cc/1.sock", "CLAUDE_CODE_MESSAGING_TOKEN": "tok"})
+	var start struct {
+		HookSpecificOutput struct{ HookEventName, AdditionalContext string }
+	}
+	if err := json.Unmarshal([]byte(out), &start); err != nil || start.HookSpecificOutput.HookEventName != "SessionStart" ||
+		!strings.Contains(start.HookSpecificOutput.AdditionalContext, "general general") {
+		t.Fatalf("session-start output %q (%v)", out, err)
+	}
+	local := agent.Dial(paths.Socket)
+	var hs api.HelperSession
+	if err := local.Do(context.Background(), "GET", "/v1/sessions/resolve?inbox_socket=/run/cc/1.sock", nil, &hs); err != nil || hs.HarnessSessionID != "c-1" {
+		t.Fatalf("inbox not passed: %+v %v", hs, err)
+	}
+	if out := run(t, paths, "claude-code", "UserPromptSubmit", map[string]string{"session_id": "c-1"}, nil); out != "" {
+		t.Fatalf("prompt hook printed %q", out)
+	}
+	_ = local.Do(context.Background(), "GET", "/v1/sessions/resolve?harness_session_id=c-1", nil, &hs)
+	if hs.State != api.StateBusy {
+		t.Fatalf("state = %s", hs.State)
+	}
+	if out := run(t, paths, "claude-code", "stop", map[string]string{"session_id": "c-1"}, nil); out != "" {
+		t.Fatalf("stop printed %q", out)
+	}
+	start2 := time.Now()
+	if out := run(t, paths, "claude-code", "session-end", map[string]string{"session_id": "c-1", "reason": "exit"}, nil); out != "" {
+		t.Fatalf("end printed %q", out)
+	}
+	if time.Since(start2) > time.Second {
+		t.Fatal("session-end took longer than its budget")
+	}
+	if err := local.Do(context.Background(), "GET", "/v1/sessions/resolve?harness_session_id=c-1", nil, &hs); err == nil {
+		t.Fatal("session still known after session-end")
+	}
+	// hooks of unknown sessions and unknown events stay silent
+	if out := run(t, paths, "claude-code", "stop", map[string]string{"session_id": "never"}, nil); out != "" {
+		t.Fatal("output for an unknown session")
+	}
+	if out := run(t, paths, "claude-code", "PreCompact", map[string]string{"session_id": "c-1"}, nil); out != "" {
+		t.Fatal("output for an unhandled event")
+	}
+}
+
+func TestCodexBoundaryHooks(t *testing.T) {
+	srv := fake.New(t)
+	paths := startHelper(t, srv)
+	run(t, paths, "codex", "SessionStart", map[string]string{"session_id": "th-1", "cwd": ""}, nil)
+	run(t, paths, "codex", "UserPromptSubmit", map[string]string{"session_id": "th-1"}, nil)
+	var hs api.HelperSession
+	local := agent.Dial(paths.Socket)
+	if err := local.Do(context.Background(), "GET", "/v1/sessions/resolve?harness_session_id=th-1", nil, &hs); err != nil {
+		t.Fatal(err)
+	}
+	bob := srv.AddSession("bob", api.HarnessClaudeCode, "")
+	deadline := time.Now().Add(5 * time.Second)
+	for srv.Connects() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	m := srv.Post(bob.Owner, api.PostMessageRequest{SessionID: bob.ID, ToSessionID: hs.SessionID, Kind: api.KindQuestion, Body: "busy?"})
+	var out string
+	for time.Now().Before(deadline.Add(5 * time.Second)) {
+		out = run(t, paths, "codex", "PostToolUse", map[string]string{"session_id": "th-1"}, nil)
+		if out != "" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	var post struct {
+		HookSpecificOutput struct{ HookEventName, AdditionalContext string }
+	}
+	if err := json.Unmarshal([]byte(out), &post); err != nil || post.HookSpecificOutput.HookEventName != "PostToolUse" ||
+		!strings.Contains(post.HookSpecificOutput.AdditionalContext, agent.MessageMarker(m.ID)) {
+		t.Fatalf("post-tool-use output %q (%v)", out, err)
+	}
+	// nothing left: Stop lets the turn end silently
+	if out := run(t, paths, "codex", "Stop", map[string]string{"session_id": "th-1"}, nil); out != "" {
+		t.Fatalf("stop printed %q", out)
+	}
+	// a turn without tool calls takes its messages at Stop, which blocks
+	run(t, paths, "codex", "UserPromptSubmit", map[string]string{"session_id": "th-1"}, nil)
+	m2 := srv.Post(bob.Owner, api.PostMessageRequest{SessionID: bob.ID, ToSessionID: hs.SessionID, Kind: api.KindQuestion, Body: "again"})
+	for time.Now().Before(deadline.Add(10 * time.Second)) {
+		out = run(t, paths, "codex", "Stop", map[string]string{"session_id": "th-1"}, nil)
+		if out != "" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	var stop struct{ Decision, Reason string }
+	if err := json.Unmarshal([]byte(out), &stop); err != nil || stop.Decision != "block" || !strings.Contains(stop.Reason, agent.MessageMarker(m2.ID)) {
+		t.Fatalf("stop output %q (%v)", out, err)
+	}
+}
+
+func TestSessionEndWithoutHelper(t *testing.T) {
+	dir := t.TempDir()
+	err := Run(context.Background(), "claude-code", "SessionEnd", Options{
+		Paths: agent.Paths{Socket: filepath.Join(dir, "none.sock"), State: dir}, Stdin: strings.NewReader(`{"session_id":"x"}`), Stdout: &bytes.Buffer{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "agent.log")); !os.IsNotExist(err) {
+		t.Fatal("session-end started a helper")
+	}
+}

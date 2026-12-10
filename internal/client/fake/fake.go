@@ -1,0 +1,690 @@
+// Package fake is an in-memory fake of the Agent Barcamp server API for
+// tests of the helper, the MCP server and other clients. It implements the
+// endpoints of docs/api.md that workstations use, with the delivery rules of
+// the real server, and lets a test drop streams, expire cursors and post as
+// other sessions.
+package fake
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
+)
+
+// Server is the fake. Its exported methods are safe for concurrent use.
+type Server struct {
+	URL string
+	srv *httptest.Server
+
+	mu           sync.Mutex
+	config       api.ServerConfig
+	devAuth      bool
+	oidcTokens   map[string]string // access token -> person
+	workstations map[string]*workstation
+	credentials  map[string]string // credential -> workstation id
+	sessions     map[string]*api.Session
+	sessionWS    map[string]string // session id -> workstation id
+	rooms        map[string]*api.Room
+	roomKeys     map[string]string          // kind/key -> room id
+	members      map[string]map[string]bool // room id -> session ids
+	messages     map[string]*api.Message
+	events       []api.Event
+	seq          int64
+	replayFloor  int64
+	idempotency  map[string]api.Message
+	acks         []api.AckDeliveryRequest
+	acked        map[string]bool // message|session
+	updates      map[string]int  // session id -> PATCH count
+	subs         map[*subscriber]struct{}
+	connects     int
+	lastEventIDs []string
+	next         int
+	notify       chan struct{}
+}
+
+type workstation struct {
+	id, name, person string
+	created          time.Time
+}
+
+type subscriber struct {
+	ws     string
+	cancel chan struct{}
+}
+
+// New starts a fake server with dev auth on; it stops when the test ends.
+func New(t testing.TB) *Server {
+	s := &Server{
+		devAuth:      true,
+		oidcTokens:   map[string]string{},
+		workstations: map[string]*workstation{},
+		credentials:  map[string]string{},
+		sessions:     map[string]*api.Session{},
+		sessionWS:    map[string]string{},
+		rooms:        map[string]*api.Room{},
+		roomKeys:     map[string]string{},
+		members:      map[string]map[string]bool{},
+		messages:     map[string]*api.Message{},
+		idempotency:  map[string]api.Message{},
+		acked:        map[string]bool{},
+		updates:      map[string]int{},
+		subs:         map[*subscriber]struct{}{},
+		notify:       make(chan struct{}),
+	}
+	s.srv = httptest.NewServer(s.handler())
+	s.URL = s.srv.URL
+	t.Cleanup(func() {
+		s.DropStreams()
+		s.srv.Close()
+	})
+	return s
+}
+
+// SetConfig sets what GET /api/v1/config answers.
+func (s *Server) SetConfig(c api.ServerConfig) { s.mu.Lock(); s.config = c; s.mu.Unlock() }
+
+// AddOIDCToken makes token an access token of person for enrolment.
+func (s *Server) AddOIDCToken(token, person string) {
+	s.mu.Lock()
+	s.oidcTokens[token] = person
+	s.mu.Unlock()
+}
+
+// Enrol enrols a workstation directly and returns its credential.
+func (s *Server) Enrol(person, name string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, cred := s.enrolLocked(person, name)
+	return cred
+}
+
+func (s *Server) enrolLocked(person, name string) (string, string) {
+	id := s.id("ws")
+	cred := s.id("cred")
+	s.workstations[id] = &workstation{id: id, name: name, person: person, created: time.Now()}
+	s.credentials[cred] = id
+	return id, cred
+}
+
+func (s *Server) id(prefix string) string {
+	s.next++
+	return fmt.Sprintf("%s-%d", prefix, s.next)
+}
+
+// AddSession registers a session of another workstation of person, so a
+// test can post as it.
+func (s *Server) AddSession(person string, harness api.Harness, repo string) api.Session {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	wsID, _ := s.enrolLocked(person, "other-"+person)
+	sess, _ := s.registerLocked(wsID, api.RegisterSessionRequest{Harness: harness, HarnessSessionID: s.id("hs"), Repo: repo})
+	return sess.Session
+}
+
+// Post posts a message as author, as if author's client had posted it.
+func (s *Server) Post(author api.Principal, req api.PostMessageRequest) api.Message {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, _ := s.postLocked(author, req)
+	return m
+}
+
+// Retract deletes a message as an administrator would.
+func (s *Server) Retract(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.retractLocked(id)
+}
+
+// DropStreams closes every open event stream.
+func (s *Server) DropStreams() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for sub := range s.subs {
+		close(sub.cancel)
+		delete(s.subs, sub)
+	}
+}
+
+// ExpireCursors makes every cursor before seq answer 410 cursor_expired.
+func (s *Server) ExpireCursors(seq int64) { s.mu.Lock(); s.replayFloor = seq; s.mu.Unlock() }
+
+// Seq returns the newest event sequence number.
+func (s *Server) Seq() int64 { s.mu.Lock(); defer s.mu.Unlock(); return s.seq }
+
+// Acks returns the delivery acknowledgements received so far.
+func (s *Server) Acks() []api.AckDeliveryRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.acks)
+}
+
+// Session returns a session by id.
+func (s *Server) Session(id string) (api.Session, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[id]
+	if !ok {
+		return api.Session{}, false
+	}
+	return *sess, true
+}
+
+// Sessions returns every session.
+func (s *Server) Sessions() []api.Session {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []api.Session
+	for _, sess := range s.sessions {
+		out = append(out, *sess)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// Updates returns how many PATCH requests a session received.
+func (s *Server) Updates(sessionID string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.updates[sessionID]
+}
+
+// Connects returns how many event streams were opened.
+func (s *Server) Connects() int { s.mu.Lock(); defer s.mu.Unlock(); return s.connects }
+
+// LastEventIDs returns the Last-Event-ID header of every stream request.
+func (s *Server) LastEventIDs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.lastEventIDs)
+}
+
+// Members returns the session ids joined to a room.
+func (s *Server) Members(roomID string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for id := range s.members[roomID] {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// --- HTTP --------------------------------------------------------------------
+
+type caller struct {
+	person string
+	ws     string // empty for a person
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, api.Error{Code: code, Message: msg})
+}
+
+func (s *Server) authLocked(r *http.Request) (caller, bool) {
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		return caller{}, false
+	}
+	if id, ok := s.credentials[token]; ok {
+		return caller{person: s.workstations[id].person, ws: id}, true
+	}
+	if person, ok := s.oidcTokens[token]; ok {
+		return caller{person: person}, true
+	}
+	if person, ok := strings.CutPrefix(token, "dev:"); ok && s.devAuth && person != "" {
+		return caller{person: person}, true
+	}
+	return caller{}, false
+}
+
+func (s *Server) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/config", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		writeJSON(w, 200, s.config)
+	})
+	mux.HandleFunc("GET /api/v1/events", s.serveEvents)
+	mux.HandleFunc("/api/v1/", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		c, ok := s.authLocked(r)
+		if !ok {
+			writeError(w, 401, "unauthenticated", "no valid credential")
+			return
+		}
+		s.route(w, r, c)
+	})
+	return mux
+}
+
+func decode(r *http.Request, v any) error { return json.NewDecoder(r.Body).Decode(v) }
+
+func (s *Server) route(w http.ResponseWriter, r *http.Request, c caller) {
+	path := strings.TrimPrefix(r.URL.Path, "/api/v1")
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	switch {
+	case r.Method == "POST" && path == "/workstations":
+		var req api.EnrolWorkstationRequest
+		if decode(r, &req) != nil || req.Name == "" {
+			writeError(w, 400, "bad_request", "name required")
+			return
+		}
+		for id, ws := range s.workstations {
+			if ws.person == c.person && ws.name == req.Name {
+				if !req.Replace {
+					writeError(w, 409, "name_taken", "name held by another workstation")
+					return
+				}
+				delete(s.workstations, id)
+				for cred, wid := range s.credentials {
+					if wid == id {
+						delete(s.credentials, cred)
+					}
+				}
+			}
+		}
+		id, cred := s.enrolLocked(c.person, req.Name)
+		writeJSON(w, 200, api.EnrolWorkstationResponse{WorkstationID: id, Credential: cred})
+	case r.Method == "GET" && path == "/workstations":
+		var out []api.Workstation
+		for _, ws := range s.workstations {
+			if ws.person == c.person {
+				out = append(out, api.Workstation{ID: ws.id, Name: ws.name, CreatedAt: ws.created})
+			}
+		}
+		writeJSON(w, 200, out)
+	case r.Method == "POST" && path == "/sessions":
+		if c.ws == "" {
+			writeError(w, 403, "forbidden", "workstation credential required")
+			return
+		}
+		var req api.RegisterSessionRequest
+		if decode(r, &req) != nil || req.HarnessSessionID == "" {
+			writeError(w, 400, "bad_request", "harness_session_id required")
+			return
+		}
+		resp, _ := s.registerLocked(c.ws, req)
+		writeJSON(w, 200, resp)
+	case len(parts) == 2 && parts[0] == "sessions" && (r.Method == "PATCH" || r.Method == "GET"):
+		sess, ok := s.sessions[parts[1]]
+		if !ok {
+			writeError(w, 404, "not_found", "no such session")
+			return
+		}
+		if r.Method == "PATCH" {
+			var req api.UpdateSessionRequest
+			if decode(r, &req) != nil {
+				writeError(w, 400, "bad_request", "bad body")
+				return
+			}
+			s.updates[sess.ID]++
+			if req.State != nil {
+				sess.State = *req.State
+			}
+			if req.Private != nil {
+				sess.Private = *req.Private
+			}
+			if req.Branch != nil {
+				sess.Branch = *req.Branch
+			}
+			if req.Ticket != nil {
+				sess.Ticket = *req.Ticket
+			}
+		}
+		writeJSON(w, 200, sess)
+	case len(parts) == 3 && parts[0] == "sessions" && parts[2] == "end" && r.Method == "POST":
+		sess, ok := s.sessions[parts[1]]
+		if !ok {
+			writeError(w, 404, "not_found", "no such session")
+			return
+		}
+		now := time.Now()
+		sess.State, sess.EndedAt = api.StateEnded, &now
+		for _, m := range s.members {
+			delete(m, sess.ID)
+		}
+		writeJSON(w, 200, sess)
+	case r.Method == "GET" && path == "/rooms":
+		out := []api.Room{}
+		for _, room := range s.rooms {
+			out = append(out, s.roomLocked(room.ID))
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+		writeJSON(w, 200, out)
+	case r.Method == "POST" && path == "/rooms/join":
+		var req api.JoinRoomRequest
+		if decode(r, &req) != nil || req.Key == "" {
+			writeError(w, 400, "bad_request", "kind and key required")
+			return
+		}
+		if _, ok := s.sessions[req.SessionID]; !ok {
+			writeError(w, 404, "not_found", "no such session")
+			return
+		}
+		if strings.HasPrefix(req.Key, "forbidden") {
+			writeError(w, 403, "forbidden", "no read access")
+			return
+		}
+		id := s.joinLocked(req.SessionID, req.Kind, req.Key)
+		writeJSON(w, 200, s.roomLocked(id))
+	case len(parts) == 3 && parts[0] == "rooms" && parts[2] == "leave" && r.Method == "POST":
+		var req api.LeaveRoomRequest
+		_ = decode(r, &req)
+		delete(s.members[parts[1]], req.SessionID)
+		w.WriteHeader(204)
+	case len(parts) == 3 && parts[0] == "rooms" && parts[2] == "messages" && r.Method == "GET":
+		before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		if limit <= 0 || limit > 200 {
+			limit = 50
+		}
+		var out []api.Message
+		for _, m := range s.messages {
+			if m.RoomID == parts[1] && (before == 0 || m.Seq < before) {
+				out = append(out, *m)
+			}
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].Seq > out[j].Seq })
+		if len(out) > limit {
+			out = out[:limit]
+		}
+		writeJSON(w, 200, out)
+	case len(parts) == 3 && parts[0] == "rooms" && parts[2] == "presence" && r.Method == "GET":
+		out := []api.Presence{}
+		for id := range s.members[parts[1]] {
+			out = append(out, api.Presence{Session: *s.sessions[id], LastSeen: time.Now()})
+		}
+		writeJSON(w, 200, out)
+	case r.Method == "POST" && path == "/messages":
+		var req api.PostMessageRequest
+		if decode(r, &req) != nil || req.Body == "" {
+			writeError(w, 400, "bad_request", "body required")
+			return
+		}
+		if (req.RoomID == "") == (req.ToSessionID == "") {
+			writeError(w, 400, "bad_request", "exactly one of room_id and to_session_id")
+			return
+		}
+		if key := r.Header.Get("Idempotency-Key"); key != "" {
+			if m, ok := s.idempotency[key]; ok {
+				writeJSON(w, 200, m)
+				return
+			}
+		}
+		author := api.Principal{Person: c.person}
+		if req.SessionID != "" {
+			if s.sessionWS[req.SessionID] != c.ws {
+				writeError(w, 403, "forbidden", "not your session")
+				return
+			}
+			author.SessionID = req.SessionID
+		}
+		m, err := s.postLocked(author, req)
+		if err != nil {
+			writeError(w, 404, "not_found", err.Error())
+			return
+		}
+		if key := r.Header.Get("Idempotency-Key"); key != "" {
+			s.idempotency[key] = m
+		}
+		writeJSON(w, 200, m)
+	case len(parts) == 2 && parts[0] == "messages" && r.Method == "DELETE":
+		m, ok := s.messages[parts[1]]
+		if !ok {
+			writeError(w, 404, "not_found", "no such message")
+			return
+		}
+		if m.Author.Person != c.person {
+			writeError(w, 403, "forbidden", "not yours")
+			return
+		}
+		s.retractLocked(parts[1])
+		w.WriteHeader(204)
+	case r.Method == "POST" && path == "/deliveries":
+		var ack api.AckDeliveryRequest
+		if decode(r, &ack) != nil {
+			writeError(w, 400, "bad_request", "bad body")
+			return
+		}
+		s.acks = append(s.acks, ack)
+		s.acked[ack.MessageID+"|"+ack.SessionID] = true
+		w.WriteHeader(204)
+	default:
+		writeError(w, 404, "not_found", r.Method+" "+path)
+	}
+}
+
+func (s *Server) registerLocked(wsID string, req api.RegisterSessionRequest) (api.RegisterSessionResponse, error) {
+	ws := s.workstations[wsID]
+	sess := &api.Session{
+		ID:               s.id("sess"),
+		Owner:            api.Principal{Person: ws.person},
+		Harness:          req.Harness,
+		HarnessSessionID: req.HarnessSessionID,
+		Workstation:      ws.name,
+		Repo:             req.Repo,
+		Branch:           req.Branch,
+		Ticket:           req.Ticket,
+		State:            api.StateIdle,
+		StartedAt:        time.Now(),
+	}
+	sess.Owner.SessionID = sess.ID
+	s.sessions[sess.ID] = sess
+	s.sessionWS[sess.ID] = wsID
+	var rooms []api.Room
+	if req.Repo != "" {
+		rooms = append(rooms, s.roomLocked(s.joinLocked(sess.ID, api.RoomRepo, req.Repo)))
+	}
+	if req.Ticket != "" {
+		rooms = append(rooms, s.roomLocked(s.joinLocked(sess.ID, api.RoomTask, req.Ticket)))
+	}
+	rooms = append(rooms, s.roomLocked(s.joinLocked(sess.ID, api.RoomGeneral, "general")))
+	return api.RegisterSessionResponse{Session: *sess, Rooms: rooms}, nil
+}
+
+func (s *Server) joinLocked(sessionID string, kind api.RoomKind, key string) string {
+	id, ok := s.roomKeys[string(kind)+"/"+key]
+	if !ok {
+		id = s.id("room")
+		s.rooms[id] = &api.Room{ID: id, Kind: kind, Key: key}
+		s.roomKeys[string(kind)+"/"+key] = id
+		s.members[id] = map[string]bool{}
+	}
+	s.members[id][sessionID] = true
+	return id
+}
+
+func (s *Server) roomLocked(id string) api.Room {
+	room := *s.rooms[id]
+	room.Online = len(s.members[id])
+	return room
+}
+
+func (s *Server) postLocked(author api.Principal, req api.PostMessageRequest) (api.Message, error) {
+	roomID := req.RoomID
+	if req.ToSessionID != "" {
+		if _, ok := s.sessions[req.ToSessionID]; !ok {
+			return api.Message{}, fmt.Errorf("no such session %s", req.ToSessionID)
+		}
+		pair := []string{author.SessionID, req.ToSessionID}
+		sort.Strings(pair)
+		roomID = s.joinLocked(req.ToSessionID, api.RoomDirect, strings.Join(pair, "|"))
+		if author.SessionID != "" {
+			s.members[roomID][author.SessionID] = true
+		}
+	} else if _, ok := s.rooms[roomID]; !ok {
+		return api.Message{}, fmt.Errorf("no such room %s", roomID)
+	}
+	s.seq++
+	now := time.Now().UTC()
+	m := api.Message{
+		ID: s.id("msg"), Seq: s.seq, RoomID: roomID, Author: author, Kind: req.Kind,
+		Body: req.Body, ThreadID: req.ThreadID, Mentions: req.Mentions,
+		CreatedAt: now, ExpiresAt: now.Add(90 * 24 * time.Hour),
+	}
+	s.messages[m.ID] = &m
+	var deliveries []api.Delivery
+	for id, sess := range s.sessions {
+		if id == author.SessionID || sess.State == api.StateEnded {
+			continue
+		}
+		member := s.members[roomID][id]
+		switch {
+		case req.ToSessionID == id, slices.Contains(req.Mentions, id):
+			deliveries = append(deliveries, api.Delivery{SessionID: id, Urgency: api.UrgencyWake})
+		case member && req.Kind == api.KindWarning:
+			deliveries = append(deliveries, api.Delivery{SessionID: id, Urgency: api.UrgencyBoundary})
+		}
+	}
+	sort.Slice(deliveries, func(i, j int) bool { return deliveries[i].SessionID < deliveries[j].SessionID })
+	s.emitLocked(api.Event{Seq: m.Seq, Type: api.EventMessageCreated, At: now, Message: &m, Deliveries: deliveries, RoomID: roomID})
+	return m, nil
+}
+
+func (s *Server) retractLocked(id string) {
+	m, ok := s.messages[id]
+	if !ok {
+		return
+	}
+	delete(s.messages, id)
+	s.seq++
+	s.emitLocked(api.Event{Seq: s.seq, Type: api.EventMessageRetracted, At: time.Now().UTC(), MessageID: id, RoomID: m.RoomID})
+}
+
+func (s *Server) emitLocked(ev api.Event) {
+	if ev.Seq == 0 {
+		s.seq++
+		ev.Seq = s.seq
+	}
+	s.events = append(s.events, ev)
+	close(s.notify)
+	s.notify = make(chan struct{})
+}
+
+// forWorkstation keeps the deliveries of one workstation's sessions.
+func (s *Server) forWorkstationLocked(ev api.Event, ws string) api.Event {
+	if len(ev.Deliveries) == 0 {
+		return ev
+	}
+	var keep []api.Delivery
+	for _, d := range ev.Deliveries {
+		if s.sessionWS[d.SessionID] == ws {
+			keep = append(keep, d)
+		}
+	}
+	ev.Deliveries = keep
+	return ev
+}
+
+func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	c, ok := s.authLocked(r)
+	if !ok || c.ws == "" {
+		s.mu.Unlock()
+		writeError(w, 401, "unauthenticated", "workstation credential required")
+		return
+	}
+	s.connects++
+	header := r.Header.Get("Last-Event-ID")
+	s.lastEventIDs = append(s.lastEventIDs, header)
+	cursor, _ := strconv.ParseInt(header, 10, 64)
+	if cursor > 0 && cursor < s.replayFloor {
+		s.mu.Unlock()
+		writeError(w, 410, "cursor_expired", "cursor older than the replay window")
+		return
+	}
+	sub := &subscriber{ws: c.ws, cancel: make(chan struct{})}
+	s.subs[sub] = struct{}{}
+	// unacknowledged wake deliveries the cursor already passed are re-sent
+	var resend []api.Event
+	for _, ev := range s.events {
+		if ev.Seq > cursor || ev.Type != api.EventMessageCreated {
+			continue
+		}
+		if _, live := s.messages[ev.Message.ID]; !live {
+			continue
+		}
+		ev = s.forWorkstationLocked(ev, c.ws)
+		var pending []api.Delivery
+		for _, d := range ev.Deliveries {
+			if d.Urgency == api.UrgencyWake && !s.acked[ev.Message.ID+"|"+d.SessionID] {
+				pending = append(pending, d)
+			}
+		}
+		if len(pending) > 0 {
+			ev.Deliveries = pending
+			resend = append(resend, ev)
+		}
+	}
+	s.mu.Unlock()
+
+	flusher, _ := w.(http.Flusher)
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(200)
+	write := func(ev api.Event) bool {
+		data, _ := json.Marshal(ev)
+		if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", ev.Seq, ev.Type, data); err != nil {
+			return false
+		}
+		if flusher != nil {
+			flusher.Flush()
+		}
+		return true
+	}
+	_, _ = fmt.Fprint(w, ": hello\n\n")
+	if flusher != nil {
+		flusher.Flush()
+	}
+	for _, ev := range resend {
+		if !write(ev) {
+			return
+		}
+	}
+	for {
+		s.mu.Lock()
+		var batch []api.Event
+		for _, ev := range s.events {
+			if ev.Seq > cursor {
+				batch = append(batch, s.forWorkstationLocked(ev, c.ws))
+			}
+		}
+		notify := s.notify
+		s.mu.Unlock()
+		for _, ev := range batch {
+			if !write(ev) {
+				return
+			}
+			cursor = ev.Seq
+		}
+		select {
+		case <-notify:
+		case <-sub.cancel:
+			return
+		case <-r.Context().Done():
+			s.mu.Lock()
+			delete(s.subs, sub)
+			s.mu.Unlock()
+			return
+		}
+	}
+}

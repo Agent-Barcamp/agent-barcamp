@@ -1,0 +1,1170 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/client"
+)
+
+// Deliverer pushes framed peer messages into the sessions of one harness.
+type Deliverer interface {
+	// Push hands text to the session now. An error means nothing was
+	// handed over, so the helper may try again.
+	Push(ctx context.Context, s *Session, messageID, text string) error
+	// Busy reports whether the session runs a turn, when the harness
+	// records it; known is false otherwise.
+	Busy(s *Session) (busy, known bool)
+	// Transcript returns the file in which the harness records what the
+	// session received; "" when unknown.
+	Transcript(s *Session) string
+	// HookRoute reports whether a busy session takes messages at its turn
+	// boundary hooks instead of through Push.
+	HookRoute() bool
+}
+
+// Config configures the helper. Zero values take the defaults.
+type Config struct {
+	Paths Paths
+	// Server picks the credential when several are stored.
+	Server string
+	// TicketPattern finds the ticket key in a branch name.
+	TicketPattern string
+	// IdleTimeout stops the helper this long after its last session ended;
+	// default 10 minutes.
+	IdleTimeout time.Duration
+	// HeartbeatInterval is how often session state goes to the server;
+	// default 45 s, at most 60 s.
+	HeartbeatInterval time.Duration
+	// Tick is how often queued deliveries and confirmations are checked;
+	// default 500 ms.
+	Tick time.Duration
+	// ConfirmWindow is how long the helper watches a transcript for a
+	// delivered message before it counts as in doubt; default 15 minutes.
+	ConfirmWindow time.Duration
+	// MinBackoff and MaxBackoff bound delivery retries; default 1 s and 60 s.
+	MinBackoff, MaxBackoff time.Duration
+	// StreamMinBackoff, StreamMaxBackoff and KeepAlive tune the event stream.
+	StreamMinBackoff, StreamMaxBackoff, KeepAlive time.Duration
+	// Deliverers overrides the deliverer per harness.
+	Deliverers map[api.Harness]Deliverer
+	// Log receives the helper's log; nil discards it.
+	Log io.Writer
+}
+
+// Session is one harness session the helper serves.
+type Session struct {
+	Harness          api.Harness      `json:"harness"`
+	HarnessSessionID string           `json:"harness_session_id"`
+	ServerID         string           `json:"server_id,omitempty"`
+	TranscriptPath   string           `json:"transcript_path,omitempty"`
+	Cwd              string           `json:"cwd,omitempty"`
+	PID              int              `json:"pid,omitempty"`
+	InboxSocket      string           `json:"inbox_socket,omitempty"`
+	InboxToken       string           `json:"inbox_token,omitempty"`
+	Repo             string           `json:"repo,omitempty"`
+	Branch           string           `json:"branch,omitempty"`
+	Ticket           string           `json:"ticket,omitempty"`
+	State            api.SessionState `json:"state"`
+	Private          bool             `json:"private"`
+	// Changed marks a transcript with turns not yet captured.
+	Changed   bool       `json:"changed"`
+	Rooms     []api.Room `json:"rooms,omitempty"`
+	StartedAt time.Time  `json:"started_at"`
+}
+
+// item is one framed text waiting for delivery into one session.
+type item struct {
+	Key        string      `json:"key"`
+	MessageID  string      `json:"message_id"`
+	HSID       string      `json:"harness_session_id"`
+	ServerID   string      `json:"session_id"`
+	Urgency    api.Urgency `json:"urgency"`
+	Text       string      `json:"text"`
+	Marker     string      `json:"marker"`
+	Retraction bool        `json:"retraction,omitempty"`
+	Source     Source      `json:"source"`
+	Attempts   int         `json:"attempts"`
+	NextAt     time.Time   `json:"next_at"`
+}
+
+// Journal states. An entry exists from the moment a text is handed to a
+// session, so it is never handed over twice.
+const (
+	journalSent      = "sent"      // handed over, waiting for the transcript
+	journalConfirmed = "confirmed" // seen in the transcript, not yet acknowledged
+	journalAcked     = "acked"     // acknowledged to the server
+	journalInDoubt   = "in_doubt"  // never seen; not sent again
+)
+
+type journalEntry struct {
+	MessageID  string    `json:"message_id"`
+	HSID       string    `json:"harness_session_id"`
+	ServerID   string    `json:"session_id"`
+	State      string    `json:"state"`
+	Retraction bool      `json:"retraction,omitempty"`
+	Marker     string    `json:"marker"`
+	Transcript string    `json:"transcript,omitempty"`
+	Offset     int64     `json:"offset"`
+	Source     Source    `json:"source"`
+	SentAt     time.Time `json:"sent_at"`
+}
+
+// state is what survives a restart of the helper.
+type state struct {
+	Cursor   int64                    `json:"cursor"`
+	Sessions map[string]*Session      `json:"sessions"`
+	Queue    []*item                  `json:"queue"`
+	Journal  map[string]*journalEntry `json:"journal"`
+}
+
+// Agent is the workstation helper.
+type Agent struct {
+	cfg        Config
+	log        *log.Logger
+	ticket     *regexp.Regexp
+	deliverers map[api.Harness]Deliverer
+
+	mu         sync.Mutex
+	cred       *Credential
+	srv        *client.Client
+	connected  bool
+	st         state
+	rooms      map[string]api.Room    // room id -> room
+	authors    map[string]api.Session // server session id -> session
+	lastActive time.Time
+	wake       chan struct{}
+	inflight   map[string]bool
+}
+
+// New returns a helper for cfg.
+func New(cfg Config) (*Agent, error) {
+	if cfg.TicketPattern == "" {
+		cfg.TicketPattern = DefaultTicketPattern
+	}
+	ticket, err := regexp.Compile(cfg.TicketPattern)
+	if err != nil {
+		return nil, fmt.Errorf("ticket pattern: %w", err)
+	}
+	def := func(d *time.Duration, v time.Duration) {
+		if *d <= 0 {
+			*d = v
+		}
+	}
+	def(&cfg.IdleTimeout, 10*time.Minute)
+	def(&cfg.HeartbeatInterval, 45*time.Second)
+	if cfg.HeartbeatInterval > 60*time.Second {
+		cfg.HeartbeatInterval = 60 * time.Second
+	}
+	def(&cfg.Tick, 500*time.Millisecond)
+	def(&cfg.ConfirmWindow, 15*time.Minute)
+	def(&cfg.MinBackoff, time.Second)
+	def(&cfg.MaxBackoff, 60*time.Second)
+	if cfg.Log == nil {
+		cfg.Log = io.Discard
+	}
+	deliverers := map[api.Harness]Deliverer{
+		api.HarnessClaudeCode: &ClaudeDeliverer{},
+		api.HarnessCodex:      &CodexDeliverer{},
+	}
+	for h, d := range cfg.Deliverers {
+		deliverers[h] = d
+	}
+	return &Agent{
+		cfg:        cfg,
+		log:        log.New(cfg.Log, "agent-barcamp: ", log.LstdFlags),
+		ticket:     ticket,
+		deliverers: deliverers,
+		st:         state{Sessions: map[string]*Session{}, Journal: map[string]*journalEntry{}},
+		rooms:      map[string]api.Room{},
+		authors:    map[string]api.Session{},
+		wake:       make(chan struct{}, 1),
+		inflight:   map[string]bool{},
+	}, nil
+}
+
+func (a *Agent) kick() {
+	select {
+	case a.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (a *Agent) statePath() string { return filepath.Join(a.cfg.Paths.State, "state.json") }
+
+func (a *Agent) loadState() {
+	data, err := os.ReadFile(a.statePath())
+	if err != nil {
+		return
+	}
+	var st state
+	if err := json.Unmarshal(data, &st); err != nil {
+		a.log.Printf("ignoring unreadable state: %v", err)
+		return
+	}
+	if st.Sessions == nil {
+		st.Sessions = map[string]*Session{}
+	}
+	if st.Journal == nil {
+		st.Journal = map[string]*journalEntry{}
+	}
+	a.st = st
+	for _, s := range st.Sessions {
+		for _, r := range s.Rooms {
+			a.rooms[r.ID] = r
+		}
+	}
+}
+
+// persistLocked writes the state; the caller holds a.mu.
+func (a *Agent) persistLocked() {
+	data, err := json.Marshal(a.st)
+	if err == nil {
+		err = writePrivate(a.statePath(), data)
+	}
+	if err != nil {
+		a.log.Printf("saving state: %v", err)
+	}
+}
+
+// serverClient returns the server client, loading the credential when it
+// is not loaded yet; nil when the workstation is not enrolled.
+func (a *Agent) serverClient() *client.Client {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.srv != nil {
+		return a.srv
+	}
+	server := a.cfg.Server
+	if server == "" {
+		server = os.Getenv("AGENT_BARCAMP_SERVER")
+	}
+	cred, err := LoadCredential(a.cfg.Paths.Config, server)
+	if err != nil {
+		return nil
+	}
+	a.cred = &cred
+	a.srv = client.New(cred.Server, cred.Credential)
+	return a.srv
+}
+
+// Run serves until ctx ends or the helper has been idle for IdleTimeout.
+func (a *Agent) Run(ctx context.Context) error {
+	lock, err := acquireLock(filepath.Join(a.cfg.Paths.State, "agent.lock"))
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := os.MkdirAll(filepath.Dir(a.cfg.Paths.Socket), 0o700); err != nil {
+		return err
+	}
+	// the lock proves no other helper serves this socket
+	_ = os.Remove(a.cfg.Paths.Socket)
+	listener, err := net.Listen("unix", a.cfg.Paths.Socket)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(a.cfg.Paths.Socket)
+	if err := os.Chmod(a.cfg.Paths.Socket, 0o600); err != nil {
+		listener.Close()
+		return err
+	}
+	a.mu.Lock()
+	a.loadState()
+	a.lastActive = time.Now()
+	a.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	httpServer := &http.Server{Handler: a.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	var wg sync.WaitGroup
+	run := func(f func(context.Context)) {
+		wg.Add(1)
+		go func() { defer wg.Done(); f(ctx) }()
+	}
+	run(a.streamLoop)
+	run(a.deliveryLoop)
+	run(a.heartbeatLoop)
+	run(func(ctx context.Context) { a.idleWatch(ctx, cancel) })
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- httpServer.Serve(listener) }()
+	a.log.Printf("serving on %s", a.cfg.Paths.Socket)
+	select {
+	case <-ctx.Done():
+	case err = <-serveErr:
+		cancel()
+	}
+	shutdown, done := context.WithTimeout(context.Background(), 3*time.Second)
+	defer done()
+	_ = httpServer.Shutdown(shutdown)
+	wg.Wait()
+	a.mu.Lock()
+	a.persistLocked()
+	a.mu.Unlock()
+	if errors.Is(err, http.ErrServerClosed) {
+		err = nil
+	}
+	return err
+}
+
+func (a *Agent) idleWatch(ctx context.Context, stop context.CancelFunc) {
+	interval := min(a.cfg.IdleTimeout/4, 30*time.Second)
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		a.mu.Lock()
+		idle := len(a.st.Sessions) == 0 && time.Since(a.lastActive) >= a.cfg.IdleTimeout
+		a.mu.Unlock()
+		if idle {
+			a.log.Printf("no session for %s, stopping", a.cfg.IdleTimeout)
+			stop()
+			return
+		}
+	}
+}
+
+// --- sessions ----------------------------------------------------------------
+
+func registerResponseLocked(s *Session) api.RegisterSessionResponse {
+	return api.RegisterSessionResponse{
+		Session: api.Session{
+			ID: s.ServerID, Harness: s.Harness, HarnessSessionID: s.HarnessSessionID,
+			Repo: s.Repo, Branch: s.Branch, Ticket: s.Ticket, State: s.State, Private: s.Private, StartedAt: s.StartedAt,
+		},
+		Rooms: append([]api.Room(nil), s.Rooms...),
+	}
+}
+
+// errNotRegistered means the server has not taken the session yet; the
+// heartbeat keeps trying.
+var errNotRegistered = errors.New("the server has not registered the session yet")
+
+// RegisterSession records a session and registers it with the server.
+func (a *Agent) RegisterSession(ctx context.Context, req api.HelperRegisterRequest) (api.RegisterSessionResponse, error) {
+	if req.HarnessSessionID == "" || req.Harness == "" {
+		return api.RegisterSessionResponse{}, errors.New("harness and harness_session_id are required")
+	}
+	a.mu.Lock()
+	s, ok := a.st.Sessions[req.HarnessSessionID]
+	if !ok {
+		s = &Session{Harness: req.Harness, HarnessSessionID: req.HarnessSessionID, State: api.StateIdle, StartedAt: time.Now().UTC()}
+		a.st.Sessions[req.HarnessSessionID] = s
+	}
+	// a resumed or cleared session keeps its registration with fresh paths
+	if req.TranscriptPath != "" {
+		s.TranscriptPath = req.TranscriptPath
+	}
+	if req.Cwd != "" {
+		s.Cwd = req.Cwd
+	}
+	if req.PID > 0 {
+		s.PID = req.PID
+	}
+	if req.InboxSocket != "" {
+		s.InboxSocket, s.InboxToken = req.InboxSocket, req.InboxToken
+	}
+	a.lastActive = time.Now()
+	a.persistLocked()
+	if s.ServerID != "" {
+		resp := registerResponseLocked(s)
+		a.mu.Unlock()
+		return resp, nil
+	}
+	cwd := s.Cwd
+	a.mu.Unlock()
+	return a.registerWithServer(ctx, req.HarnessSessionID, cwd)
+}
+
+func (a *Agent) registerWithServer(ctx context.Context, hsid, cwd string) (api.RegisterSessionResponse, error) {
+	work := resolveWork(ctx, cwd, a.ticket)
+	a.mu.Lock()
+	s, ok := a.st.Sessions[hsid]
+	if !ok {
+		a.mu.Unlock()
+		return api.RegisterSessionResponse{}, errors.New("the session ended")
+	}
+	s.Repo, s.Branch, s.Ticket = work.Repo, work.Branch, work.Ticket
+	req := api.RegisterSessionRequest{Harness: s.Harness, HarnessSessionID: hsid, Repo: s.Repo, Branch: s.Branch, Ticket: s.Ticket}
+	private := s.Private
+	a.mu.Unlock()
+	c := a.serverClient()
+	if c == nil {
+		return api.RegisterSessionResponse{}, errNotEnrolled
+	}
+	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	resp, err := c.RegisterSession(rctx, req)
+	if err != nil {
+		a.log.Printf("registering %s: %v", hsid, err)
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if s, ok := a.st.Sessions[hsid]; ok {
+			return registerResponseLocked(s), errNotRegistered
+		}
+		return api.RegisterSessionResponse{}, errNotRegistered
+	}
+	if private {
+		p := true
+		_, _ = c.UpdateSession(rctx, resp.Session.ID, api.UpdateSessionRequest{Private: &p})
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s, ok = a.st.Sessions[hsid]
+	if !ok {
+		// ended while registering
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, _ = c.EndSession(ctx, resp.Session.ID)
+		}()
+		return resp, nil
+	}
+	s.ServerID = resp.Session.ID
+	s.Rooms = resp.Rooms
+	for _, r := range resp.Rooms {
+		a.rooms[r.ID] = r
+	}
+	a.persistLocked()
+	a.kick()
+	return registerResponseLocked(s), nil
+}
+
+// sessionByServerIDLocked finds a session by its server id.
+func (a *Agent) sessionByServerIDLocked(id string) *Session {
+	for _, s := range a.st.Sessions {
+		if s.ServerID == id && id != "" {
+			return s
+		}
+	}
+	return nil
+}
+
+// EndSession ends a session here and on the server.
+func (a *Agent) EndSession(hsid string) bool {
+	a.mu.Lock()
+	s, ok := a.st.Sessions[hsid]
+	if !ok {
+		a.mu.Unlock()
+		return false
+	}
+	delete(a.st.Sessions, hsid)
+	a.st.Queue = filterItems(a.st.Queue, func(it *item) bool { return it.HSID != hsid })
+	a.lastActive = time.Now()
+	a.persistLocked()
+	serverID := s.ServerID
+	srv := a.srv
+	a.mu.Unlock()
+	if serverID != "" && srv != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if _, err := srv.EndSession(ctx, serverID); err != nil {
+				a.log.Printf("ending %s: %v", serverID, err)
+			}
+		}()
+	}
+	return true
+}
+
+func filterItems(items []*item, keep func(*item) bool) []*item {
+	out := items[:0:0]
+	for _, it := range items {
+		if keep(it) {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// SetState records a session state a hook reported.
+func (a *Agent) SetState(hsid string, st api.SessionState) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s, ok := a.st.Sessions[hsid]
+	if !ok {
+		return false
+	}
+	if st == api.StateEnded {
+		return true
+	}
+	s.State = st
+	a.persistLocked()
+	a.kick()
+	return true
+}
+
+// MarkStopped records a turn's end: the session is idle and its transcript
+// has turns to capture.
+func (a *Agent) MarkStopped(hsid string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s, ok := a.st.Sessions[hsid]
+	if !ok {
+		return false
+	}
+	s.State, s.Changed = api.StateIdle, true
+	a.persistLocked()
+	a.kick()
+	return true
+}
+
+// SetPrivate makes a session private or public again.
+func (a *Agent) SetPrivate(ctx context.Context, hsid string, private bool) error {
+	a.mu.Lock()
+	s, ok := a.st.Sessions[hsid]
+	if !ok {
+		a.mu.Unlock()
+		return errUnknownSession
+	}
+	s.Private = private
+	serverID := s.ServerID
+	a.persistLocked()
+	a.mu.Unlock()
+	if c := a.serverClient(); c != nil && serverID != "" {
+		_, err := c.UpdateSession(ctx, serverID, api.UpdateSessionRequest{Private: &private})
+		return err
+	}
+	return nil
+}
+
+var errUnknownSession = errors.New("unknown session")
+
+// --- heartbeat ---------------------------------------------------------------
+
+func (a *Agent) heartbeatLoop(ctx context.Context) {
+	t := time.NewTicker(a.cfg.HeartbeatInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			a.heartbeat(ctx)
+		}
+	}
+}
+
+func (a *Agent) heartbeat(ctx context.Context) {
+	type beat struct {
+		hsid, serverID, cwd, branch, ticket string
+		state                               api.SessionState
+	}
+	var beats []beat
+	var dead []string
+	a.mu.Lock()
+	for hsid, s := range a.st.Sessions {
+		if s.PID > 0 && !PIDAlive(s.PID) {
+			dead = append(dead, hsid)
+			continue
+		}
+		if d := a.deliverers[s.Harness]; d != nil {
+			if busy, known := d.Busy(s); known {
+				s.State = api.StateIdle
+				if busy {
+					s.State = api.StateBusy
+				}
+			}
+		}
+		beats = append(beats, beat{hsid, s.ServerID, s.Cwd, s.Branch, s.Ticket, s.State})
+	}
+	a.mu.Unlock()
+	for _, hsid := range dead {
+		a.log.Printf("session %s: its process exited", hsid)
+		a.EndSession(hsid)
+	}
+	c := a.serverClient()
+	if c == nil {
+		return
+	}
+	for _, b := range beats {
+		if b.serverID == "" {
+			_, _ = a.registerWithServer(ctx, b.hsid, b.cwd)
+			continue
+		}
+		work := resolveWork(ctx, b.cwd, a.ticket)
+		st := b.state
+		req := api.UpdateSessionRequest{State: &st}
+		if work.Branch != b.branch && work.Branch != "" {
+			req.Branch = &work.Branch
+		}
+		if work.Ticket != b.ticket && work.Ticket != "" {
+			req.Ticket = &work.Ticket
+		}
+		rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		_, err := c.UpdateSession(rctx, b.serverID, req)
+		cancel()
+		if err != nil {
+			a.log.Printf("heartbeat %s: %v", b.serverID, err)
+			if client.StatusOf(err) == http.StatusNotFound {
+				// the server forgot the session; register it again
+				a.mu.Lock()
+				if s, ok := a.st.Sessions[b.hsid]; ok {
+					s.ServerID = ""
+				}
+				a.mu.Unlock()
+			}
+			continue
+		}
+		a.mu.Lock()
+		if s, ok := a.st.Sessions[b.hsid]; ok {
+			if req.Branch != nil {
+				s.Branch = work.Branch
+			}
+			if req.Ticket != nil {
+				s.Ticket = work.Ticket
+			}
+		}
+		a.mu.Unlock()
+	}
+	a.refreshRooms(ctx, c)
+}
+
+// refreshRooms updates the rooms' online counts.
+func (a *Agent) refreshRooms(ctx context.Context, c *client.Client) {
+	rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	rooms, err := c.Rooms(rctx)
+	if err != nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, r := range rooms {
+		a.rooms[r.ID] = r
+	}
+	for _, s := range a.st.Sessions {
+		for i, r := range s.Rooms {
+			if fresh, ok := a.rooms[r.ID]; ok {
+				s.Rooms[i] = fresh
+			}
+		}
+	}
+}
+
+// --- events ------------------------------------------------------------------
+
+func (a *Agent) streamLoop(ctx context.Context) {
+	for ctx.Err() == nil {
+		c := a.serverClient()
+		if c == nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(30 * time.Second):
+			}
+			continue
+		}
+		a.mu.Lock()
+		cursor := a.st.Cursor
+		a.mu.Unlock()
+		err := c.Stream(ctx, client.StreamOptions{
+			LastEventID: cursor,
+			OnEvent:     func(ev api.Event) error { a.handleEvent(ctx, c, ev); return nil },
+			OnResync:    func() { a.resync(ctx, c) },
+			OnConnected: func(v bool) {
+				a.mu.Lock()
+				a.connected = v
+				a.mu.Unlock()
+			},
+			MinBackoff: a.cfg.StreamMinBackoff,
+			MaxBackoff: a.cfg.StreamMaxBackoff,
+			KeepAlive:  a.cfg.KeepAlive,
+		})
+		if ctx.Err() != nil {
+			return
+		}
+		a.log.Printf("event stream stopped: %v", err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(60 * time.Second):
+		}
+	}
+}
+
+// resync runs after the cursor expired: events were lost, so the cursor
+// restarts and room online counts are read again. Unacknowledged wake
+// deliveries come again on the new stream.
+func (a *Agent) resync(ctx context.Context, c *client.Client) {
+	a.mu.Lock()
+	a.st.Cursor = 0
+	a.persistLocked()
+	a.mu.Unlock()
+	a.refreshRooms(ctx, c)
+}
+
+// source looks up the room and the author's harness for framing, outside
+// the lock.
+func (a *Agent) source(ctx context.Context, c *client.Client, m *api.Message) Source {
+	src := Source{Person: m.Author.DisplayName}
+	if src.Person == "" {
+		src.Person = m.Author.Person
+	}
+	a.mu.Lock()
+	room, haveRoom := a.rooms[m.RoomID]
+	author, haveAuthor := a.authors[m.Author.SessionID]
+	a.mu.Unlock()
+	lctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if !haveRoom {
+		if rooms, err := c.Rooms(lctx); err == nil {
+			a.mu.Lock()
+			for _, r := range rooms {
+				a.rooms[r.ID] = r
+			}
+			room, haveRoom = a.rooms[m.RoomID]
+			a.mu.Unlock()
+		}
+	}
+	if haveRoom {
+		src.RoomKind, src.RoomKey = room.Kind, room.Key
+	}
+	if m.Author.SessionID != "" {
+		if !haveAuthor {
+			if s, err := c.GetSession(lctx, m.Author.SessionID); err == nil {
+				author, haveAuthor = s, true
+				a.mu.Lock()
+				a.authors[s.ID] = s
+				a.mu.Unlock()
+			}
+		}
+		src.Harness = "agent"
+		if haveAuthor {
+			src.Harness = author.Harness
+		}
+	}
+	return src
+}
+
+func deliveryKey(messageID, serverID string, retraction bool) string {
+	if retraction {
+		return "retract|" + messageID + "|" + serverID
+	}
+	return messageID + "|" + serverID
+}
+
+func (a *Agent) handleEvent(ctx context.Context, c *client.Client, ev api.Event) {
+	var src Source
+	if ev.Type == api.EventMessageCreated && ev.Message != nil && len(ev.Deliveries) > 0 {
+		src = a.source(ctx, c, ev.Message)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if ev.Seq > a.st.Cursor {
+		a.st.Cursor = ev.Seq
+	}
+	switch ev.Type {
+	case api.EventMessageCreated:
+		if ev.Message == nil {
+			break
+		}
+		for _, d := range ev.Deliveries {
+			s := a.sessionByServerIDLocked(d.SessionID)
+			if s == nil || d.Urgency == api.UrgencyNone || d.Urgency == "" {
+				continue
+			}
+			key := deliveryKey(ev.Message.ID, d.SessionID, false)
+			if _, done := a.st.Journal[key]; done || a.queuedLocked(key) || a.inflight[key] {
+				// a re-sent delivery: never hand it over twice; the ack loop
+				// acknowledges what the transcript confirmed
+				continue
+			}
+			a.st.Queue = append(a.st.Queue, &item{
+				Key: key, MessageID: ev.Message.ID, HSID: s.HarnessSessionID, ServerID: d.SessionID,
+				Urgency: d.Urgency, Text: FrameMessage(*ev.Message, src), Marker: MessageMarker(ev.Message.ID), Source: src,
+			})
+		}
+		a.kick()
+	case api.EventMessageRetracted:
+		a.retractLocked(ev.MessageID)
+	case api.EventRoomClosed:
+		for _, s := range a.st.Sessions {
+			s.Rooms = filterRooms(s.Rooms, ev.RoomID)
+		}
+		delete(a.rooms, ev.RoomID)
+	}
+	a.persistLocked()
+}
+
+func filterRooms(rooms []api.Room, drop string) []api.Room {
+	out := rooms[:0:0]
+	for _, r := range rooms {
+		if r.ID != drop {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (a *Agent) queuedLocked(key string) bool {
+	for _, it := range a.st.Queue {
+		if it.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+// retractLocked drops undelivered copies of a message and queues a notice
+// for every session that already got it.
+func (a *Agent) retractLocked(messageID string) {
+	a.st.Queue = filterItems(a.st.Queue, func(it *item) bool { return it.Retraction || it.MessageID != messageID })
+	for _, e := range a.st.Journal {
+		if e.Retraction || e.MessageID != messageID {
+			continue
+		}
+		s, ok := a.st.Sessions[e.HSID]
+		if !ok {
+			continue
+		}
+		key := deliveryKey(messageID, e.ServerID, true)
+		if _, done := a.st.Journal[key]; done || a.queuedLocked(key) {
+			continue
+		}
+		a.st.Queue = append(a.st.Queue, &item{
+			Key: key, MessageID: messageID, HSID: s.HarnessSessionID, ServerID: e.ServerID, Urgency: api.UrgencyBoundary,
+			Text: FrameRetraction(messageID, e.Source), Marker: RetractionMarker(messageID), Retraction: true, Source: e.Source,
+		})
+	}
+	a.kick()
+}
+
+// --- delivery ----------------------------------------------------------------
+
+func (a *Agent) deliveryLoop(ctx context.Context) {
+	t := time.NewTicker(a.cfg.Tick)
+	defer t.Stop()
+	for {
+		a.deliverReady(ctx)
+		a.confirmAndAck(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		case <-a.wake:
+		}
+	}
+}
+
+// pushable decides whether an item goes through Push now.
+func pushable(d Deliverer, s *Session, it *item) bool {
+	busy := s.State == api.StateBusy
+	if b, known := d.Busy(s); known {
+		busy = b
+	}
+	if d.HookRoute() {
+		// a busy session takes it at its next hook; an idle one is woken
+		return it.Urgency == api.UrgencyWake && !busy
+	}
+	switch it.Urgency {
+	case api.UrgencyWake:
+		return true
+	case api.UrgencyBoundary:
+		// the inbox is read between tool calls; an idle session is not woken
+		return busy
+	}
+	return false
+}
+
+// claimLocked records that an item is handed over now, before it is.
+func (a *Agent) claimLocked(it *item, transcript string) {
+	a.st.Journal[it.Key] = &journalEntry{
+		MessageID: it.MessageID, HSID: it.HSID, ServerID: it.ServerID, State: journalSent, Retraction: it.Retraction,
+		Marker: it.Marker, Transcript: transcript, Offset: transcriptSize(transcript), Source: it.Source, SentAt: time.Now(),
+	}
+}
+
+func (a *Agent) deliverReady(ctx context.Context) {
+	type job struct {
+		it *item
+		s  Session
+		d  Deliverer
+	}
+	var jobs []job
+	now := time.Now()
+	a.mu.Lock()
+	keep := a.st.Queue[:0:0]
+	for _, it := range a.st.Queue {
+		s, ok := a.st.Sessions[it.HSID]
+		if !ok {
+			continue // the session ended
+		}
+		d := a.deliverers[s.Harness]
+		if d == nil || it.Urgency == api.UrgencyNone {
+			continue
+		}
+		if it.NextAt.After(now) || !pushable(d, s, it) {
+			keep = append(keep, it)
+			continue
+		}
+		a.claimLocked(it, d.Transcript(s))
+		a.inflight[it.Key] = true
+		jobs = append(jobs, job{it, *s, d})
+	}
+	a.st.Queue = keep
+	if len(jobs) > 0 {
+		a.persistLocked()
+	}
+	a.mu.Unlock()
+
+	for _, j := range jobs {
+		pctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+		err := j.d.Push(pctx, &j.s, j.it.MessageID, j.it.Text)
+		cancel()
+		a.mu.Lock()
+		delete(a.inflight, j.it.Key)
+		if err != nil {
+			// nothing was handed over: release the claim and retry later
+			delete(a.st.Journal, j.it.Key)
+			j.it.Attempts++
+			backoff := a.cfg.MinBackoff << min(j.it.Attempts-1, 16)
+			if backoff > a.cfg.MaxBackoff || backoff <= 0 {
+				backoff = a.cfg.MaxBackoff
+			}
+			j.it.NextAt = time.Now().Add(backoff)
+			if _, alive := a.st.Sessions[j.it.HSID]; alive {
+				a.st.Queue = append(a.st.Queue, j.it)
+			}
+			a.log.Printf("delivering %s to %s (attempt %d): %v", j.it.MessageID, j.it.HSID, j.it.Attempts, err)
+		}
+		a.persistLocked()
+		a.mu.Unlock()
+	}
+}
+
+// TakeAtBoundary hands a session's waiting messages to its turn boundary
+// hook, for harnesses whose busy sessions take messages there.
+func (a *Agent) TakeAtBoundary(hsid, event string) (api.HelperBoundaryResponse, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s, ok := a.st.Sessions[hsid]
+	if !ok {
+		return api.HelperBoundaryResponse{}, errUnknownSession
+	}
+	switch event {
+	case api.BoundaryPostToolUse:
+		s.State = api.StateBusy
+	case api.BoundaryStop:
+		s.State, s.Changed = api.StateIdle, true
+	default:
+		return api.HelperBoundaryResponse{}, fmt.Errorf("unknown boundary event %q", event)
+	}
+	d := a.deliverers[s.Harness]
+	var resp api.HelperBoundaryResponse
+	if d == nil || !d.HookRoute() {
+		a.persistLocked()
+		return resp, nil
+	}
+	var texts []string
+	a.st.Queue = filterItems(a.st.Queue, func(it *item) bool {
+		if it.HSID != hsid || it.Urgency == api.UrgencyNone {
+			return true
+		}
+		a.claimLocked(it, d.Transcript(s))
+		texts = append(texts, it.Text)
+		resp.MessageIDs = append(resp.MessageIDs, it.MessageID)
+		return false
+	})
+	resp.Text = strings.Join(texts, "\n\n")
+	if resp.Text != "" && event == api.BoundaryStop {
+		// the Stop hook continues the turn with these messages
+		s.State = api.StateBusy
+	}
+	a.persistLocked()
+	a.kick()
+	return resp, nil
+}
+
+func (a *Agent) confirmAndAck(ctx context.Context) {
+	type ack struct{ key, messageID, serverID string }
+	var acks []ack
+	a.mu.Lock()
+	changed := false
+	for key, e := range a.st.Journal {
+		switch e.State {
+		case journalSent:
+			found := false
+			if e.Transcript == "" {
+				// nothing to watch: the handover is all the helper can know
+				found = true
+			} else {
+				found, e.Offset = transcriptHas(e.Transcript, e.Offset, e.Marker)
+			}
+			if found {
+				e.State, changed = journalConfirmed, true
+			} else if time.Since(e.SentAt) > a.cfg.ConfirmWindow {
+				a.log.Printf("delivery %s to %s never showed in the transcript; not sending it again", e.MessageID, e.HSID)
+				e.State, changed = journalInDoubt, true
+			}
+		}
+		if e.State == journalConfirmed {
+			if e.Retraction {
+				e.State, changed = journalAcked, true
+				continue
+			}
+			acks = append(acks, ack{key, e.MessageID, e.ServerID})
+		}
+		if time.Since(e.SentAt) > 48*time.Hour {
+			delete(a.st.Journal, key)
+			changed = true
+		}
+	}
+	if changed {
+		a.persistLocked()
+	}
+	a.mu.Unlock()
+	if len(acks) == 0 {
+		return
+	}
+	c := a.serverClient()
+	if c == nil {
+		return
+	}
+	for _, k := range acks {
+		actx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		err := c.AckDelivery(actx, k.messageID, k.serverID)
+		cancel()
+		if err != nil {
+			a.log.Printf("acknowledging %s: %v", k.messageID, err)
+			continue
+		}
+		a.mu.Lock()
+		if e, ok := a.st.Journal[k.key]; ok {
+			e.State = journalAcked
+		}
+		a.persistLocked()
+		a.mu.Unlock()
+	}
+}
+
+// --- status ------------------------------------------------------------------
+
+// Status returns the status object for a session; hsid "" gives the
+// helper's connection only.
+func (a *Agent) Status(hsid string) api.Status {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	st := api.Status{
+		Connected: a.connected,
+		Rooms:     []api.StatusRoom{},
+		Memory:    api.MemoryStatus{State: api.MemoryOff, QuarantinedTurns: []int64{}},
+	}
+	if a.cred != nil {
+		st.Server = a.cred.Server
+	}
+	s, ok := a.st.Sessions[hsid]
+	if !ok {
+		return st
+	}
+	st.SessionID = s.ServerID
+	rooms := append([]api.Room(nil), s.Rooms...)
+	sort.SliceStable(rooms, func(i, j int) bool { return roomOrder(rooms[i].Kind) < roomOrder(rooms[j].Kind) })
+	for _, r := range rooms {
+		st.Rooms = append(st.Rooms, api.StatusRoom{ID: r.ID, Kind: r.Kind, Key: r.Key, Online: r.Online})
+		st.Online = max(st.Online, r.Online)
+	}
+	if s.Private {
+		st.Memory.State = api.MemoryPrivate
+	}
+	return st
+}
+
+func roomOrder(k api.RoomKind) int {
+	switch k {
+	case api.RoomRepo:
+		return 0
+	case api.RoomTask:
+		return 1
+	case api.RoomGeneral:
+		return 2
+	}
+	return 3
+}
+
+// Resolve finds the session of a caller by harness session id, Claude Code
+// inbox socket or one of its ancestor processes.
+func (a *Agent) Resolve(hsid, inbox string, pids []int) (api.HelperSession, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var found *Session
+	if s, ok := a.st.Sessions[hsid]; ok && hsid != "" {
+		found = s
+	}
+	for _, s := range a.st.Sessions {
+		if found != nil {
+			break
+		}
+		if inbox != "" && s.InboxSocket == inbox {
+			found = s
+		}
+	}
+	// the nearest ancestor that runs sessions decides; when it runs several
+	// (a shared Codex app-server), the caller is ambiguous
+	for _, pid := range pids {
+		if found != nil {
+			break
+		}
+		if pid <= 0 {
+			continue
+		}
+		var matches []*Session
+		for _, s := range a.st.Sessions {
+			if s.PID == pid {
+				matches = append(matches, s)
+			}
+		}
+		if len(matches) == 1 {
+			found = matches[0]
+		}
+		if len(matches) > 0 {
+			break
+		}
+	}
+	if found == nil {
+		return api.HelperSession{}, false
+	}
+	return api.HelperSession{
+		Harness: found.Harness, HarnessSessionID: found.HarnessSessionID, SessionID: found.ServerID,
+		Repo: found.Repo, Branch: found.Branch, Ticket: found.Ticket, State: found.State, Private: found.Private,
+	}, true
+}
+
+// noteJoined and noteLeft keep a session's room list current after the MCP
+// tools join or leave rooms.
+func (a *Agent) noteJoined(serverID string, room api.Room) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.rooms[room.ID] = room
+	if s := a.sessionByServerIDLocked(serverID); s != nil {
+		s.Rooms = append(filterRooms(s.Rooms, room.ID), room)
+		a.persistLocked()
+	}
+}
+
+func (a *Agent) noteLeft(serverID, roomID string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if s := a.sessionByServerIDLocked(serverID); s != nil {
+		s.Rooms = filterRooms(s.Rooms, roomID)
+		a.persistLocked()
+	}
+}
