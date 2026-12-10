@@ -111,14 +111,25 @@ func (s *Server) ownOrAdminSession(w http.ResponseWriter, r *http.Request, id au
 	return sess, true
 }
 
-// readableSession loads a session the caller may read; others are answered
-// as not found.
+// readableSession loads a session whose metadata the caller may read;
+// others are answered as not found.
 func (s *Server) readableSession(w http.ResponseWriter, r *http.Request, id auth.Identity) (store.Session, bool) {
+	return s.loadReadable(w, r, id, (*reader).session)
+}
+
+// readableTranscript loads a session whose turns and summary the caller may
+// read; others are answered as not found.
+func (s *Server) readableTranscript(w http.ResponseWriter, r *http.Request, id auth.Identity) (store.Session, bool) {
+	return s.loadReadable(w, r, id, (*reader).transcript)
+}
+
+func (s *Server) loadReadable(w http.ResponseWriter, r *http.Request, id auth.Identity,
+	may func(*reader, store.Session) (bool, error)) (store.Session, bool) {
 	sess, ok := s.session(w, r, r.PathValue("id"))
 	if !ok {
 		return sess, false
 	}
-	readable, err := s.reader(r.Context(), id).session(sess)
+	readable, err := may(s.reader(r.Context(), id), sess)
 	if err != nil {
 		s.fail(w, r, err)
 		return sess, false
@@ -259,7 +270,7 @@ func (s *Server) pinOf(ctx context.Context, sessionID string) (*api.Pin, error) 
 }
 
 func (s *Server) handleListTurns(w http.ResponseWriter, r *http.Request, id auth.Identity) {
-	sess, ok := s.readableSession(w, r, id)
+	sess, ok := s.readableTranscript(w, r, id)
 	if !ok {
 		return
 	}
@@ -311,7 +322,7 @@ func (s *Server) logAccess(w http.ResponseWriter, r *http.Request, id auth.Ident
 }
 
 func (s *Server) handleGetSummary(w http.ResponseWriter, r *http.Request, id auth.Identity) {
-	sess, ok := s.readableSession(w, r, id)
+	sess, ok := s.readableTranscript(w, r, id)
 	if !ok {
 		return
 	}
@@ -495,7 +506,7 @@ func (s *Server) mayReadHit(rd *reader, c store.SearchCandidate, rooms, sessions
 	if ok, cached := sessions[c.SessionID]; cached {
 		return ok, nil
 	}
-	ok, err := rd.session(store.Session{Session: api.Session{ID: c.SessionID, Owner: c.Owner, Repo: c.Repo}})
+	ok, err := rd.transcript(store.Session{Session: api.Session{ID: c.SessionID, Owner: c.Owner, Repo: c.Repo}})
 	sessions[c.SessionID] = ok
 	return ok, err
 }

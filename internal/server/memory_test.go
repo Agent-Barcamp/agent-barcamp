@@ -241,11 +241,6 @@ func TestSearchPermissions(t *testing.T) {
 	if len(hits) != 1 || hits[0].SessionID != secret.ID {
 		t.Fatalf("carol's hits %+v", hits)
 	}
-	r.client(t, "dev:ops-person:ops").must(http.StatusOK, "GET", "/api/v1/search?q=certificate&limit=10", nil, fresh(&hits))
-	// Operators read every session, but repo rooms only as repository readers.
-	if len(hits) != 2 {
-		t.Fatalf("operator hits %+v", hits)
-	}
 	bob.must(http.StatusOK, "GET", "/api/v1/search?q=certificate&ticket=PROJ-7&harness=claude-code", nil, fresh(&hits))
 	if len(hits) != 2 {
 		t.Fatalf("filtered %+v", hits)
@@ -266,6 +261,47 @@ func TestSearchPermissions(t *testing.T) {
 	bob.must(http.StatusBadRequest, "GET", "/api/v1/search", nil, nil)
 	bob.must(http.StatusBadRequest, "GET", "/api/v1/search?q=x&since=yesterday", nil, nil)
 	bob.must(http.StatusBadRequest, "GET", "/api/v1/search?q=x&limit=1000", nil, nil)
+}
+
+// TestOperatorsReadTranscriptsOnlyByRepository checks the permission rule
+// for transcripts: the operators group grants no repository access, only
+// the transcripts of sessions without a repository.
+func TestOperatorsReadTranscriptsOnlyByRepository(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	alice := r.client(t, "dev:alice:acme-devs").enrol("laptop")
+	inRepo := alice.register("h1", "acme/api", "main").Session
+	noRepo := alice.register("h2", "", "main").Session
+	alice.must(http.StatusNoContent, "PUT", turnPath(inRepo.ID, 1), turnBody(1, te("a", "rotated the payroll keys")), nil)
+	alice.must(http.StatusNoContent, "PUT", turnPath(noRepo.ID, 1), turnBody(1, te("a", "payroll scratch notes")), nil)
+	if _, err := r.pool.Exec(context.Background(), `INSERT INTO summaries (session_id, person, state, text)
+		VALUES ($1, 'alice', 'done', 'payroll summary')`, inRepo.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	ops := r.client(t, "dev:ops-person:ops")
+	ops.must(http.StatusNotFound, "GET", turnsPath(inRepo.ID), nil, nil)
+	ops.must(http.StatusNotFound, "GET", "/api/v1/sessions/"+inRepo.ID+"/summary", nil, nil)
+	var turns []api.Turn
+	ops.must(http.StatusOK, "GET", turnsPath(noRepo.ID), nil, fresh(&turns))
+	if len(turns) != 1 {
+		t.Fatalf("operator turns of a session without repository %+v", turns)
+	}
+	var hits []api.SearchHit
+	ops.must(http.StatusOK, "GET", "/api/v1/search?q=payroll", nil, fresh(&hits))
+	if len(hits) != 1 || hits[0].SessionID != noRepo.ID {
+		t.Fatalf("operator search %+v", hits)
+	}
+	// Session metadata stays readable to operators, as the chat server uses it.
+	ops.must(http.StatusOK, "GET", "/api/v1/sessions/"+inRepo.ID, nil, nil)
+
+	// Readers of the repository see the session's turn and summary, but not
+	// the transcript of a session without a repository.
+	bob := r.client(t, "dev:bob:acme-devs")
+	bob.must(http.StatusOK, "GET", "/api/v1/search?q=payroll", nil, fresh(&hits))
+	if len(hits) != 2 || hits[0].SessionID != inRepo.ID || hits[1].SessionID != inRepo.ID {
+		t.Fatalf("repository reader search %+v", hits)
+	}
+	bob.must(http.StatusNotFound, "GET", turnsPath(noRepo.ID), nil, nil)
 }
 
 func TestSummaries(t *testing.T) {

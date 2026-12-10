@@ -94,6 +94,19 @@ func (rd *reader) session(sess store.Session) (bool, error) {
 	return rd.repo(sess.Repo)
 }
 
+// transcript reports whether the caller may read a session's turns and
+// summary: their own, or one recorded in a repository they may read. The
+// operators group reads only transcripts of sessions without a repository.
+func (rd *reader) transcript(sess store.Session) (bool, error) {
+	if sess.Owner.Person == rd.id.Person {
+		return true, nil
+	}
+	if sess.Repo == "" {
+		return rd.s.isOperator(rd.id), nil
+	}
+	return rd.repo(sess.Repo)
+}
+
 // ownSession loads a session the caller acts as. Sessions act as their
 // person, so any of the person's workstations may act for it; an in-cluster
 // agent acts only for the sessions of its own service. It answers the
