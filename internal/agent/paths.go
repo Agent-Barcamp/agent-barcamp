@@ -22,7 +22,8 @@ type Paths struct {
 	Config string
 }
 
-// DefaultPaths returns the paths docs/api.md names for this OS.
+// DefaultPaths returns the paths docs/api.md names for this OS;
+// AGENT_BARCAMP_SOCKET overrides the socket.
 func DefaultPaths() (Paths, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -47,8 +48,12 @@ func DefaultPaths() (Paths, error) {
 			socketDir = filepath.Join(v, "agent-barcamp")
 		}
 	}
+	socket := filepath.Join(socketDir, "agent.sock")
+	if v := os.Getenv("AGENT_BARCAMP_SOCKET"); v != "" {
+		socket = v
+	}
 	return Paths{
-		Socket: filepath.Join(socketDir, "agent.sock"),
+		Socket: socket,
 		State:  state,
 		Config: filepath.Join(cfg, "agent-barcamp"),
 	}, nil

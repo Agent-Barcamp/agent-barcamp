@@ -85,6 +85,8 @@ type Session struct {
 	Changed   bool       `json:"changed"`
 	Rooms     []api.Room `json:"rooms,omitempty"`
 	StartedAt time.Time  `json:"started_at"`
+	// LastHook is when a hook of the session last reached the helper.
+	LastHook time.Time `json:"last_hook"`
 }
 
 // item is one framed text waiting for delivery into one session.
@@ -383,6 +385,7 @@ func (a *Agent) RegisterSession(ctx context.Context, req api.HelperRegisterReque
 		s.InboxSocket, s.InboxToken = req.InboxSocket, req.InboxToken
 	}
 	a.lastActive = time.Now()
+	s.LastHook = time.Now()
 	a.persistLocked()
 	if s.ServerID != "" {
 		resp := registerResponseLocked(s)
@@ -506,10 +509,22 @@ func (a *Agent) SetState(hsid string, st api.SessionState) bool {
 	if st == api.StateEnded {
 		return true
 	}
-	s.State = st
+	s.State, s.LastHook = st, time.Now()
 	a.persistLocked()
 	a.kick()
 	return true
+}
+
+// serverIDOf returns a session's server id; ok is false for an unknown
+// session.
+func (a *Agent) serverIDOf(hsid string) (string, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s, ok := a.st.Sessions[hsid]
+	if !ok {
+		return "", false
+	}
+	return s.ServerID, true
 }
 
 // MarkStopped records a turn's end: the session is idle and its transcript
@@ -521,7 +536,7 @@ func (a *Agent) MarkStopped(hsid string) bool {
 	if !ok {
 		return false
 	}
-	s.State, s.Changed = api.StateIdle, true
+	s.State, s.Changed, s.LastHook = api.StateIdle, true, time.Now()
 	a.persistLocked()
 	a.kick()
 	return true
@@ -960,6 +975,7 @@ func (a *Agent) TakeAtBoundary(hsid, event string) (api.HelperBoundaryResponse, 
 	if !ok {
 		return api.HelperBoundaryResponse{}, errUnknownSession
 	}
+	s.LastHook = time.Now()
 	switch event {
 	case api.BoundaryPostToolUse:
 		s.State = api.StateBusy
@@ -1118,7 +1134,9 @@ func (a *Agent) Resolve(hsid, inbox string, pids []int) (api.HelperSession, bool
 		}
 	}
 	// the nearest ancestor that runs sessions decides; when it runs several
-	// (a shared Codex app-server), the caller is ambiguous
+	// (a shared Codex app-server), the session whose hook ran last is the
+	// best guess, marked ambiguous
+	ambiguous := false
 	for _, pid := range pids {
 		if found != nil {
 			break
@@ -1132,12 +1150,12 @@ func (a *Agent) Resolve(hsid, inbox string, pids []int) (api.HelperSession, bool
 				matches = append(matches, s)
 			}
 		}
-		if len(matches) == 1 {
-			found = matches[0]
+		for _, m := range matches {
+			if found == nil || m.LastHook.After(found.LastHook) {
+				found = m
+			}
 		}
-		if len(matches) > 0 {
-			break
-		}
+		ambiguous = len(matches) > 1
 	}
 	if found == nil {
 		return api.HelperSession{}, false
@@ -1145,6 +1163,7 @@ func (a *Agent) Resolve(hsid, inbox string, pids []int) (api.HelperSession, bool
 	return api.HelperSession{
 		Harness: found.Harness, HarnessSessionID: found.HarnessSessionID, SessionID: found.ServerID,
 		Repo: found.Repo, Branch: found.Branch, Ticket: found.Ticket, State: found.State, Private: found.Private,
+		Ambiguous: ambiguous,
 	}, true
 }
 

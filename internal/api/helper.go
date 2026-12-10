@@ -62,6 +62,29 @@ type HelperSession struct {
 	Ticket           string       `json:"ticket,omitempty"`
 	State            SessionState `json:"state"`
 	Private          bool         `json:"private"`
+	// Ambiguous is set when the caller's process runs several sessions and
+	// the helper picked the one whose hook ran last.
+	Ambiguous bool `json:"ambiguous,omitempty"`
+}
+
+// Turn states of HelperTurn.
+const (
+	TurnPending     = "pending"
+	TurnHeld        = "held"
+	TurnUploading   = "uploading"
+	TurnUploaded    = "uploaded"
+	TurnFailed      = "failed"
+	TurnQuarantined = "quarantined"
+)
+
+// HelperTurn is one captured turn of a session
+// (GET /v1/turns/{harness_session_id}).
+type HelperTurn struct {
+	TurnSeq         int64     `json:"turn_seq"`
+	State           string    `json:"state"`
+	At              time.Time `json:"at"`
+	UploadInSeconds int       `json:"upload_in_seconds,omitempty"`
+	Preview         string    `json:"preview,omitempty"`
 }
 
 // Status is what the Claude Code mod and the Codex statusline provider show

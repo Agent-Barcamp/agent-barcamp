@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -142,9 +141,11 @@ func (s *server) self(ctx context.Context) (api.HelperSession, error) {
 	if hs.SessionID == "" {
 		return hs, errors.New("this session is not registered with the server yet; try again shortly")
 	}
-	s.mu.Lock()
-	s.session = &hs
-	s.mu.Unlock()
+	if !hs.Ambiguous {
+		s.mu.Lock()
+		s.session = &hs
+		s.mu.Unlock()
+	}
 	return hs, nil
 }
 
@@ -369,138 +370,4 @@ func (s *server) private(ctx context.Context, _ *mcp.CallToolRequest, in Private
 		return textResult("This session is private: its transcript is not captured. Chat continues."), nil, nil
 	}
 	return textResult("This session is public again."), nil, nil
-}
-
-func (s *server) status(ctx context.Context, hsid string) (api.Status, error) {
-	var st api.Status
-	err := s.o.Helper.Do(ctx, http.MethodGet, "/v1/status?harness_session_id="+url.QueryEscape(hsid), nil, &st)
-	return st, err
-}
-
-func (s *server) statusTool(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
-	hsid := ""
-	if me, err := s.self(ctx); err == nil {
-		hsid = me.HarnessSessionID
-	}
-	st, err := s.status(ctx, hsid)
-	if err != nil {
-		return nil, nil, err
-	}
-	return textResult(StatusText(st)), nil, nil
-}
-
-// StatusText renders the status object as one line, like the Claude Code
-// mod's status line.
-func StatusText(st api.Status) string {
-	dot := "●"
-	if !st.Connected {
-		dot = "○ offline"
-	}
-	var keys []string
-	for _, r := range st.Rooms {
-		keys = append(keys, r.Key)
-	}
-	rooms := strings.Join(keys, " · ")
-	if rooms == "" {
-		rooms = "no rooms"
-	}
-	return fmt.Sprintf("barcamp %s %s   %d online   memory %s", dot, rooms, st.Online, memoryText(st.Memory))
-}
-
-func memoryText(m api.MemoryStatus) string {
-	switch m.State {
-	case api.MemoryPending:
-		return fmt.Sprintf("↑ turn %d in %d:%02d", m.PendingTurn, m.UploadInSeconds/60, m.UploadInSeconds%60)
-	case api.MemoryUploading:
-		return "↑ uploading"
-	case api.MemoryOK:
-		if m.LastUpload != nil {
-			return "✓ " + m.LastUpload.Local().Format("15:04")
-		}
-		return "✓"
-	case api.MemoryFailed:
-		return fmt.Sprintf("⚠ %d queued", m.Queued)
-	case api.MemoryQuarantined:
-		if len(m.QuarantinedTurns) > 0 {
-			return fmt.Sprintf("⚠ review turn %d", m.QuarantinedTurns[0])
-		}
-		return "⚠ review"
-	case api.MemoryPrivate:
-		return "○ private"
-	}
-	return "off"
-}
-
-// codexSnapshot is the part of Codex's statusline snapshot used here.
-type codexSnapshot struct {
-	Thread struct {
-		ID    string `json:"id"`
-		Model struct {
-			DisplayName string `json:"display_name"`
-		} `json:"model"`
-		Workspace struct {
-			Cwd string `json:"cwd"`
-		} `json:"workspace"`
-	} `json:"thread"`
-}
-
-func (s *server) statusline(ctx context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
-	var snap codexSnapshot
-	if req.Params != nil && req.Params.Meta != nil {
-		if raw, ok := req.Params.Meta[statuslineStateKey]; ok {
-			data, _ := json.Marshal(raw)
-			_ = json.Unmarshal(data, &snap)
-		}
-	}
-	st, err := s.status(ctx, snap.Thread.ID)
-	if err != nil {
-		// the helper is down: say so instead of failing the reader, which
-		// would stop until the person reselects the provider
-		st = api.Status{Memory: api.MemoryStatus{State: api.MemoryOff}}
-	}
-	data, err := json.Marshal(StatuslineTree(st, snap.Thread.Model.DisplayName, snap.Thread.Workspace.Cwd))
-	if err != nil {
-		return nil, err
-	}
-	return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: StatuslineURI, MIMEType: "application/json", Text: string(data)}}}, nil
-}
-
-type node struct {
-	Type     string         `json:"type"`
-	Props    map[string]any `json:"props,omitempty"`
-	Children []any          `json:"children"`
-}
-
-// StatuslineTree renders the status as a Codex statusline UI tree (version
-// 1 elements only). The provider replaces Codex's own footer, so the line
-// repeats the model and the directory.
-func StatuslineTree(st api.Status, model, cwd string) any {
-	badge := node{Type: "badge", Props: map[string]any{"color": "success"}, Children: []any{"barcamp"}}
-	if !st.Connected {
-		badge = node{Type: "badge", Props: map[string]any{"color": "danger"}, Children: []any{"barcamp offline"}}
-	}
-	var keys []string
-	for _, r := range st.Rooms {
-		keys = append(keys, r.Key)
-	}
-	children := []any{badge}
-	if len(keys) > 0 {
-		children = append(children, node{Type: "text", Children: []any{strings.Join(keys, " · ")}})
-	}
-	children = append(children,
-		node{Type: "text", Children: []any{fmt.Sprintf("%d online", st.Online)}},
-		node{Type: "text", Props: map[string]any{"color": "status-metadata"}, Children: []any{"memory " + memoryText(st.Memory)}},
-		node{Type: "spacer", Children: []any{}},
-	)
-	var tail []string
-	if model != "" {
-		tail = append(tail, model)
-	}
-	if cwd != "" {
-		tail = append(tail, filepath.Base(cwd))
-	}
-	if len(tail) > 0 {
-		children = append(children, node{Type: "text", Props: map[string]any{"color": "status-model"}, Children: []any{strings.Join(tail, " · ")}})
-	}
-	return node{Type: "row", Props: map[string]any{"gap": 2}, Children: children}
 }

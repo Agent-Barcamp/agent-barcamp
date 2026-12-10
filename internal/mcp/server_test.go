@@ -14,6 +14,7 @@ import (
 	"github.com/Agent-Barcamp/agent-barcamp/internal/agent"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/client/fake"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/statusline"
 )
 
 func startHelper(t *testing.T, srv *fake.Server) *agent.Local {
@@ -175,22 +176,40 @@ func TestStatuslineResource(t *testing.T) {
 		t.Fatalf("contents = %+v", res.Contents)
 	}
 	text := res.Contents[0].Text
-	for _, want := range []string{`"type":"row"`, `"general"`, `memory off`, `gpt-x · api`, `"type":"badge"`} {
+	for _, want := range []string{`"type":"row"`, ` general`, `memory `, `"off"`, `gpt-x · api`, `"preserveWhitespace":true`} {
 		if !strings.Contains(text, want) {
 			t.Errorf("tree lacks %s: %s", want, text)
 		}
 	}
 }
 
-func TestStatusText(t *testing.T) {
-	last := time.Date(2026, 12, 10, 14, 2, 0, 0, time.Local)
-	st := api.Status{Connected: true, Online: 4, Rooms: []api.StatusRoom{{Key: "acme/api"}, {Key: "PROJ-319"}, {Key: "general"}},
-		Memory: api.MemoryStatus{State: api.MemoryOK, LastUpload: &last}}
-	if got := StatusText(st); got != "barcamp ● acme/api · PROJ-319 · general   4 online   memory ✓ 14:02" {
-		t.Fatalf("StatusText = %q", got)
+// The tree's text is the plain line every renderer prints.
+func TestStatuslineTreeText(t *testing.T) {
+	segs := statusline.Segments(statusline.Snapshot{Reason: statusline.ReasonOK, At: time.Now(), Status: &api.Status{
+		Connected: true, Online: 4, Rooms: []api.StatusRoom{{Kind: api.RoomGeneral, Key: "general"}, {Kind: api.RoomRepo, Key: "acme/api"}},
+		Memory: api.MemoryStatus{State: api.MemoryFailed, Queued: 2},
+	}}, time.Now(), time.UTC)
+	data, _ := json.Marshal(StatuslineTree(segs, "", ""))
+	var tree any
+	_ = json.Unmarshal(data, &tree)
+	var text func(any) string
+	text = func(v any) string {
+		switch n := v.(type) {
+		case string:
+			return n
+		case map[string]any:
+			var b strings.Builder
+			for _, c := range n["children"].([]any) {
+				b.WriteString(text(c))
+			}
+			return b.String()
+		}
+		return ""
 	}
-	st.Memory = api.MemoryStatus{State: api.MemoryPending, PendingTurn: 12, UploadInSeconds: 100}
-	if got := memoryText(st.Memory); got != "↑ turn 12 in 1:40" {
-		t.Fatalf("pending = %q", got)
+	if got, want := text(tree), "barcamp ● acme/api · general   4 online   memory ⚠ 2 queued"; got != want {
+		t.Fatalf("tree text = %q, want %q", got, want)
+	}
+	if !strings.Contains(string(data), `"color":"red"`) {
+		t.Fatalf("failed memory not red: %s", data)
 	}
 }

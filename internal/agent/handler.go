@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -138,12 +139,47 @@ func (a *Agent) Handler() http.Handler {
 	memoryOff := func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 501, "memory_off", "session memory capture is not available in this helper version")
 	}
+	// memory capture comes later: no turn is captured yet, so there is
+	// nothing to hold, release or delete one by one
 	mux.HandleFunc("POST /v1/turns/{hsid}/{seq}/hold", memoryOff)
+	mux.HandleFunc("DELETE /v1/turns/{hsid}/{seq}/hold", memoryOff)
 	mux.HandleFunc("DELETE /v1/turns/{hsid}/{seq}", memoryOff)
+	mux.HandleFunc("GET /v1/turns/{hsid}", session(func(w http.ResponseWriter, r *http.Request, hsid string) bool {
+		if _, ok := a.serverIDOf(hsid); !ok {
+			return false
+		}
+		writeJSON(w, 200, []api.HelperTurn{})
+		return true
+	}))
+	mux.HandleFunc("DELETE /v1/turns/{hsid}", session(func(w http.ResponseWriter, r *http.Request, hsid string) bool {
+		if _, err := time.Parse(time.RFC3339, r.URL.Query().Get("since")); err != nil {
+			writeError(w, 400, "bad_request", "since must be an RFC 3339 time")
+			return true
+		}
+		if _, ok := a.serverIDOf(hsid); !ok {
+			return false
+		}
+		// nothing captured here and nothing uploaded by this helper version
+		w.WriteHeader(204)
+		return true
+	}))
+	mux.HandleFunc("DELETE /v1/sessions/{hsid}/transcript", session(func(w http.ResponseWriter, r *http.Request, hsid string) bool {
+		serverID, ok := a.serverIDOf(hsid)
+		if !ok {
+			return false
+		}
+		if serverID == "" {
+			w.WriteHeader(204) // never registered, so nothing on the server
+			return true
+		}
+		a.forwardTo(w, r, "/api/v1/sessions/"+url.PathEscape(serverID)+"/transcript")
+		return true
+	}))
 
 	// server API pass-through, under the workstation credential
 	for _, route := range []string{
 		"GET /v1/rooms",
+		"GET /v1/search",
 		"GET /v1/rooms/{id}/messages",
 		"GET /v1/rooms/{id}/presence",
 		"POST /v1/messages",
@@ -159,6 +195,11 @@ func (a *Agent) Handler() http.Handler {
 // forward sends a helper API request to the server API and copies the
 // answer back; joins and leaves also update the session's room list.
 func (a *Agent) forward(w http.ResponseWriter, r *http.Request) {
+	a.forwardTo(w, r, "/api"+r.URL.Path)
+}
+
+// forwardTo sends the request to path on the server.
+func (a *Agent) forwardTo(w http.ResponseWriter, r *http.Request, path string) {
 	c := a.serverClient()
 	if c == nil {
 		writeError(w, 503, "not_enrolled", errNotEnrolled.Error())
@@ -171,7 +212,7 @@ func (a *Agent) forward(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	target := strings.TrimRight(c.BaseURL, "/") + "/api" + r.URL.Path
+	target := strings.TrimRight(c.BaseURL, "/") + path
 	if r.URL.RawQuery != "" {
 		target += "?" + r.URL.RawQuery
 	}

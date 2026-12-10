@@ -50,6 +50,15 @@ type Server struct {
 	lastEventIDs []string
 	next         int
 	notify       chan struct{}
+
+	transcriptDeletes []string
+}
+
+// TranscriptDeletes returns the sessions whose transcript was deleted.
+func (s *Server) TranscriptDeletes() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.transcriptDeletes)
 }
 
 type workstation struct {
@@ -458,6 +467,15 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, c caller) {
 			return
 		}
 		s.retractLocked(parts[1])
+		w.WriteHeader(204)
+	case r.Method == "GET" && path == "/search":
+		writeError(w, 501, "not_implemented", "search is not implemented yet")
+	case len(parts) == 3 && parts[0] == "sessions" && parts[2] == "transcript" && r.Method == "DELETE":
+		if _, ok := s.sessions[parts[1]]; !ok {
+			writeError(w, 404, "not_found", "no such session")
+			return
+		}
+		s.transcriptDeletes = append(s.transcriptDeletes, parts[1])
 		w.WriteHeader(204)
 	case r.Method == "POST" && path == "/deliveries":
 		var ack api.AckDeliveryRequest
