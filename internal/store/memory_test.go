@@ -205,7 +205,7 @@ func TestScanQuarantineRelease(t *testing.T) {
 	if !turn.Quarantined || !slices.Equal(turn.QuarantineRules, []string{"AWS"}) {
 		t.Fatalf("turn %+v", turn)
 	}
-	if hits, _ := s.SearchCandidates(ctx, SearchQuery{Q: "leaked"}, 0, 10); len(hits) != 0 {
+	if hits, _ := s.SearchCandidates(ctx, SearchQuery{Q: "leaked"}, 10); len(hits) != 0 {
 		t.Fatalf("quarantined turn found: %+v", hits)
 	}
 	if err := s.ReleaseTurn(ctx, sess.ID, 1); err != nil {
@@ -214,7 +214,7 @@ func TestScanQuarantineRelease(t *testing.T) {
 	if err := s.ReleaseTurn(ctx, sess.ID, 1); !errors.Is(err, ErrNotQuarantined) {
 		t.Fatalf("second release: %v", err)
 	}
-	if hits, _ := s.SearchCandidates(ctx, SearchQuery{Q: "leaked"}, 0, 10); len(hits) != 1 {
+	if hits, _ := s.SearchCandidates(ctx, SearchQuery{Q: "leaked"}, 10); len(hits) != 1 {
 		t.Fatalf("released turn not found: %+v", hits)
 	}
 	if got := eventTypes(t, s, w); !slices.Equal(got, []string{"turn.quarantined:1", "turn.released:1"}) {
@@ -359,7 +359,7 @@ func TestSearchCandidatesAndSnippets(t *testing.T) {
 	if _, err := s.pool.Exec(ctx, `INSERT INTO summaries (session_id, person, state, text) VALUES ($1, 'alice', 'done', 'billing work')`, sess.ID); err != nil {
 		t.Fatal(err)
 	}
-	c, err := s.SearchCandidates(ctx, SearchQuery{Q: "billing migration"}, 0, 10)
+	c, err := s.SearchCandidates(ctx, SearchQuery{Q: "billing migration"}, 10)
 	if err != nil || len(c) != 2 {
 		t.Fatalf("candidates %+v %v", c, err)
 	}
@@ -379,17 +379,17 @@ func TestSearchCandidatesAndSnippets(t *testing.T) {
 			t.Fatalf("turn candidate %+v", x)
 		}
 	}
-	if c, _ := s.SearchCandidates(ctx, SearchQuery{Q: "billing -migration"}, 0, 10); len(c) != 1 || c[0].Type != "summary" {
+	if c, _ := s.SearchCandidates(ctx, SearchQuery{Q: "billing -migration"}, 10); len(c) != 1 || c[0].Type != "summary" {
 		t.Fatalf("exclusion %+v", c)
 	}
-	if c, _ := s.SearchCandidates(ctx, SearchQuery{Q: "billing", Repo: "acme/other"}, 0, 10); len(c) != 0 {
+	if c, _ := s.SearchCandidates(ctx, SearchQuery{Q: "billing", Repo: "acme/other"}, 10); len(c) != 0 {
 		t.Fatalf("repo filter %+v", c)
 	}
-	if c, _ := s.SearchCandidates(ctx, SearchQuery{Q: "billing", Person: "bob"}, 0, 10); len(c) != 0 {
+	if c, _ := s.SearchCandidates(ctx, SearchQuery{Q: "billing", Person: "bob"}, 10); len(c) != 0 {
 		t.Fatalf("person filter %+v", c)
 	}
 	future := time.Now().Add(time.Hour)
-	if c, _ := s.SearchCandidates(ctx, SearchQuery{Q: "billing", Since: &future}, 0, 10); len(c) != 0 {
+	if c, _ := s.SearchCandidates(ctx, SearchQuery{Q: "billing", Since: &future}, 10); len(c) != 0 {
 		t.Fatalf("since filter %+v", c)
 	}
 	hits := []api.SearchHit{c[0].SearchHit, c[1].SearchHit}
@@ -400,5 +400,77 @@ func TestSearchCandidatesAndSnippets(t *testing.T) {
 		if !strings.Contains(h.Snippet, "**billing**") {
 			t.Fatalf("snippet %q", h.Snippet)
 		}
+	}
+}
+
+// TestSearchCandidatesCursorAndSkip checks that paging with After visits
+// every candidate once in ranking order, and that SkipRepos drops the
+// candidates of unreadable repositories except the caller's own.
+func TestSearchCandidatesCursorAndSkip(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+	alice := mustWorkstation(t, s, "alice", "a")
+	carol := mustWorkstation(t, s, "carol", "c")
+	open := mustSession(t, s, alice, "h1", "acme/api")
+	own := mustSession(t, s, alice, "h2", "secret/vault")
+	secret := mustSession(t, s, carol, "h3", "secret/vault")
+	upload := func(sess Session, n int) {
+		for i := range n {
+			if _, _, err := s.UpsertTurn(ctx, TurnUpload{SessionID: sess.ID, TurnSeq: int64(i + 1),
+				Entries: []api.TranscriptEntry{entry("a", "rotating the signing key")}}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	upload(open, 3)
+	upload(own, 2)
+	upload(secret, 7)
+	room, _ := s.EnsureRoom(ctx, api.RoomRepo, "secret/vault", "")
+	none := func(Room, []Session, Message) []api.Delivery { return nil }
+	if _, _, err := s.PostMessage(ctx, NewMessage{RoomID: room.ID, Author: api.Principal{Person: "alice", SessionID: own.ID},
+		Kind: api.KindNote, Body: "the signing key moved", ExpiresAt: time.Now().Add(time.Hour)}, none); err != nil {
+		t.Fatal(err)
+	}
+
+	all, err := s.SearchCandidates(ctx, SearchQuery{Q: "signing key"}, 100)
+	if err != nil || len(all) != 13 {
+		t.Fatalf("all candidates %d %v", len(all), err)
+	}
+	q := SearchQuery{Q: "signing key"}
+	var paged []SearchCandidate
+	for {
+		page, err := s.SearchCandidates(ctx, q, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		paged = append(paged, page...)
+		if len(page) < 4 {
+			break
+		}
+		q.After = &page[len(page)-1]
+	}
+	if len(paged) != len(all) {
+		t.Fatalf("paged %d of %d candidates", len(paged), len(all))
+	}
+	for i := range all {
+		if paged[i].Type != all[i].Type || paged[i].ID != all[i].ID {
+			t.Fatalf("candidate %d: paged %+v, want %+v", i, paged[i], all[i])
+		}
+	}
+
+	skipped, err := s.SearchCandidates(ctx, SearchQuery{Q: "signing key", SkipRepos: []string{"secret/vault"},
+		Own: []string{"alice"}}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := map[string]int{}
+	for _, c := range skipped {
+		if c.Type == "message" {
+			t.Fatalf("message of a skipped repo room: %+v", c)
+		}
+		sessions[c.SessionID]++
+	}
+	if len(skipped) != 5 || sessions[open.ID] != 3 || sessions[own.ID] != 2 {
+		t.Fatalf("skipped candidates %v", sessions)
 	}
 }

@@ -19,6 +19,16 @@ func (s *Server) handleListRooms(w http.ResponseWriter, r *http.Request, id auth
 		return
 	}
 	rd := s.reader(r.Context(), id)
+	var repos []string
+	for _, room := range all {
+		if room.Kind == api.RoomRepo {
+			repos = append(repos, room.Key)
+		}
+	}
+	if err := rd.prefetch(repos); err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	var readable []store.Room
 	for _, room := range all {
 		ok, err := rd.room(room)

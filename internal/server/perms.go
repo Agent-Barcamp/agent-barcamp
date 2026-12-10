@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
@@ -32,18 +33,78 @@ func (rd *reader) repo(repo string) (bool, error) {
 	if repo == "" {
 		return false, nil
 	}
-	if rd.id.Service != nil {
-		return rd.id.Service.Allows(api.RoomRepo, repo), nil
-	}
 	if ok, cached := rd.repos[repo]; cached {
 		return ok, nil
 	}
-	ok, err := rd.s.Access.CanRead(rd.ctx, rd.id.Subject(), repo)
-	if err != nil {
+	if err := rd.prefetch([]string{repo}); err != nil {
 		return false, err
 	}
-	rd.repos[repo] = ok
-	return ok, nil
+	return rd.repos[repo], nil
+}
+
+// accessParallel bounds the questions one request asks the access provider
+// at a time.
+const accessParallel = 8
+
+// prefetch answers the repositories not answered yet, asking the access
+// provider concurrently, so that a page of items from many repositories
+// costs about one round trip per accessParallel repositories.
+func (rd *reader) prefetch(repos []string) error {
+	var ask []string
+	for _, repo := range repos {
+		if _, cached := rd.repos[repo]; !cached && repo != "" && !slices.Contains(ask, repo) {
+			ask = append(ask, repo)
+		}
+	}
+	if svc := rd.id.Service; svc != nil {
+		for _, repo := range ask {
+			rd.repos[repo] = svc.Allows(api.RoomRepo, repo)
+		}
+		return nil
+	}
+	answers := make([]bool, len(ask))
+	errs := make([]error, len(ask))
+	sem := make(chan struct{}, accessParallel)
+	var wg sync.WaitGroup
+	for i, repo := range ask {
+		sem <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-sem }()
+			answers[i], errs[i] = rd.s.Access.CanRead(rd.ctx, rd.id.Subject(), repo)
+		})
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	for i, repo := range ask {
+		rd.repos[repo] = answers[i]
+	}
+	return nil
+}
+
+// unreadable lists the repositories found unreadable so far.
+func (rd *reader) unreadable() []string {
+	var out []string
+	for repo, ok := range rd.repos {
+		if !ok {
+			out = append(out, repo)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// owners lists the owners whose items the caller owns, as owns decides:
+// the caller and, for a person, the teams of their groups.
+func (rd *reader) owners() []string {
+	out := []string{rd.id.Person}
+	if rd.id.Service == nil {
+		for _, g := range rd.id.Groups {
+			out = append(out, auth.TeamPrefix+g)
+		}
+	}
+	return out
 }
 
 // room applies the permission rule to a room: repo rooms follow their

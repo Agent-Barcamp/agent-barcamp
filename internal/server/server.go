@@ -63,6 +63,9 @@ type Server struct {
 	cfg Config
 	// keepAlive is a field so tests can shorten it.
 	keepAlive time.Duration
+	// searchPage and searchScan bound how many candidates one search reads
+	// per query and in total; fields so tests can shorten them.
+	searchPage, searchScan int
 	// scanWake asks the scan loop to look for new turns.
 	scanWake chan struct{}
 	// retractWake asks the retraction loop to look for due jobs.
@@ -80,7 +83,7 @@ func New(cfg Config, d Deps) *Server {
 	if d.Metrics == nil {
 		d.Metrics = NewMetrics()
 	}
-	return &Server{Deps: d, cfg: cfg, keepAlive: keepAlive, scanWake: make(chan struct{}, 1),
+	return &Server{Deps: d, cfg: cfg, keepAlive: keepAlive, searchPage: searchPage, searchScan: searchScan, scanWake: make(chan struct{}, 1),
 		retractWake: make(chan struct{}, 1)}
 }
 

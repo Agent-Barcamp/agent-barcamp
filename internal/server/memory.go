@@ -25,8 +25,8 @@ const (
 	// abandonedUpload is when an object written for an upload whose row
 	// never committed is deleted.
 	abandonedUpload = time.Hour
-	// searchPage and searchScan bound how many candidates one search reads
-	// per query and in total while filtering by permission.
+	// searchPage and searchScan are the defaults of Server.searchPage and
+	// Server.searchScan.
 	searchPage = 100
 	searchScan = 1000
 )
@@ -464,12 +464,17 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, id auth.Id
 	sessions := map[string]bool{}
 	hits := []api.SearchHit{}
 	read := map[string]string{}
-	for offset := 0; offset < searchScan && len(hits) < limit; offset += searchPage {
-		cands, err := s.Store.SearchCandidates(ctx, query, offset, searchPage)
+	query.Own = rd.owners()
+	for scanned := 0; scanned < s.searchScan && len(hits) < limit; {
+		cands, err := s.Store.SearchCandidates(ctx, query, s.searchPage)
+		if err == nil {
+			err = rd.prefetch(candidateRepos(cands))
+		}
 		if err != nil {
 			s.fail(w, r, err)
 			return
 		}
+		scanned += len(cands)
 		for _, c := range cands {
 			allowed, err := s.mayReadHit(rd, c, rooms, sessions)
 			if err != nil {
@@ -488,9 +493,12 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, id auth.Id
 				break
 			}
 		}
-		if len(cands) < searchPage {
+		if len(cands) < s.searchPage {
 			break
 		}
+		// Later pages skip the repositories found unreadable, so that one
+		// busy repository cannot use up the scan limit.
+		query.After, query.SkipRepos = &cands[len(cands)-1], rd.unreadable()
 	}
 	if err := s.Store.Snippets(ctx, query.Q, hits); err != nil {
 		s.fail(w, r, err)
@@ -500,6 +508,21 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, id auth.Id
 		return
 	}
 	writeJSON(w, http.StatusOK, hits)
+}
+
+// candidateRepos lists the repositories whose permission decides search
+// candidates: those of repo rooms for messages, of sessions for the rest.
+func candidateRepos(cands []store.SearchCandidate) []string {
+	out := make([]string, 0, len(cands))
+	for _, c := range cands {
+		switch {
+		case c.Type != "message":
+			out = append(out, c.Repo)
+		case c.Room.Kind == api.RoomRepo:
+			out = append(out, c.Room.Key)
+		}
+	}
+	return out
 }
 
 // mayReadHit applies the permission rule to a search candidate, caching
