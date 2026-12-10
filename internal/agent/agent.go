@@ -918,7 +918,7 @@ func (a *Agent) handleEvent(ctx context.Context, c *client.Client, ev api.Event)
 			s.Rooms = filterRooms(s.Rooms, ev.RoomID)
 		}
 		delete(a.rooms, ev.RoomID)
-	case api.EventTurnQuarantined, api.EventTurnDeleted:
+	case api.EventTurnQuarantined, api.EventTurnReleased, api.EventTurnDeleted:
 		a.turnEventLocked(ev)
 	}
 	a.persistLocked()

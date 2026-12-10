@@ -56,6 +56,7 @@ type Server struct {
 	uploads           []TurnUpload
 	turnDeletes       []TurnUpload
 	uploadFailure     int
+	quarantined       map[string]bool // session id/turn seq
 }
 
 // TurnUpload records one PUT or DELETE of a turn.
@@ -107,6 +108,7 @@ func (s *Server) turnsLocked(sessionID string) []api.UploadTurnRequest {
 func (s *Server) Quarantine(sessionID string, turnSeq int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.quarantined[sessionID+"/"+strconv.FormatInt(turnSeq, 10)] = true
 	s.emitLocked(api.Event{Type: api.EventTurnQuarantined, At: time.Now().UTC(), SessionID: sessionID, TurnSeq: turnSeq})
 }
 
@@ -157,6 +159,7 @@ func New(t testing.TB) *Server {
 		acked:        map[string]bool{},
 		updates:      map[string]int{},
 		turns:        map[string]map[int64]*api.UploadTurnRequest{},
+		quarantined:  map[string]bool{},
 		subs:         map[*subscriber]struct{}{},
 		notify:       make(chan struct{}),
 	}
@@ -554,6 +557,16 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, c caller) {
 			return
 		}
 		writeJSON(w, 200, s.turnsLocked(parts[1]))
+	case len(parts) == 5 && parts[0] == "sessions" && parts[2] == "turns" && parts[4] == "release" && r.Method == "POST":
+		seq, _ := strconv.ParseInt(parts[3], 10, 64)
+		key := parts[1] + "/" + parts[3]
+		if !s.quarantined[key] {
+			writeError(w, 409, "not_quarantined", "the turn is not quarantined")
+			return
+		}
+		delete(s.quarantined, key)
+		s.emitLocked(api.Event{Type: api.EventTurnReleased, At: time.Now().UTC(), SessionID: parts[1], TurnSeq: seq})
+		w.WriteHeader(204)
 	case len(parts) == 4 && parts[0] == "sessions" && parts[2] == "turns" && (r.Method == "PUT" || r.Method == "DELETE"):
 		s.turnLocked(w, r, c, parts[1], parts[3])
 	case r.Method == "POST" && path == "/deliveries":
@@ -591,6 +604,7 @@ func (s *Server) turnLocked(w http.ResponseWriter, r *http.Request, c caller, se
 	if r.Method == "DELETE" {
 		delete(s.turns[sessionID], seq)
 		s.turnDeletes = append(s.turnDeletes, TurnUpload{SessionID: sessionID, TurnSeq: seq})
+		s.emitLocked(api.Event{Type: api.EventTurnDeleted, At: time.Now().UTC(), SessionID: sessionID, TurnSeq: seq})
 		w.WriteHeader(204)
 		return
 	}
@@ -607,12 +621,10 @@ func (s *Server) turnLocked(w http.ResponseWriter, r *http.Request, c caller, se
 		t = &api.UploadTurnRequest{TurnSeq: seq}
 		s.turns[sessionID][seq] = t
 	}
-	// idempotent by entry key: a repeated key replaces its entry
+	// idempotent by entry key, as the real server: a key the turn holds
+	// keeps its first content
 	for _, e := range req.Entries {
-		i := slices.IndexFunc(t.Entries, func(o api.TranscriptEntry) bool { return o.Key == e.Key })
-		if i >= 0 {
-			t.Entries[i] = e
-		} else {
+		if !slices.ContainsFunc(t.Entries, func(o api.TranscriptEntry) bool { return o.Key == e.Key }) {
 			t.Entries = append(t.Entries, e)
 		}
 	}

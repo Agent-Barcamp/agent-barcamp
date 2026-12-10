@@ -491,3 +491,55 @@ func TestQueueAgeWarning(t *testing.T) {
 		t.Fatalf("warning = %q", w)
 	}
 }
+
+// A secret that only shows once a running turn's later records join the
+// ones already uploaded at a checkpoint: the server keeps the first content
+// of an entry key, so the helper replaces the uploaded turn.
+func TestCaptureSecretAcrossACheckpointReplacesTheUpload(t *testing.T) {
+	srv := fake.New(t)
+	rules := filepath.Join(t.TempDir(), "redact.toml")
+	if err := os.WriteFile(rules, []byte("[[rules]]\nid = \"split-secret\"\ndescription = \"test\"\nregex = '''(?s)SPLIT-BEGIN.*?SPLIT-END'''\nkeywords = [\"split-begin\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := startMemHelper(t, srv, time.Millisecond, func(c *Config) { c.RedactRules = rules })
+	eventually(t, "the event stream", func() bool { return srv.Connects() > 0 })
+	h.do(t, "POST", "/v1/sessions/m1/state", api.HelperStateRequest{State: api.StateBusy})
+	h.tr.prompt("print it slowly")
+	h.tr.toolResult("SPLIT-BEGIN first half")
+	h.do(t, "POST", "/v1/sessions/m1/checkpoint", nil)
+	eventually(t, "the checkpoint upload", func() bool { return len(srv.Uploads()) == 1 })
+	if text := uploaded(srv, h.reg.Session.ID)[1]; !strings.Contains(text, "first half") {
+		t.Fatalf("checkpoint = %q", text)
+	}
+	h.tr.toolResult("second half SPLIT-END")
+	h.tr.end()
+	h.stop(t)
+	eventually(t, "the replaced turn", func() bool {
+		text := uploaded(srv, h.reg.Session.ID)[1]
+		return strings.Count(text, "[redacted:split-secret]") == 2 && !strings.Contains(text, "half")
+	})
+	if d := srv.TurnDeletes(); len(d) != 1 || d[0].TurnSeq != 1 {
+		t.Fatalf("deletes = %+v", d)
+	}
+	// the helper's own delete event does not drop the turn
+	time.Sleep(100 * time.Millisecond)
+	if turns := h.turns(t); len(turns) != 1 || turns[0].State != api.TurnUploaded {
+		t.Fatalf("turns = %+v", turns)
+	}
+}
+
+func TestReleaseQuarantinedTurn(t *testing.T) {
+	srv := fake.New(t)
+	h := startMemHelper(t, srv, time.Millisecond, nil)
+	eventually(t, "the event stream", func() bool { return srv.Connects() > 0 })
+	h.tr.prompt("turn 1")
+	h.tr.end()
+	h.stop(t)
+	eventually(t, "uploaded", func() bool { return len(srv.Uploads()) == 1 })
+	srv.Quarantine(h.reg.Session.ID, 1)
+	eventually(t, "quarantined", func() bool { return h.status(t).State == api.MemoryQuarantined })
+	h.do(t, "DELETE", "/v1/turns/m1/1/hold", nil)
+	eventually(t, "released", func() bool {
+		return h.status(t).State == api.MemoryOK && h.turns(t)[0].State == api.TurnUploaded
+	})
+}

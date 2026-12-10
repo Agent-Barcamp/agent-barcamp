@@ -140,7 +140,7 @@ The helper listens on a Unix socket, mode `0600`:
 | `GET /v1/search?q=<query>&...` | | as the server API's `GET /api/v1/search` | mod pane, MCP tools |
 | `POST /v1/rooms/join`, `POST /v1/rooms/{id}/leave` | as the server API | as the server API | MCP tools |
 | `POST /v1/turns/{harness_session_id}/{turn_seq}/hold`, `DELETE /v1/turns/{harness_session_id}/{turn_seq}` | | `204` | mod pane |
-| `DELETE /v1/turns/{harness_session_id}/{turn_seq}/hold` | | `204`; the held turn uploads after a new hold window | mod pane |
+| `DELETE /v1/turns/{harness_session_id}/{turn_seq}/hold` | | `204`; the held turn uploads after a new hold window; a quarantined turn is released on the server | mod pane |
 | `GET /v1/turns/{harness_session_id}` | | this session's turns, oldest first (below) | mod pane, MCP tools |
 | `DELETE /v1/turns/{harness_session_id}?since=<RFC 3339 time>` | | `204`; deletes the session's turns that started at or after the time, locally and on the server | mod pane, MCP tools |
 | `DELETE /v1/sessions/{harness_session_id}/transcript` | | `204`; deletes every turn of the session, locally and on the server, and its summary | mod pane, MCP tools |
@@ -199,4 +199,4 @@ For Claude Code, `SessionStart` passes `CLAUDE_CODE_MESSAGING_SOCKET` and `CLAUD
 
 `agent-barcamp hook git prepare-commit-msg <file> [source]` is git's `prepare-commit-msg` hook, installed per repository with `agent-barcamp git install-hook`. It adds an `Agent-Session: <server session id>` trailer for the session that works in the repository and leaves the message alone when no helper runs or no session matches.
 
-The helper reacts to two memory events on the event stream: `turn.quarantined` (`session_id`, `turn_seq`) marks the turn quarantined, and `turn.deleted` (`session_id`, `turn_seq`, or `turn_seq` 0 for the whole transcript) drops it from the local queue.
+The helper follows the memory events on its event stream: `turn.quarantined` marks the turn quarantined, `turn.released` marks it uploaded again, and `turn.deleted` drops the turn (without `turn_seq`, every turn of the session) from the local queue. Because the server keeps the first content of an entry key, a turn whose uploaded entries change (a running turn uploaded at a checkpoint, where a secret only shows once later records join it) is deleted on the server and uploaded again; the helper ignores the `turn.deleted` its own replacement causes.

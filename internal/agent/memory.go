@@ -55,6 +55,13 @@ type memTurn struct {
 	// Deleted marks a turn deleted while it uploaded; the upload loop
 	// deletes it on the server once the upload returns.
 	Deleted bool `json:"deleted,omitempty"`
+	// Replace marks an uploaded turn whose entries changed: the server
+	// keeps the first content of a key, so the turn is deleted there and
+	// uploaded again.
+	Replace bool `json:"replace,omitempty"`
+	// OwnDeletes counts turn.deleted events of this turn caused by the
+	// helper's own replacement, which must not drop it.
+	OwnDeletes int `json:"own_deletes,omitempty"`
 	// Entries are redacted. An uploaded turn keeps them only while open,
 	// because the rest of the turn is redacted together with them.
 	Entries []api.TranscriptEntry `json:"entries,omitempty"`
@@ -365,6 +372,9 @@ func (a *Agent) capture(hsid string, mode captureMode) error {
 			ms.Turns = append(ms.Turns, t)
 		}
 		if len(seg.Entries) > 0 {
+			if t.UploadedAt != nil && changedPrefix(t.Entries, entries) {
+				t.Replace = true
+			}
 			t.Entries = entries
 			t.Rev++
 			if t.State == api.TurnUploaded {
@@ -402,6 +412,17 @@ func (a *Agent) capture(hsid string, mode captureMode) error {
 	a.persistMemLocked(ms)
 	a.kickMem()
 	return nil
+}
+
+// changedPrefix reports whether redacting a turn together with new records
+// changed the content of records it already had.
+func changedPrefix(old, now []api.TranscriptEntry) bool {
+	for i := range old {
+		if i >= len(now) || old[i].Content != now[i].Content {
+			return true
+		}
+	}
+	return false
 }
 
 func hasStart(entries []capture.Entry) bool {
@@ -588,6 +609,7 @@ type uploadJob struct {
 	serverID string
 	seq      int64
 	rev      int64
+	replace  bool
 	entries  []api.TranscriptEntry
 }
 
@@ -614,7 +636,10 @@ func (a *Agent) uploadReady(ctx context.Context) {
 			}
 			t.State = api.TurnUploading
 			changed = true
-			jobs = append(jobs, uploadJob{hsid, t.ServerID, t.Seq, t.Rev, append([]api.TranscriptEntry(nil), t.Entries...)})
+			if t.Replace {
+				t.OwnDeletes++
+			}
+			jobs = append(jobs, uploadJob{hsid, t.ServerID, t.Seq, t.Rev, t.Replace, append([]api.TranscriptEntry(nil), t.Entries...)})
 		}
 		if changed {
 			a.persistMemLocked(ms)
@@ -624,7 +649,13 @@ func (a *Agent) uploadReady(ctx context.Context) {
 	sort.Slice(jobs, func(i, j int) bool { return jobs[i].seq < jobs[j].seq })
 	for _, j := range jobs {
 		uctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		err := c.Do(uctx, http.MethodPut, turnPath(j.serverID, j.seq), api.UploadTurnRequest{TurnSeq: j.seq, Entries: j.entries}, nil, nil)
+		var err error
+		if j.replace {
+			err = c.Do(uctx, http.MethodDelete, turnPath(j.serverID, j.seq), nil, nil, nil)
+		}
+		if err == nil {
+			err = c.Do(uctx, http.MethodPut, turnPath(j.serverID, j.seq), api.UploadTurnRequest{TurnSeq: j.seq, Entries: j.entries}, nil, nil)
+		}
 		cancel()
 		a.finishUpload(ctx, c, j, err)
 	}
@@ -666,6 +697,9 @@ func (a *Agent) finishUpload(ctx context.Context, c *client.Client, j uploadJob,
 	if ms != nil {
 		now := time.Now()
 		ms.LastUpload = &now
+		if t != nil && j.replace {
+			t.Replace = false
+		}
 		if t != nil && !t.Deleted && t.State == api.TurnUploading && t.Rev == j.rev {
 			t.State, t.UploadedAt, t.Attempts = api.TurnUploaded, &now, 0
 			if !t.Open {
@@ -689,7 +723,9 @@ func (a *Agent) finishUpload(ctx context.Context, c *client.Client, j uploadJob,
 }
 
 func (a *Agent) uploadBackoff(attempts, status int) time.Duration {
-	if status == http.StatusNotImplemented {
+	// the server has no memory, or refuses the turn (a private session):
+	// retrying soon cannot help
+	if status == http.StatusNotImplemented || (status >= 400 && status < 500 && status != http.StatusRequestTimeout && status != http.StatusTooManyRequests) {
 		return 10 * time.Minute
 	}
 	b := a.cfg.MinBackoff << min(attempts-1, 16)
@@ -759,10 +795,19 @@ func (a *Agent) turnEventLocked(ev api.Event) {
 			sort.Slice(ms.Turns, func(i, j int) bool { return ms.Turns[i].Seq < ms.Turns[j].Seq })
 		}
 		t.State = api.TurnQuarantined
+	case api.EventTurnReleased:
+		if t := ms.turn(ev.TurnSeq); t != nil && t.State == api.TurnQuarantined {
+			t.State = api.TurnUploaded
+		}
 	case api.EventTurnDeleted:
 		keep := ms.Turns[:0:0]
 		for _, t := range ms.Turns {
 			mine := t.ServerID == ev.SessionID || (t.ServerID == "" && ms.ServerID == ev.SessionID)
+			if mine && ev.TurnSeq != 0 && t.Seq == ev.TurnSeq && t.OwnDeletes > 0 {
+				t.OwnDeletes--
+				keep = append(keep, t)
+				continue
+			}
 			if mine && (ev.TurnSeq == 0 || t.Seq == ev.TurnSeq) && t.State != api.TurnUploading {
 				if t.Seq == ms.OpenSeq {
 					ms.OpenSeq, ms.SkipToStart = 0, true
@@ -838,13 +883,31 @@ func (a *Agent) HoldTurn(hsid string, seq int64) error {
 	return nil
 }
 
-// ReleaseTurn lets a held turn upload after a new hold window.
+// ReleaseTurn lets a held turn upload after a new hold window, and asks
+// the server to lift the quarantine of a quarantined one.
 func (a *Agent) ReleaseTurn(hsid string, seq int64) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	ms, t, err := a.turnLocked(hsid, seq)
 	if err != nil {
 		return err
+	}
+	if t.State == api.TurnQuarantined {
+		serverID := t.ServerID
+		if serverID == "" {
+			serverID = ms.ServerID
+		}
+		a.mu.Unlock()
+		err := a.releaseQuarantine(serverID, seq)
+		a.mu.Lock()
+		if err != nil {
+			return err
+		}
+		if t.State == api.TurnQuarantined {
+			t.State = api.TurnUploaded
+			a.persistMemLocked(ms)
+		}
+		return nil
 	}
 	if t.State != api.TurnHeld {
 		return errTurnNotHeld
@@ -853,6 +916,20 @@ func (a *Agent) ReleaseTurn(hsid string, seq int64) error {
 	a.persistMemLocked(ms)
 	a.kickMem()
 	return nil
+}
+
+func (a *Agent) releaseQuarantine(serverID string, seq int64) error {
+	c := a.serverClient()
+	if c == nil {
+		return errNotEnrolled
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	err := c.Do(ctx, http.MethodPost, turnPath(serverID, seq)+"/release", nil, nil, nil)
+	if client.CodeOf(err) == "not_quarantined" {
+		return nil
+	}
+	return err
 }
 
 func (a *Agent) turnLocked(hsid string, seq int64) (*memSession, *memTurn, error) {
