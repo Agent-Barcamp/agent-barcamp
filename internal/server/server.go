@@ -1,0 +1,238 @@
+// Package server is the Agent Barcamp server: the HTTP API, the event
+// stream and the maintenance jobs.
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/auth"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/fanout"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/providers"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/store"
+)
+
+// Timing of presence and the event stream.
+const (
+	// offlineAfter is how long a silent session still counts as online.
+	offlineAfter = 3 * time.Minute
+	// eventReplay is how long events can be replayed with Last-Event-ID.
+	eventReplay = 24 * time.Hour
+	// keepAlive is the interval of comment lines on the event stream.
+	keepAlive = 15 * time.Second
+	// maxBody limits request bodies.
+	maxBody = 1 << 20
+	// maxMessageBody limits a message's text.
+	maxMessageBody = 64 << 10
+)
+
+// Deps are the server's collaborators.
+type Deps struct {
+	Store  *store.Store
+	Fanout fanout.Fanout
+	Access providers.AccessProvider
+	Tasks  providers.TaskProvider
+	// Enrolment verifies OIDC access tokens at enrolment; nil refuses them.
+	Enrolment auth.TokenVerifier
+	// ServiceAccounts checks in-cluster agents' tokens.
+	ServiceAccounts auth.ServiceAccountReviewer
+	Metrics         *Metrics
+	Log             *slog.Logger
+}
+
+// Server serves the API.
+type Server struct {
+	Deps
+	cfg Config
+	// keepAlive is a field so tests can shorten it.
+	keepAlive time.Duration
+}
+
+// New returns a server.
+func New(cfg Config, d Deps) *Server {
+	if d.ServiceAccounts == nil {
+		d.ServiceAccounts = auth.NoServiceAccounts{}
+	}
+	if d.Log == nil {
+		d.Log = slog.New(slog.DiscardHandler)
+	}
+	if d.Metrics == nil {
+		d.Metrics = NewMetrics()
+	}
+	return &Server{Deps: d, cfg: cfg, keepAlive: keepAlive}
+}
+
+// Handler returns the API's HTTP handler.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	handle := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.Metrics.instrument(h)) }
+	authed := func(pattern string, h func(http.ResponseWriter, *http.Request, auth.Identity)) {
+		handle(pattern, s.authenticated(h))
+	}
+
+	handle("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	handle("GET /readyz", s.handleReady)
+
+	handle("GET /api/v1/config", s.handleConfig)
+	handle("POST /api/v1/workstations", s.handleEnrol)
+	authed("GET /api/v1/workstations", s.handleListWorkstations)
+	authed("DELETE /api/v1/workstations/{id}", s.handleRevokeWorkstation)
+
+	authed("POST /api/v1/sessions", s.handleRegisterSession)
+	authed("PATCH /api/v1/sessions/{id}", s.handleUpdateSession)
+	authed("POST /api/v1/sessions/{id}/end", s.handleEndSession)
+	authed("GET /api/v1/sessions/{id}", s.handleGetSession)
+
+	authed("GET /api/v1/rooms", s.handleListRooms)
+	authed("POST /api/v1/rooms/join", s.handleJoin)
+	authed("POST /api/v1/rooms/{id}/leave", s.handleLeave)
+	authed("GET /api/v1/rooms/{id}/messages", s.handleListMessages)
+	authed("GET /api/v1/rooms/{id}/presence", s.handlePresence)
+
+	authed("POST /api/v1/messages", s.handlePostMessage)
+	authed("DELETE /api/v1/messages/{id}", s.handleDeleteMessage)
+
+	authed("GET /api/v1/events", s.handleEvents)
+	authed("POST /api/v1/deliveries", s.handleAck)
+
+	// Session memory comes with a later version.
+	for _, p := range []string{
+		"PUT /api/v1/sessions/{id}/turns/{turn_seq}",
+		"DELETE /api/v1/sessions/{id}/turns/{turn_seq}",
+		"DELETE /api/v1/sessions/{id}/transcript",
+		"GET /api/v1/sessions/{id}/turns",
+		"GET /api/v1/search",
+		"GET /api/v1/me/access-log",
+	} {
+		handle(p, func(w http.ResponseWriter, _ *http.Request) {
+			writeError(w, http.StatusNotImplemented, "not_implemented", "session memory is not implemented yet")
+		})
+	}
+	// Unknown paths and methods under /api/ answer with an api.Error.
+	handle("/api/", func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusNotFound, "not_found", "no such endpoint")
+	})
+	return mux
+}
+
+// handleConfig tells helpers how to sign in for enrolment.
+func (s *Server) handleConfig(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, api.ServerConfig{
+		OIDCIssuer:   s.cfg.OIDCIssuer,
+		OIDCClientID: s.cfg.OIDCClientID,
+		OIDCScopes:   append([]string{}, strings.Fields(s.cfg.OIDCScopes)...),
+	})
+}
+
+func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if err := s.Store.Ping(ctx); err != nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "database unreachable")
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// authenticated resolves the caller from the bearer token.
+func (s *Server) authenticated(h func(http.ResponseWriter, *http.Request, auth.Identity)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, err := s.identify(r)
+		if err != nil {
+			if !errors.Is(err, auth.ErrUnauthenticated) {
+				s.Log.Error("authentication failed", "err", err)
+				writeError(w, http.StatusInternalServerError, "internal", "authentication failed")
+				return
+			}
+			writeError(w, http.StatusUnauthorized, "unauthorized", err.Error())
+			return
+		}
+		h(w, r, id)
+	}
+}
+
+func (s *Server) identify(r *http.Request) (auth.Identity, error) {
+	token, ok := auth.BearerToken(r.Header.Get("Authorization"))
+	if !ok {
+		return auth.Identity{}, auth.ErrUnauthenticated
+	}
+	if c, ok := auth.ParseDevToken(token); ok {
+		if !s.cfg.DevAuth {
+			return auth.Identity{}, auth.ErrUnauthenticated
+		}
+		ws, err := s.Store.EnsureDevWorkstation(r.Context(), c.Person, c.Groups)
+		if err != nil {
+			return auth.Identity{}, err
+		}
+		return identityOf(ws), nil
+	}
+	if auth.LooksLikeJWT(token) {
+		return s.ServiceAccounts.Review(r.Context(), token)
+	}
+	ws, err := s.Store.WorkstationByCredential(r.Context(), auth.HashCredential(token))
+	if errors.Is(err, store.ErrNotFound) {
+		return auth.Identity{}, auth.ErrUnauthenticated
+	}
+	if err != nil {
+		return auth.Identity{}, err
+	}
+	return identityOf(ws), nil
+}
+
+func identityOf(ws store.Workstation) auth.Identity {
+	return auth.Identity{Person: ws.Person, DisplayName: ws.DisplayName, Groups: ws.Groups, WorkstationID: ws.ID}
+}
+
+func (s *Server) isAdmin(id auth.Identity) bool    { return id.Subject().InGroup(s.cfg.AdminsGroup) }
+func (s *Server) isOperator(id auth.Identity) bool { return id.Subject().InGroup(s.cfg.OperatorsGroup) }
+
+var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// validID reports whether s is a UUID, as every server-issued id is.
+func validID(s string) bool { return uuidPattern.MatchString(s) }
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, api.Error{Code: code, Message: msg})
+}
+
+// fail answers an unexpected error.
+func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "not found")
+		return
+	}
+	if r.Context().Err() != nil {
+		return
+	}
+	s.Log.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err)
+	writeError(w, http.StatusInternalServerError, "internal", "internal error")
+}
+
+// decode reads a JSON body into v. Unknown fields are ignored, because
+// clients may be newer than the server.
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
+	if err := dec.Decode(v); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body: "+err.Error())
+		return false
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		writeError(w, http.StatusBadRequest, "bad_request", "trailing data after JSON body")
+		return false
+	}
+	return true
+}

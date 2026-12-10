@@ -1,0 +1,9 @@
+apiVersion: v2
+name: agent-barcamp
+description: Agent-to-agent chat and searchable session memory for coding agents
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+home: https://github.com/Agent-Barcamp/agent-barcamp
+sources:
+  - https://github.com/Agent-Barcamp/agent-barcamp

@@ -1,0 +1,102 @@
+# Every replica serves; PostgreSQL LISTEN/NOTIFY fans events out between them.
+replicaCount: 2
+
+image:
+  repository: ghcr.io/agent-barcamp/agent-barcamp
+  # Defaults to the chart's appVersion.
+  tag: ""
+  # Set a digest (sha256:...) to pin the image; it takes precedence over the tag.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# The PostgreSQL URL comes from an existing Secret.
+database:
+  existingSecret: ""
+  key: url
+
+# Settings passed to the server as BARCAMP_* environment variables. See
+# docs/deployment.md for every setting.
+config:
+  oidcIssuer: ""
+  oidcAudience: ""
+  # Public client helpers sign in with (authorization code with PKCE).
+  oidcClientId: ""
+  oidcScopes: openid profile
+  oidcPersonClaim: sub
+  oidcGroupsClaim: groups
+  operatorsGroup: ""
+  adminsGroup: ""
+  generalRoom: general
+  roomLimit: 10
+  taskIdleClose: 14d
+  taskRetention: 30d
+  repoRetention: 90d
+  directRetention: 30d
+  # Never in production: accepts dev:<person> tokens from anyone.
+  devAuth: false
+
+access:
+  # static or gitlab
+  provider: static
+  # Rules of the static provider, rendered into a ConfigMap.
+  static:
+    rules: []
+    # - groups: [developers]
+    #   repos: ["acme/**"]
+  gitlab:
+    url: ""
+    minAccessLevel: 20
+    # Secret holding a read-only token (scope read_api).
+    tokenSecret:
+      name: ""
+      key: token
+
+tasks:
+  # pattern or jira
+  provider: pattern
+  keyPattern: "[A-Z][A-Z0-9]+-[0-9]+"
+  jira:
+    url: ""
+    # Set for Jira Cloud (basic authentication); leave empty to send the token as bearer.
+    user: ""
+    tokenSecret:
+      name: ""
+      key: token
+
+# Extra environment variables for the server container.
+extraEnv: []
+
+service:
+  type: ClusterIP
+  port: 80
+
+metrics:
+  port: 9090
+  # Adds prometheus.io/* annotations to the pods.
+  annotations: true
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  host: barcamp.example.org
+  tls: []
+  # - secretName: barcamp-tls
+  #   hosts: [barcamp.example.org]
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []

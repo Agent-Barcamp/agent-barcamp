@@ -1,0 +1,175 @@
+{{- if not .Values.database.existingSecret }}
+{{- fail "database.existingSecret is required" }}
+{{- end }}
+{{- if and (not .Values.config.oidcIssuer) (not .Values.config.devAuth) }}
+{{- fail "config.oidcIssuer is required" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "agent-barcamp.fullname" . }}
+  labels:
+    {{- include "agent-barcamp.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "agent-barcamp.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "agent-barcamp.selectorLabels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- if .Values.metrics.annotations }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.metrics.port | quote }}
+        prometheus.io/path: /metrics
+        {{- end }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "agent-barcamp.selectorLabels" . | nindent 20 }}
+      containers:
+        - name: server
+          image: {{ include "agent-barcamp.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["server"]
+          env:
+            - name: BARCAMP_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.database.existingSecret }}
+                  key: {{ .Values.database.key }}
+            - name: BARCAMP_LISTEN
+              value: ":8080"
+            - name: BARCAMP_METRICS_LISTEN
+              value: {{ printf ":%v" .Values.metrics.port | quote }}
+            {{- with .Values.config }}
+            - name: BARCAMP_OIDC_ISSUER
+              value: {{ .oidcIssuer | quote }}
+            - name: BARCAMP_OIDC_AUDIENCE
+              value: {{ .oidcAudience | quote }}
+            - name: BARCAMP_OIDC_CLIENT_ID
+              value: {{ .oidcClientId | quote }}
+            - name: BARCAMP_OIDC_SCOPES
+              value: {{ .oidcScopes | quote }}
+            - name: BARCAMP_OIDC_PERSON_CLAIM
+              value: {{ .oidcPersonClaim | quote }}
+            - name: BARCAMP_OIDC_GROUPS_CLAIM
+              value: {{ .oidcGroupsClaim | quote }}
+            - name: BARCAMP_OPERATORS_GROUP
+              value: {{ .operatorsGroup | quote }}
+            - name: BARCAMP_ADMINS_GROUP
+              value: {{ .adminsGroup | quote }}
+            - name: BARCAMP_GENERAL_ROOM
+              value: {{ .generalRoom | quote }}
+            - name: BARCAMP_ROOM_LIMIT
+              value: {{ .roomLimit | quote }}
+            - name: BARCAMP_TASK_IDLE_CLOSE
+              value: {{ .taskIdleClose | quote }}
+            - name: BARCAMP_TASK_RETENTION
+              value: {{ .taskRetention | quote }}
+            - name: BARCAMP_REPO_RETENTION
+              value: {{ .repoRetention | quote }}
+            - name: BARCAMP_DIRECT_RETENTION
+              value: {{ .directRetention | quote }}
+            - name: BARCAMP_DEV_AUTH
+              value: {{ .devAuth | quote }}
+            {{- end }}
+            - name: BARCAMP_ACCESS_PROVIDER
+              value: {{ .Values.access.provider | quote }}
+            {{- if eq .Values.access.provider "static" }}
+            - name: BARCAMP_ACCESS_CONFIG
+              value: /etc/agent-barcamp/access.json
+            {{- else if eq .Values.access.provider "gitlab" }}
+            - name: BARCAMP_GITLAB_URL
+              value: {{ required "access.gitlab.url is required" .Values.access.gitlab.url | quote }}
+            - name: BARCAMP_GITLAB_MIN_ACCESS_LEVEL
+              value: {{ .Values.access.gitlab.minAccessLevel | quote }}
+            - name: BARCAMP_GITLAB_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "access.gitlab.tokenSecret.name is required" .Values.access.gitlab.tokenSecret.name }}
+                  key: {{ .Values.access.gitlab.tokenSecret.key }}
+            {{- end }}
+            - name: BARCAMP_TASK_PROVIDER
+              value: {{ .Values.tasks.provider | quote }}
+            - name: BARCAMP_TASK_KEY_PATTERN
+              value: {{ .Values.tasks.keyPattern | quote }}
+            {{- if eq .Values.tasks.provider "jira" }}
+            - name: BARCAMP_JIRA_URL
+              value: {{ required "tasks.jira.url is required" .Values.tasks.jira.url | quote }}
+            - name: BARCAMP_JIRA_USER
+              value: {{ .Values.tasks.jira.user | quote }}
+            - name: BARCAMP_JIRA_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "tasks.jira.tokenSecret.name is required" .Values.tasks.jira.tokenSecret.name }}
+                  key: {{ .Values.tasks.jira.tokenSecret.key }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: metrics
+              containerPort: {{ .Values.metrics.port }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          {{- if eq .Values.access.provider "static" }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/agent-barcamp
+              readOnly: true
+          {{- end }}
+      {{- if eq .Values.access.provider "static" }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "agent-barcamp.fullname" . }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
