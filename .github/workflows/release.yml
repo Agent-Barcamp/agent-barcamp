@@ -1,0 +1,50 @@
+name: release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  binaries:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: build
+        run: |
+          mkdir dist
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            os=${target%/*}; arch=${target#*/}
+            GOOS=$os GOARCH=$arch CGO_ENABLED=0 go build -trimpath \
+              -ldflags "-s -w -X main.version=${GITHUB_REF_NAME#v}" \
+              -o "dist/agent-barcamp-$os-$arch" ./cmd/agent-barcamp
+          done
+          (cd dist && sha256sum agent-barcamp-* > SHA256SUMS)
+      - name: publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: build and push
+        env:
+          KO_DOCKER_REPO: ghcr.io/agent-barcamp/agent-barcamp
+          VERSION: ${{ github.ref_name }}
+        run: |
+          go install github.com/google/ko@latest
+          echo "${{ github.token }}" | ko login ghcr.io --username "${{ github.actor }}" --password-stdin
+          ko build ./cmd/agent-barcamp --bare --platform linux/amd64,linux/arm64 \
+            --tags "${VERSION#v}" --image-refs image-ref.txt
+          cat image-ref.txt >> "$GITHUB_STEP_SUMMARY"
