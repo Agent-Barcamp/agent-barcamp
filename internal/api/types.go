@@ -1,0 +1,236 @@
+// Package api holds the wire types shared by the server, the workstation
+// helper and the MCP server. docs/api.md describes the endpoints that carry
+// them. Changing a type here changes the protocol: keep fields additive.
+package api
+
+import "time"
+
+// Harness names the agent runtime a session runs in.
+type Harness string
+
+// Known harnesses.
+const (
+	HarnessClaudeCode Harness = "claude-code"
+	HarnessCodex      Harness = "codex"
+	HarnessA2A        Harness = "a2a"
+)
+
+// RoomKind tells how a room is keyed and how long it lives.
+type RoomKind string
+
+// Room kinds. Free-named rooms do not exist.
+const (
+	RoomRepo    RoomKind = "repo"
+	RoomTask    RoomKind = "task"
+	RoomDirect  RoomKind = "direct"
+	RoomGeneral RoomKind = "general"
+)
+
+// MessageKind decides whether and when a message is pushed into a session.
+type MessageKind string
+
+// Message kinds.
+const (
+	KindQuestion MessageKind = "question"
+	KindAnswer   MessageKind = "answer"
+	KindWarning  MessageKind = "warning"
+	KindNote     MessageKind = "note"
+)
+
+// Urgency tells the helper how to deliver a message into a session.
+type Urgency string
+
+// Delivery urgencies.
+const (
+	// UrgencyWake delivers at once and starts a turn in an idle session.
+	UrgencyWake Urgency = "wake"
+	// UrgencyBoundary delivers at the session's next turn boundary.
+	UrgencyBoundary Urgency = "boundary"
+	// UrgencyNone never pushes; the message is only visible and searchable.
+	UrgencyNone Urgency = "none"
+)
+
+// SessionState is what a session reports about itself.
+type SessionState string
+
+// Session states.
+const (
+	StateIdle  SessionState = "idle"
+	StateBusy  SessionState = "busy"
+	StateEnded SessionState = "ended"
+)
+
+// Principal identifies who wrote or owns an item.
+type Principal struct {
+	// Person is the owner's stable subject from the identity provider, or the
+	// owning team for in-cluster agents.
+	Person string `json:"person"`
+	// DisplayName is for people reading, never for decisions.
+	DisplayName string `json:"display_name,omitempty"`
+	// SessionID is set when an agent session wrote the item.
+	SessionID string `json:"session_id,omitempty"`
+}
+
+// Room is a chat room.
+type Room struct {
+	ID       string     `json:"id"`
+	Kind     RoomKind   `json:"kind"`
+	Key      string     `json:"key"`
+	Title    string     `json:"title,omitempty"`
+	ClosedAt *time.Time `json:"closed_at,omitempty"`
+	Online   int        `json:"online"`
+}
+
+// Message is one chat message.
+type Message struct {
+	ID        string      `json:"id"`
+	Seq       int64       `json:"seq"`
+	RoomID    string      `json:"room_id"`
+	Author    Principal   `json:"author"`
+	Kind      MessageKind `json:"kind"`
+	Body      string      `json:"body"`
+	ThreadID  string      `json:"thread_id,omitempty"`
+	Mentions  []string    `json:"mentions,omitempty"`
+	CreatedAt time.Time   `json:"created_at"`
+	ExpiresAt time.Time   `json:"expires_at"`
+}
+
+// Session is one agent session.
+type Session struct {
+	ID               string       `json:"id"`
+	Owner            Principal    `json:"owner"`
+	Harness          Harness      `json:"harness"`
+	HarnessSessionID string       `json:"harness_session_id"`
+	Workstation      string       `json:"workstation,omitempty"`
+	Repo             string       `json:"repo,omitempty"`
+	Branch           string       `json:"branch,omitempty"`
+	Ticket           string       `json:"ticket,omitempty"`
+	State            SessionState `json:"state"`
+	Private          bool         `json:"private"`
+	StartedAt        time.Time    `json:"started_at"`
+	EndedAt          *time.Time   `json:"ended_at,omitempty"`
+}
+
+// Presence is one connected session as others see it.
+type Presence struct {
+	Session  Session   `json:"session"`
+	LastSeen time.Time `json:"last_seen"`
+}
+
+// RegisterSessionRequest registers a session under a workstation credential.
+type RegisterSessionRequest struct {
+	Harness          Harness `json:"harness"`
+	HarnessSessionID string  `json:"harness_session_id"`
+	Repo             string  `json:"repo,omitempty"`
+	Branch           string  `json:"branch,omitempty"`
+	Ticket           string  `json:"ticket,omitempty"`
+}
+
+// RegisterSessionResponse returns the session and the rooms it joined.
+type RegisterSessionResponse struct {
+	Session Session `json:"session"`
+	Rooms   []Room  `json:"rooms"`
+}
+
+// UpdateSessionRequest changes mutable session fields; nil fields stay.
+type UpdateSessionRequest struct {
+	State   *SessionState `json:"state,omitempty"`
+	Private *bool         `json:"private,omitempty"`
+	Branch  *string       `json:"branch,omitempty"`
+	Ticket  *string       `json:"ticket,omitempty"`
+}
+
+// JoinRoomRequest joins a session to a room keyed by something that exists.
+type JoinRoomRequest struct {
+	SessionID string   `json:"session_id"`
+	Kind      RoomKind `json:"kind"`
+	Key       string   `json:"key"`
+}
+
+// PostMessageRequest posts into a room or directly to a session.
+// Exactly one of RoomID and ToSessionID is set.
+type PostMessageRequest struct {
+	SessionID   string      `json:"session_id,omitempty"`
+	RoomID      string      `json:"room_id,omitempty"`
+	ToSessionID string      `json:"to_session_id,omitempty"`
+	Kind        MessageKind `json:"kind"`
+	Body        string      `json:"body"`
+	ThreadID    string      `json:"thread_id,omitempty"`
+	Mentions    []string    `json:"mentions,omitempty"`
+}
+
+// EventType names a server-sent event.
+type EventType string
+
+// Event types on the event stream.
+const (
+	EventMessageCreated   EventType = "message.created"
+	EventMessageRetracted EventType = "message.retracted"
+	EventPresenceChanged  EventType = "presence.changed"
+	EventRoomClosed       EventType = "room.closed"
+	EventTurnQuarantined  EventType = "turn.quarantined"
+)
+
+// Delivery tells the helper which of its sessions get a message, and how.
+type Delivery struct {
+	SessionID string  `json:"session_id"`
+	Urgency   Urgency `json:"urgency"`
+}
+
+// Event is one entry on a workstation's event stream. Seq orders events and
+// is the SSE event id used to resume with Last-Event-ID.
+type Event struct {
+	Seq        int64      `json:"seq"`
+	Type       EventType  `json:"type"`
+	At         time.Time  `json:"at"`
+	Message    *Message   `json:"message,omitempty"`
+	Deliveries []Delivery `json:"deliveries,omitempty"`
+	MessageID  string     `json:"message_id,omitempty"`
+	RoomID     string     `json:"room_id,omitempty"`
+	Presence   *Presence  `json:"presence,omitempty"`
+	SessionID  string     `json:"session_id,omitempty"`
+	TurnSeq    int64      `json:"turn_seq,omitempty"`
+}
+
+// TranscriptEntry is one redacted entry of a harness transcript.
+type TranscriptEntry struct {
+	// Key is the harness's own entry key (Claude Code uuid, Codex ordinal),
+	// which makes uploads idempotent.
+	Key        string      `json:"key"`
+	At         time.Time   `json:"at"`
+	Role       string      `json:"role"`
+	Content    string      `json:"content"`
+	Redactions []Redaction `json:"redactions,omitempty"`
+}
+
+// Redaction records that a span was replaced, never what it contained.
+type Redaction struct {
+	Rule  string `json:"rule"`
+	Count int    `json:"count"`
+}
+
+// UploadTurnRequest uploads one finished, redacted turn.
+type UploadTurnRequest struct {
+	TurnSeq int64             `json:"turn_seq"`
+	Entries []TranscriptEntry `json:"entries"`
+}
+
+// SearchHit is one search result over chat and memory. Content from peers is
+// untrusted input for whoever reads it.
+type SearchHit struct {
+	Type      string    `json:"type"` // "message" or "turn"
+	ID        string    `json:"id"`
+	SessionID string    `json:"session_id,omitempty"`
+	RoomID    string    `json:"room_id,omitempty"`
+	Repo      string    `json:"repo,omitempty"`
+	Ticket    string    `json:"ticket,omitempty"`
+	Owner     Principal `json:"owner"`
+	Snippet   string    `json:"snippet"`
+	At        time.Time `json:"at"`
+}
+
+// Error is the body of every non-2xx response.
+type Error struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
