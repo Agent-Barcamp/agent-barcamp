@@ -1,0 +1,190 @@
+{
+  "comment": "Status line cases every renderer of the line (the Claude Code mod, the Codex statusline provider, the classic statusLine command) must match. `snapshot.at` and `now` are milliseconds; `line` is the plain text, `colors` the colour of the memory part.",
+  "cases": [
+    {
+      "name": "pending turn counts down",
+      "time_zone": "UTC",
+      "now": 10000,
+      "snapshot": {
+        "reason": "ok",
+        "at": 10000,
+        "status": {
+          "connected": true,
+          "rooms": [
+            { "id": "g", "kind": "general", "key": "general", "online": 9 },
+            { "id": "t", "kind": "task", "key": "PROJ-319", "online": 2 },
+            { "id": "r", "kind": "repo", "key": "acme/api", "online": 4 }
+          ],
+          "online": 4,
+          "memory": { "state": "pending", "pending_turn": 12, "upload_in_seconds": 100 }
+        }
+      },
+      "line": "barcamp ● acme/api · PROJ-319 · general   4 online   memory ↑ turn 12 in 1:40",
+      "memory_color": ""
+    },
+    {
+      "name": "pending countdown advances between reads",
+      "time_zone": "UTC",
+      "now": 13400,
+      "snapshot": {
+        "reason": "ok",
+        "at": 10000,
+        "status": {
+          "connected": true,
+          "rooms": [{ "id": "r", "kind": "repo", "key": "acme/api", "online": 1 }],
+          "online": 1,
+          "memory": { "state": "pending", "pending_turn": 3, "upload_in_seconds": 5 }
+        }
+      },
+      "line": "barcamp ● acme/api   1 online   memory ↑ turn 3 in 0:02",
+      "memory_color": ""
+    },
+    {
+      "name": "uploading",
+      "time_zone": "UTC",
+      "now": 0,
+      "snapshot": {
+        "reason": "ok",
+        "at": 0,
+        "status": {
+          "connected": true,
+          "rooms": [{ "id": "g", "kind": "general", "key": "general", "online": 3 }],
+          "online": 3,
+          "memory": { "state": "uploading" }
+        }
+      },
+      "line": "barcamp ● general   3 online   memory ↑ uploading",
+      "memory_color": ""
+    },
+    {
+      "name": "up to date shows the last upload time",
+      "time_zone": "UTC",
+      "now": 0,
+      "snapshot": {
+        "reason": "ok",
+        "at": 0,
+        "status": {
+          "connected": true,
+          "rooms": [{ "id": "r", "kind": "repo", "key": "acme/api", "online": 4 }],
+          "online": 4,
+          "memory": { "state": "ok", "last_upload": "2026-12-10T14:02:00Z" }
+        }
+      },
+      "line": "barcamp ● acme/api   4 online   memory ✓ 14:02",
+      "memory_color": "green"
+    },
+    {
+      "name": "failed uploads are queued and red",
+      "time_zone": "UTC",
+      "now": 0,
+      "snapshot": {
+        "reason": "ok",
+        "at": 0,
+        "status": {
+          "connected": true,
+          "rooms": [{ "id": "r", "kind": "repo", "key": "acme/api", "online": 4 }],
+          "online": 4,
+          "memory": { "state": "failed", "queued": 3 }
+        }
+      },
+      "line": "barcamp ● acme/api   4 online   memory ⚠ 3 queued",
+      "memory_color": "red"
+    },
+    {
+      "name": "quarantined turn asks for review",
+      "time_zone": "UTC",
+      "now": 0,
+      "snapshot": {
+        "reason": "ok",
+        "at": 0,
+        "status": {
+          "connected": true,
+          "rooms": [{ "id": "r", "kind": "repo", "key": "acme/api", "online": 4 }],
+          "online": 4,
+          "memory": { "state": "quarantined", "quarantined_turns": [9, 11] }
+        }
+      },
+      "line": "barcamp ● acme/api   4 online   memory ⚠ review turn 9",
+      "memory_color": "yellow"
+    },
+    {
+      "name": "private session",
+      "time_zone": "UTC",
+      "now": 0,
+      "snapshot": {
+        "reason": "ok",
+        "at": 0,
+        "status": {
+          "connected": true,
+          "rooms": [{ "id": "r", "kind": "repo", "key": "acme/api", "online": 4 }],
+          "online": 4,
+          "memory": { "state": "private" }
+        }
+      },
+      "line": "barcamp ● acme/api   4 online   memory ○ private",
+      "memory_color": ""
+    },
+    {
+      "name": "memory capture off",
+      "time_zone": "UTC",
+      "now": 0,
+      "snapshot": {
+        "reason": "ok",
+        "at": 0,
+        "status": {
+          "connected": true,
+          "rooms": [{ "id": "r", "kind": "repo", "key": "acme/api", "online": 4 }],
+          "online": 4,
+          "memory": { "state": "off" }
+        }
+      },
+      "line": "barcamp ● acme/api   4 online   memory off",
+      "memory_color": ""
+    },
+    {
+      "name": "server unreachable keeps the memory state",
+      "time_zone": "UTC",
+      "now": 0,
+      "snapshot": {
+        "reason": "ok",
+        "at": 0,
+        "status": {
+          "connected": false,
+          "rooms": [{ "id": "r", "kind": "repo", "key": "acme/api", "online": 4 }],
+          "online": 0,
+          "memory": { "state": "failed", "queued": 2 }
+        }
+      },
+      "line": "barcamp ○ disconnected   memory ⚠ 2 queued",
+      "memory_color": "red"
+    },
+    {
+      "name": "no helper on the socket",
+      "time_zone": "UTC",
+      "now": 0,
+      "snapshot": { "reason": "absent", "at": 0, "status": null },
+      "line": "barcamp ○ helper not running",
+      "memory_color": ""
+    },
+    {
+      "name": "helper answers badly",
+      "time_zone": "UTC",
+      "now": 0,
+      "snapshot": { "reason": "error", "at": 0, "status": null },
+      "line": "barcamp ○ helper not answering",
+      "memory_color": ""
+    },
+    {
+      "name": "connected with no rooms yet",
+      "time_zone": "UTC",
+      "now": 0,
+      "snapshot": {
+        "reason": "ok",
+        "at": 0,
+        "status": { "connected": true, "rooms": [], "online": 0, "memory": { "state": "ok" } }
+      },
+      "line": "barcamp ● no rooms   0 online   memory ✓",
+      "memory_color": "green"
+    }
+  ]
+}

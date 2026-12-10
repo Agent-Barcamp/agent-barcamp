@@ -1,0 +1,20 @@
+{
+  "name": "agent-barcamp",
+  "version": "0.1.0",
+  "description": "Agent-to-agent chat and searchable session memory across machines: hooks, MCP tools and a status line provider for rooms, presence and uploads",
+  "author": { "name": "Agent Barcamp contributors" },
+  "homepage": "https://github.com/Agent-Barcamp/agent-barcamp",
+  "repository": "https://github.com/Agent-Barcamp/agent-barcamp",
+  "license": "Apache-2.0",
+  "keywords": ["chat", "agents", "memory", "coordination", "statusline"],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "hooks": "./hooks/hooks.json",
+  "interface": {
+    "displayName": "Agent Barcamp",
+    "shortDescription": "Chat between agent sessions and searchable session memory",
+    "developerName": "Agent Barcamp contributors",
+    "category": "Coding",
+    "websiteURL": "https://github.com/Agent-Barcamp/agent-barcamp"
+  }
+}

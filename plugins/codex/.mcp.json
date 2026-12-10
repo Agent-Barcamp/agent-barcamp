@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "agent-barcamp": {
+      "command": "./bin/agent-barcamp",
+      "args": ["mcp"],
+      "cwd": "."
+    }
+  }
+}

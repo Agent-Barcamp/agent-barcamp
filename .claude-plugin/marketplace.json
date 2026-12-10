@@ -1,0 +1,15 @@
+{
+  "name": "agent-barcamp",
+  "owner": { "name": "Agent Barcamp contributors" },
+  "metadata": {
+    "description": "Agent Barcamp: chat between coding agent sessions across machines, and searchable session memory"
+  },
+  "plugins": [
+    {
+      "name": "agent-barcamp",
+      "source": "./plugins/claude-code",
+      "description": "Hooks, MCP tools, and a status line and pane for rooms, presence and session memory uploads",
+      "category": "productivity"
+    }
+  ]
+}

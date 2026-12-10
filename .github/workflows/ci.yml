@@ -41,3 +41,22 @@ jobs:
           for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
             GOOS=${target%/*} GOARCH=${target#*/} CGO_ENABLED=0 go build -o /dev/null ./cmd/agent-barcamp
           done
+
+  plugins:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: shellcheck
+        run: shellcheck plugins/claude-code/bin/* plugins/codex/bin/*
+      - name: manifests are JSON
+        run: |
+          for f in .claude-plugin/marketplace.json .agents/plugins/marketplace.json \
+            plugins/*/.claude-plugin/plugin.json plugins/*/.codex-plugin/plugin.json \
+            plugins/*/.mcp.json plugins/*/hooks/hooks.json plugins/*/release.json plugins/testdata/*.json; do
+            node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' "$f"
+          done
+      - name: status line and bootstrap tests
+        run: node --test plugins/test/*.test.ts
