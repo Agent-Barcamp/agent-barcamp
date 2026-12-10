@@ -25,7 +25,21 @@ jobs:
           --health-retries 10
     env:
       BARCAMP_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/barcamp?sslmode=disable
+      BARCAMP_TEST_S3_URL: http://minioadmin:minioadmin@localhost:9000
     steps:
+      # Service containers cannot take a command, and MinIO's own images are
+      # no longer published, so a community build of MinIO starts here.
+      - name: start MinIO
+        run: |
+          docker run -d --name minio -p 9000:9000 \
+            -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
+            pgsty/minio:RELEASE.2026-08-04T00-00-00Z server /data
+          for _ in $(seq 30); do
+            curl -sf http://localhost:9000/minio/health/live && exit 0
+            sleep 1
+          done
+          docker logs minio
+          exit 1
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with:

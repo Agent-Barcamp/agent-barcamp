@@ -16,51 +16,63 @@ func monthStart(t time.Time) time.Time {
 	return time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC)
 }
 
-func partitionName(month time.Time) string {
-	return fmt.Sprintf("messages_y%04dm%02d", month.Year(), int(month.Month()))
+// partitionedTables are the tables partitioned by month of created_at.
+var partitionedTables = []string{"messages", "turns"}
+
+func partitionName(table string, month time.Time) string {
+	return fmt.Sprintf("%s_y%04dm%02d", table, month.Year(), int(month.Month()))
 }
 
-var partitionPattern = regexp.MustCompile(`^messages_y(\d{4})m(\d{2})$`)
+var partitionPattern = regexp.MustCompile(`^(messages|turns)_y(\d{4})m(\d{2})$`)
 
-// EnsurePartitions creates the message partitions for the month of now and
-// the following ahead months.
+// EnsurePartitions creates the partitions of every partitioned table for
+// the month of now and the following ahead months.
 func (s *Store) EnsurePartitions(ctx context.Context, now time.Time, ahead int) error {
 	return s.tx(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, sqlXactLock, lockPartition); err != nil {
 			return err
 		}
 		m := monthStart(now)
-		for i := 0; i <= ahead; i++ {
-			from, to := m.AddDate(0, i, 0), m.AddDate(0, i+1, 0)
-			sql := fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s PARTITION OF messages FOR VALUES FROM ('%s') TO ('%s')`,
-				pgx.Identifier{partitionName(from)}.Sanitize(), from.Format(time.RFC3339), to.Format(time.RFC3339))
-			if _, err := tx.Exec(ctx, sql); err != nil {
-				return fmt.Errorf("create partition %s: %w", partitionName(from), err)
+		for _, table := range partitionedTables {
+			for i := 0; i <= ahead; i++ {
+				from, to := m.AddDate(0, i, 0), m.AddDate(0, i+1, 0)
+				name := partitionName(table, from)
+				sql := fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s PARTITION OF %s FOR VALUES FROM ('%s') TO ('%s')`,
+					pgx.Identifier{name}.Sanitize(), pgx.Identifier{table}.Sanitize(),
+					from.Format(time.RFC3339), to.Format(time.RFC3339))
+				if _, err := tx.Exec(ctx, sql); err != nil {
+					return fmt.Errorf("create partition %s: %w", name, err)
+				}
 			}
 		}
 		return nil
 	})
 }
 
-// DropEmptyPartitions drops the message partitions of months before now's
-// month that hold no rows any more, and returns their names.
+// DropEmptyPartitions drops the partitions of months before now's month
+// that hold no rows any more, and returns their names.
 func (s *Store) DropEmptyPartitions(ctx context.Context, now time.Time) ([]string, error) {
-	rows, err := s.pool.Query(ctx, `SELECT c.relname FROM pg_inherits i
+	rows, err := s.pool.Query(ctx, `SELECT p.relname, c.relname FROM pg_inherits i
 		JOIN pg_class c ON c.oid = i.inhrelid
 		JOIN pg_class p ON p.oid = i.inhparent
-		WHERE p.relname = 'messages' AND p.relnamespace = to_regnamespace(current_schema())::oid
-		ORDER BY c.relname`)
+		WHERE p.relname = ANY($1) AND p.relnamespace = to_regnamespace(current_schema())::oid
+		ORDER BY c.relname`, partitionedTables)
 	if err != nil {
 		return nil, err
 	}
-	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	type partition struct{ table, name string }
+	parts, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (partition, error) {
+		var p partition
+		return p, r.Scan(&p.table, &p.name)
+	})
 	if err != nil {
 		return nil, err
 	}
-	current := partitionName(monthStart(now))
+	month := monthStart(now)
 	var dropped []string
-	for _, name := range names {
-		if !partitionPattern.MatchString(name) || name >= current {
+	for _, p := range parts {
+		name := p.name
+		if !partitionPattern.MatchString(name) || name >= partitionName(p.table, month) {
 			continue
 		}
 		err := s.tx(ctx, func(tx pgx.Tx) error {

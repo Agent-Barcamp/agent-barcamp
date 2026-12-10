@@ -23,6 +23,12 @@ type Metrics struct {
 	partitionsDropped prometheus.Counter
 	tasksClosed       *prometheus.CounterVec
 	maintenance       *prometheus.CounterVec
+	turnsUploaded     prometheus.Counter
+	turnsDeleted      prometheus.Counter
+	scans             *prometheus.CounterVec
+	summaries         *prometheus.CounterVec
+	objectDeletions   *prometheus.CounterVec
+	memoryExpired     *prometheus.CounterVec
 }
 
 // NewMetrics registers the metrics on a new registry.
@@ -60,9 +66,28 @@ func NewMetrics() *Metrics {
 		maintenance: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "barcamp_maintenance_runs_total", Help: "Maintenance runs by result (ok, error, skipped).",
 		}, []string{"result"}),
+		turnsUploaded: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "barcamp_turns_uploaded_total", Help: "Turn uploads that stored new entries.",
+		}),
+		turnsDeleted: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "barcamp_turns_deleted_total", Help: "Turns deleted by their owners, administrators or purges.",
+		}),
+		scans: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "barcamp_turn_scans_total", Help: "Server-side re-scans of turns by result (clean, hit, error).",
+		}, []string{"result"}),
+		summaries: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "barcamp_summaries_total", Help: "Session summaries by result (ok, error, budget).",
+		}, []string{"result"}),
+		objectDeletions: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "barcamp_object_deletions_total", Help: "Queued object-storage deletions by result (ok, error).",
+		}, []string{"result"}),
+		memoryExpired: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "barcamp_retention_deleted_memory_total", Help: "Turns and summaries deleted because they expired, by item.",
+		}, []string{"item"}),
 	}
 	m.registry.MustRegister(m.requests, m.duration, m.messagesPosted, m.messagesDeleted, m.streams,
 		m.eventsSent, m.retentionDeleted, m.partitionsDropped, m.tasksClosed, m.maintenance,
+		m.turnsUploaded, m.turnsDeleted, m.scans, m.summaries, m.objectDeletions, m.memoryExpired,
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	return m
 }

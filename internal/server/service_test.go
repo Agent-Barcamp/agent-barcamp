@@ -146,3 +146,62 @@ func TestEnrolRefusesTeamSubjects(t *testing.T) {
 		t.Fatalf("enrolled a team subject: %d %+v", got, e)
 	}
 }
+
+// TestServiceTranscripts checks that in-cluster services read transcripts
+// only with readTranscripts and only of their repositories, and that the
+// members of a service's team own what its agents uploaded.
+func TestServiceTranscripts(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	acme := []auth.RoomRef{{Kind: api.RoomRepo, Key: "acme/api"}}
+	r.srv.ServiceAccounts = fakeReviewer{
+		"reader": {Name: "reader", Team: "search", Rooms: acme, ReadTranscripts: true},
+		"noread": {Name: "noread", Team: "search", Rooms: acme},
+		"bot":    {Name: "bot", Team: "platform", Rooms: acme},
+	}
+	alice := r.client(t, "dev:alice:acme-devs").enrol("laptop")
+	inAcme := alice.register("h1", "acme/api", "main").Session
+	alice.must(http.StatusNoContent, "PUT", turnPath(inAcme.ID, 1), turnBody(1, te("a", "kubernetes upgrade notes")), nil)
+	carol := r.client(t, "dev:carol").enrol("laptop")
+	inSecret := carol.register("h2", "secret/vault", "main").Session
+	carol.must(http.StatusNoContent, "PUT", turnPath(inSecret.ID, 1), turnBody(1, te("a", "kubernetes vault notes")), nil)
+
+	reader := r.client(t, "svc.reader.token")
+	var turns []api.Turn
+	reader.must(http.StatusOK, "GET", turnsPath(inAcme.ID), nil, fresh(&turns))
+	if len(turns) != 1 {
+		t.Fatalf("reader turns %+v", turns)
+	}
+	reader.must(http.StatusNotFound, "GET", turnsPath(inSecret.ID), nil, nil)
+	var hits []api.SearchHit
+	reader.must(http.StatusOK, "GET", "/api/v1/search?q=kubernetes", nil, fresh(&hits))
+	if len(hits) != 1 || hits[0].SessionID != inAcme.ID {
+		t.Fatalf("reader search %+v", hits)
+	}
+
+	noread := r.client(t, "svc.noread.token")
+	noread.must(http.StatusNotFound, "GET", turnsPath(inAcme.ID), nil, nil)
+	noread.must(http.StatusOK, "GET", "/api/v1/search?q=kubernetes", nil, fresh(&hits))
+	if len(hits) != 0 {
+		t.Fatalf("service without readTranscripts found %+v", hits)
+	}
+
+	// The bot's turns belong to team:platform; its team's members own them.
+	bot := r.client(t, "svc.bot.token")
+	botSess := bot.registerA2A("bot").Session
+	bot.must(http.StatusNoContent, "PUT", turnPath(botSess.ID, 1), turnBody(1, te("a", "bot reply")), nil)
+	dana := r.client(t, "dev:dana:platform")
+	dana.must(http.StatusOK, "GET", turnsPath(botSess.ID), nil, fresh(&turns))
+	if len(turns) != 1 || turns[0].Owner.Person != "team:platform" {
+		t.Fatalf("team member reads %+v", turns)
+	}
+	erin := r.client(t, "dev:erin:acme-devs")
+	erin.must(http.StatusNotFound, "GET", turnsPath(botSess.ID), nil, nil)
+	erin.must(http.StatusForbidden, "DELETE", turnPath(botSess.ID, 1), nil, nil)
+	// A service of another team does not own the bot's turns.
+	reader.must(http.StatusForbidden, "DELETE", turnPath(botSess.ID, 1), nil, nil)
+	dana.must(http.StatusNoContent, "DELETE", turnPath(botSess.ID, 1), nil, nil)
+	dana.must(http.StatusOK, "GET", turnsPath(botSess.ID), nil, fresh(&turns))
+	if len(turns) != 0 {
+		t.Fatalf("turn not deleted: %+v", turns)
+	}
+}

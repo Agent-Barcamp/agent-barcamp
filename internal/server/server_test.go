@@ -400,7 +400,7 @@ func TestMaintenanceClosesIdleTaskRooms(t *testing.T) {
 	}
 }
 
-func TestHealthMetricsAndUnimplemented(t *testing.T) {
+func TestHealthMetricsAndRouting(t *testing.T) {
 	r := newCluster(t, 1, func(c *Config) {
 		c.OIDCIssuer, c.OIDCClientID, c.OIDCScopes = "https://idp.example.org", "agent-barcamp-cli", "openid groups"
 	})[0]
@@ -419,7 +419,7 @@ func TestHealthMetricsAndUnimplemented(t *testing.T) {
 	for _, p := range []string{"GET /api/v1/search?q=x", "GET /api/v1/me/access-log", "GET /api/v1/sessions/x/turns",
 		"PUT /api/v1/sessions/x/turns/1", "DELETE /api/v1/sessions/x/turns/1", "DELETE /api/v1/sessions/x/transcript"} {
 		method, path, _ := strings.Cut(p, " ")
-		c.must(http.StatusNotImplemented, method, path, nil, nil)
+		c.must(http.StatusUnauthorized, method, path, nil, nil)
 	}
 	alice := r.client(t, "dev:alice:acme-devs")
 	sa := alice.register("ha", "acme/api", "")

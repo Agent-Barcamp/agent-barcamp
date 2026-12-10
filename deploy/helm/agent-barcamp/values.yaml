@@ -118,6 +118,57 @@ connector:
       memory: 32Mi
     limits:
       memory: 128Mi
+# Session memory: transcript turns, summaries and the access log.
+memory:
+  turnRetention: 90d
+  summaryRetention: 365d
+  accessLogRetention: 365d
+  # Largest accepted turn upload in bytes.
+  maxTurnSize: 8388608
+  # S3-compatible storage for large turn bodies. Without an endpoint every
+  # body stays in PostgreSQL.
+  s3:
+    endpoint: ""
+    bucket: ""
+    region: ""
+    # Plain HTTP for a host:port endpoint.
+    insecure: false
+    # Bodies of at least this many bytes go to the bucket.
+    threshold: 65536
+    # Secret with the access key and secret key; leave the name empty to use
+    # AWS_*/MINIO_* variables from extraEnv or the pod's IAM role.
+    credentialsSecret:
+      name: ""
+      accessKeyKey: accessKey
+      secretKeyKey: secretKey
+  # Server-side re-scan of uploaded turns with TruffleHog (AGPL-3.0), run as
+  # a separate process. An init container copies its static binary from the
+  # TruffleHog image; nothing of it is linked into the server.
+  scanner:
+    enabled: false
+    image:
+      repository: docker.io/trufflesecurity/trufflehog
+      tag: "3.100.1"
+      # Path of the binary inside the image.
+      binary: /usr/bin/trufflehog
+    # Verification stays off: the server never contacts credential issuers.
+    command: /scanner/trufflehog stdin --no-verification --no-update --json
+    timeout: 2m
+  # Summaries of ended sessions through an OpenAI-compatible API.
+  summarizer:
+    enabled: false
+    # Base URL before /chat/completions, for example https://api.openai.com/v1.
+    url: ""
+    model: ""
+    apiKeySecret:
+      name: ""
+      key: apiKey
+    # Tokens per UTC day, shared by all replicas.
+    dailyTokens: 1000000
+    # Characters of a session's turns sent per summary.
+    maxInput: 100000
+    # Summarize a session this long after it ended.
+    delay: 15m
 
 # Extra environment variables for the server container.
 extraEnv: []

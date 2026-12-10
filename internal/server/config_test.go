@@ -87,3 +87,31 @@ func TestProviders(t *testing.T) {
 		t.Error("unknown task provider accepted")
 	}
 }
+
+func TestMemoryConfig(t *testing.T) {
+	var cfg Config
+	env := map[string]string{"BARCAMP_DATABASE_URL": "postgres://x", "BARCAMP_DEV_AUTH": "true"}
+	if err := ParseFlags(NewFlagSet(&cfg), nil, func(k string) string { return env[k] }); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.TurnRetention != 90*24*time.Hour || cfg.SummaryRetention != 365*24*time.Hour || cfg.S3Threshold != 64<<10 {
+		t.Fatalf("defaults %+v", cfg)
+	}
+	objects, scanner, sum, err := cfg.Memory()
+	if err != nil || objects != nil || scanner != nil || sum != nil {
+		t.Fatalf("memory features on by default: %v %v %v %v", objects, scanner, sum, err)
+	}
+
+	cfg.S3Endpoint, cfg.SummarizerURL = "http://localhost:9000", "https://llm.example.org/v1"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("endpoint without bucket and URL without model accepted")
+	}
+	cfg.S3Bucket, cfg.SummarizerModel, cfg.ScannerCommand = "b", "m", "trufflehog stdin --json"
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	objects, scanner, sum, err = cfg.Memory()
+	if err != nil || objects == nil || scanner == nil || sum == nil {
+		t.Fatalf("memory features: %v %v %v %v", objects, scanner, sum, err)
+	}
+}

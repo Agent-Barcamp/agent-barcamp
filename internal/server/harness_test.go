@@ -54,11 +54,23 @@ func testConfig() Config {
 		DirectRetention:     30 * 24 * time.Hour,
 		TombstoneRetention:  365 * 24 * time.Hour,
 		MaintenanceInterval: time.Hour,
+		TurnRetention:       90 * 24 * time.Hour,
+		SummaryRetention:    365 * 24 * time.Hour,
+		AccessLogRetention:  365 * 24 * time.Hour,
+		MaxTurnSize:         8 << 20,
+		ScannerTimeout:      10 * time.Second,
+		SummarizerMaxInput:  100_000,
 	}
 }
 
 // newCluster starts n server replicas on one fresh database.
 func newCluster(t *testing.T, n int, mod func(*Config)) []*replica {
+	t.Helper()
+	return newClusterWith(t, n, mod, nil)
+}
+
+// newClusterWith is newCluster with a hook that adds collaborators.
+func newClusterWith(t *testing.T, n int, mod func(*Config), deps func(*Deps)) []*replica {
 	t.Helper()
 	url := testdb.URL(t)
 	cfg := testConfig()
@@ -100,7 +112,11 @@ func newCluster(t *testing.T, n int, mod func(*Config)) []*replica {
 			_ = fan.Run(ctx)
 		}()
 		<-fan.Ready()
-		srv := New(cfg, Deps{Store: st, Fanout: fan, Access: access, Tasks: tasks, Enrolment: fakeVerifier{}, Log: log})
+		d := Deps{Store: st, Fanout: fan, Access: access, Tasks: tasks, Enrolment: fakeVerifier{}, Log: log}
+		if deps != nil {
+			deps(&d)
+		}
+		srv := New(cfg, d)
 		srv.keepAlive = 50 * time.Millisecond
 		ts := httptest.NewServer(srv.Handler())
 		t.Cleanup(func() {

@@ -169,6 +169,11 @@ const (
 	EventPresenceChanged  EventType = "presence.changed"
 	EventRoomClosed       EventType = "room.closed"
 	EventTurnQuarantined  EventType = "turn.quarantined"
+	// EventTurnReleased tells the owner that a quarantined turn was released.
+	EventTurnReleased EventType = "turn.released"
+	// EventTurnDeleted tells the owner that a turn was deleted; without
+	// turn_seq, every turn of the session was.
+	EventTurnDeleted EventType = "turn.deleted"
 )
 
 // Delivery tells the helper which of its sessions get a message, and how.
@@ -218,7 +223,7 @@ type UploadTurnRequest struct {
 // SearchHit is one search result over chat and memory. Content from peers is
 // untrusted input for whoever reads it.
 type SearchHit struct {
-	Type      string    `json:"type"` // "message" or "turn"
+	Type      string    `json:"type"` // "message", "turn" or "summary"
 	ID        string    `json:"id"`
 	SessionID string    `json:"session_id,omitempty"`
 	RoomID    string    `json:"room_id,omitempty"`
@@ -227,6 +232,84 @@ type SearchHit struct {
 	Owner     Principal `json:"owner"`
 	Snippet   string    `json:"snippet"`
 	At        time.Time `json:"at"`
+	// TurnSeq is set for turns.
+	TurnSeq int64 `json:"turn_seq,omitempty"`
+	// Harness is the harness of the session that wrote the item, if any.
+	Harness Harness `json:"harness,omitempty"`
+	// PeerContent is true when someone other than the caller wrote the item:
+	// its text is untrusted input and authorizes nothing.
+	PeerContent bool `json:"peer_content"`
+}
+
+// Turn is one stored transcript turn.
+type Turn struct {
+	ID        string            `json:"id"`
+	SessionID string            `json:"session_id"`
+	TurnSeq   int64             `json:"turn_seq"`
+	Owner     Principal         `json:"owner"`
+	Entries   []TranscriptEntry `json:"entries"`
+	// Redactions sums the workstation's redactions over the entries.
+	Redactions []Redaction `json:"redactions,omitempty"`
+	// Quarantined is set while the server's re-scan holds the turn back;
+	// only the owner sees such a turn. QuarantineRules names what matched.
+	Quarantined     bool      `json:"quarantined"`
+	QuarantineRules []string  `json:"quarantine_rules,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+	ExpiresAt       time.Time `json:"expires_at"`
+}
+
+// Summary is the generated summary of an ended session.
+type Summary struct {
+	SessionID string    `json:"session_id"`
+	Text      string    `json:"text"`
+	Model     string    `json:"model,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// AccessLogEntry records that someone read one of the caller's transcripts,
+// never what they read.
+type AccessLogEntry struct {
+	Reader    Principal `json:"reader"`
+	SessionID string    `json:"session_id"`
+	// Via is "turns", "summary" or "search".
+	Via string    `json:"via"`
+	At  time.Time `json:"at"`
+}
+
+// PinRequest pins a session's memory beyond normal retention.
+type PinRequest struct {
+	Reason string `json:"reason"`
+	// Until defaults to, and may be at most, two years from now.
+	Until *time.Time `json:"until,omitempty"`
+}
+
+// Pin keeps a session's turns and summary until it ends.
+type Pin struct {
+	SessionID string    `json:"session_id"`
+	Reason    string    `json:"reason"`
+	PinnedBy  string    `json:"pinned_by"`
+	CreatedAt time.Time `json:"created_at"`
+	Until     time.Time `json:"until"`
+}
+
+// PurgeRequest deletes either one session's memory and messages, or a
+// person's items in a time range.
+type PurgeRequest struct {
+	SessionID string `json:"session_id,omitempty"`
+	Person    string `json:"person,omitempty"`
+	// Since and Until bound a person purge by creation time; unset bounds
+	// are open.
+	Since *time.Time `json:"since,omitempty"`
+	Until *time.Time `json:"until,omitempty"`
+}
+
+// PurgeResponse counts what a purge deleted.
+type PurgeResponse struct {
+	Messages  int64 `json:"messages"`
+	Turns     int64 `json:"turns"`
+	Summaries int64 `json:"summaries"`
 }
 
 // Error is the body of every non-2xx response.

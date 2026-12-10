@@ -140,6 +140,65 @@ spec:
             - name: BARCAMP_SERVICE_ACCOUNT_AUDIENCE
               value: {{ .Values.inClusterAgents.audience | quote }}
             {{- end }}
+            {{- with .Values.memory }}
+            - name: BARCAMP_TURN_RETENTION
+              value: {{ .turnRetention | quote }}
+            - name: BARCAMP_SUMMARY_RETENTION
+              value: {{ .summaryRetention | quote }}
+            - name: BARCAMP_ACCESS_LOG_RETENTION
+              value: {{ .accessLogRetention | quote }}
+            - name: BARCAMP_MAX_TURN_SIZE
+              value: {{ .maxTurnSize | int64 | quote }}
+            {{- if .s3.endpoint }}
+            - name: BARCAMP_S3_ENDPOINT
+              value: {{ .s3.endpoint | quote }}
+            - name: BARCAMP_S3_BUCKET
+              value: {{ required "memory.s3.bucket is required with memory.s3.endpoint" .s3.bucket | quote }}
+            - name: BARCAMP_S3_REGION
+              value: {{ .s3.region | quote }}
+            - name: BARCAMP_S3_INSECURE
+              value: {{ .s3.insecure | quote }}
+            - name: BARCAMP_S3_THRESHOLD
+              value: {{ .s3.threshold | int64 | quote }}
+            {{- if .s3.credentialsSecret.name }}
+            - name: BARCAMP_S3_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .s3.credentialsSecret.name }}
+                  key: {{ .s3.credentialsSecret.accessKeyKey }}
+            - name: BARCAMP_S3_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .s3.credentialsSecret.name }}
+                  key: {{ .s3.credentialsSecret.secretKeyKey }}
+            {{- end }}
+            {{- end }}
+            {{- if .scanner.enabled }}
+            - name: BARCAMP_SCANNER_COMMAND
+              value: {{ .scanner.command | quote }}
+            - name: BARCAMP_SCANNER_TIMEOUT
+              value: {{ .scanner.timeout | quote }}
+            {{- end }}
+            {{- if .summarizer.enabled }}
+            - name: BARCAMP_SUMMARIZER_URL
+              value: {{ required "memory.summarizer.url is required" .summarizer.url | quote }}
+            - name: BARCAMP_SUMMARIZER_MODEL
+              value: {{ required "memory.summarizer.model is required" .summarizer.model | quote }}
+            - name: BARCAMP_SUMMARIZER_DAILY_TOKENS
+              value: {{ .summarizer.dailyTokens | int64 | quote }}
+            - name: BARCAMP_SUMMARIZER_MAX_INPUT
+              value: {{ .summarizer.maxInput | int64 | quote }}
+            - name: BARCAMP_SUMMARY_DELAY
+              value: {{ .summarizer.delay | quote }}
+            {{- if .summarizer.apiKeySecret.name }}
+            - name: BARCAMP_SUMMARIZER_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .summarizer.apiKeySecret.name }}
+                  key: {{ .summarizer.apiKeySecret.key }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -165,18 +224,49 @@ spec:
               drop: [ALL]
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-          {{- if include "agent-barcamp.serverConfigMap" . }}
           volumeMounts:
+            # Scanners may write temporary files; the root file system is read-only.
+            - name: tmp
+              mountPath: /tmp
+            {{- if include "agent-barcamp.serverConfigMap" . }}
             - name: config
               mountPath: /etc/agent-barcamp
               readOnly: true
-          {{- end }}
-      {{- if include "agent-barcamp.serverConfigMap" . }}
+            {{- end }}
+            {{- if .Values.memory.scanner.enabled }}
+            - name: scanner
+              mountPath: /scanner
+              readOnly: true
+            {{- end }}
+      {{- if .Values.memory.scanner.enabled }}
+      initContainers:
+        # Copies the scanner's static binary next to the server, which runs it
+        # as a separate process per turn.
+        - name: scanner
+          image: {{ printf "%s:%s" .Values.memory.scanner.image.repository .Values.memory.scanner.image.tag | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["cp", {{ .Values.memory.scanner.image.binary | quote }}, "/scanner/trufflehog"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: scanner
+              mountPath: /scanner
+      {{- end }}
       volumes:
+        - name: tmp
+          emptyDir: {}
+        {{- if include "agent-barcamp.serverConfigMap" . }}
         - name: config
           configMap:
             name: {{ include "agent-barcamp.fullname" . }}
-      {{- end }}
+        {{- end }}
+        {{- if .Values.memory.scanner.enabled }}
+        - name: scanner
+          emptyDir: {}
+        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
