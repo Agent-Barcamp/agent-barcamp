@@ -176,6 +176,10 @@ func (s *Server) handleUploadTurn(w http.ResponseWriter, r *http.Request, id aut
 		}
 		keys[e.Key] = true
 	}
+	if err := s.redactUpload(r.Context(), req.Entries); err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	_, changed, err := s.Store.UpsertTurn(r.Context(), store.TurnUpload{
 		SessionID: sess.ID, TurnSeq: seq, Entries: req.Entries, Scan: s.Scanner != nil,
 	}, bodies{s})
@@ -632,6 +636,9 @@ func (s *Server) purge(w http.ResponseWriter, r *http.Request, id auth.Identity,
 		}
 		out.Messages++
 		s.Metrics.messagesDeleted.Inc()
+	}
+	if out.Messages > 0 {
+		s.wakeRetraction()
 	}
 	writeJSON(w, http.StatusOK, out)
 }

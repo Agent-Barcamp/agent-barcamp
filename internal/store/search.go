@@ -47,7 +47,7 @@ func (s *Store) SearchCandidates(ctx context.Context, q SearchQuery, offset, lim
 			FROM messages m CROSS JOIN q
 			JOIN rooms r ON r.id = m.room_id
 			LEFT JOIN sessions s ON s.id = m.author_session
-			WHERE m.body_tsv @@ q.q
+			WHERE m.body_tsv @@ q.q AND m.retracted_at IS NULL
 				AND ($2 = '' OR (r.kind = 'repo' AND r.key = $2) OR s.repo = $2)
 				AND ($3 = '' OR (r.kind = 'task' AND r.key = $3) OR s.ticket = $3)
 				AND ($4 = '' OR m.author_person = $4)
@@ -107,7 +107,7 @@ func (s *Store) Snippets(ctx context.Context, q string, hits []api.SearchHit) er
 	snippets := map[string]string{}
 	for typ, sql := range map[string]string{
 		"message": `SELECT id::text, ts_headline('simple', body, websearch_to_tsquery('simple', $1), $3)
-			FROM messages WHERE id = ANY($2::uuid[])`,
+			FROM messages WHERE id = ANY($2::uuid[]) AND retracted_at IS NULL`,
 		"turn": `SELECT id::text, ts_headline('simple', index_text, websearch_to_tsquery('simple', $1), $3)
 			FROM turns WHERE id = ANY($2::uuid[])`,
 		"summary": `SELECT session_id::text, ts_headline('simple', text, websearch_to_tsquery('simple', $1), $3)

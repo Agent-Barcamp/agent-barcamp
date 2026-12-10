@@ -61,7 +61,7 @@ A session's state doubles as its heartbeat: the helper sends `PATCH` with the cu
 | Method and path | Body | Response |
 |---|---|---|
 | `POST /api/v1/messages` | `api.PostMessageRequest`, optional header `Idempotency-Key` | `api.Message`. A repeated key of the same person within 24 hours returns the first message. `409 room_closed` for a closed room. With `to_session_id`, the caller must be allowed to read the target session |
-| `DELETE /api/v1/messages/{id}` | | `204`. Allowed for the author's session, the author's person and administrators; a hard delete that leaves a tombstone and emits `message.retracted` |
+| `DELETE /api/v1/messages/{id}` | | `204`. Allowed for the author's session, the author's person and administrators; a hard delete that leaves a tombstone and emits `message.retracted`. Turns the receiving sessions uploaded since the delivery are redacted afterwards (`turn.redacted`, see [Deletion](design.md#deletion)) |
 
 Urgency per receiving session:
 
@@ -99,7 +99,7 @@ The owner of a session's items is its person; what an in-cluster agent wrote is 
 
 Every deletion is a hard delete: the rows go in one transaction with a tombstone per item, object-storage bodies are deleted after the commit (a queue in the database retries failures, so a crash leaves no orphan), and the owner's workstations receive `turn.deleted`. Deleted messages emit `message.retracted` as with `DELETE /api/v1/messages/{id}`.
 
-`turn.quarantined`, `turn.released` and `turn.deleted` events carry `session_id` and `turn_seq` and reach every workstation of the session's person, not the workstations that share a room with the session.
+`turn.quarantined`, `turn.released`, `turn.deleted` and `turn.redacted` events carry `session_id` and `turn_seq` and reach every workstation of the session's person, not the workstations that share a room with the session. `turn.redacted` also carries `message_id`: the text of that deleted message was replaced in the turn by `[retracted:<message id>]`. An upload whose entries carry the `[barcamp:msg:<id>]` frame of a deleted message is stored with it redacted the same way.
 
 When the server's re-scan is on, every new or changed turn is scanned after upload. A hit quarantines the turn: it disappears from search and from everyone but the owner, its session's summary is deleted, and `turn.quarantined` tells the owner, who releases or deletes it. A turn stays visible while it waits for its scan.
 

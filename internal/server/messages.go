@@ -208,5 +208,6 @@ func (s *Server) handleDeleteMessage(w http.ResponseWriter, r *http.Request, id 
 		return
 	}
 	s.Metrics.messagesDeleted.Inc()
+	s.wakeRetraction()
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -30,10 +30,12 @@ const (
 	objectBatch = 1000
 )
 
-// StartJobs starts the background jobs until ctx ends: maintenance, and
-// the re-scan and summaries when they are configured.
+// StartJobs starts the background jobs until ctx ends: maintenance,
+// retraction from transcripts, and the re-scan and summaries when they are
+// configured.
 func (s *Server) StartJobs(ctx context.Context) {
 	go s.maintenanceLoop(ctx)
+	go s.retractLoop(ctx)
 	if s.Scanner != nil {
 		go s.scanLoop(ctx)
 	}

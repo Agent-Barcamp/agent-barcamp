@@ -65,6 +65,8 @@ type Server struct {
 	keepAlive time.Duration
 	// scanWake asks the scan loop to look for new turns.
 	scanWake chan struct{}
+	// retractWake asks the retraction loop to look for due jobs.
+	retractWake chan struct{}
 }
 
 // New returns a server.
@@ -78,7 +80,8 @@ func New(cfg Config, d Deps) *Server {
 	if d.Metrics == nil {
 		d.Metrics = NewMetrics()
 	}
-	return &Server{Deps: d, cfg: cfg, keepAlive: keepAlive, scanWake: make(chan struct{}, 1)}
+	return &Server{Deps: d, cfg: cfg, keepAlive: keepAlive, scanWake: make(chan struct{}, 1),
+		retractWake: make(chan struct{}, 1)}
 }
 
 // Handler returns the API's HTTP handler.

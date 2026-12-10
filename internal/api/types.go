@@ -174,6 +174,9 @@ const (
 	// EventTurnDeleted tells the owner that a turn was deleted; without
 	// turn_seq, every turn of the session was.
 	EventTurnDeleted EventType = "turn.deleted"
+	// EventTurnRedacted tells the owner that the text of the deleted
+	// message message_id was replaced in the turn by [retracted:<id>].
+	EventTurnRedacted EventType = "turn.redacted"
 )
 
 // Delivery tells the helper which of its sessions get a message, and how.

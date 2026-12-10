@@ -98,9 +98,10 @@ func (s *Store) DropEmptyPartitions(ctx context.Context, now time.Time) ([]strin
 }
 
 // DeleteExpiredMessages deletes messages past their expiry, except in open
-// task rooms, whose expiry is only fixed when they close.
+// task rooms, whose expiry is only fixed when they close, and retracted
+// messages, which their retraction job deletes.
 func (s *Store) DeleteExpiredMessages(ctx context.Context) (int64, error) {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM messages m WHERE m.expires_at < now()
+	tag, err := s.pool.Exec(ctx, `DELETE FROM messages m WHERE m.expires_at < now() AND m.retracted_at IS NULL
 		AND NOT EXISTS (SELECT 1 FROM rooms r WHERE r.id = m.room_id AND r.kind = 'task' AND r.closed_at IS NULL)`)
 	if err != nil {
 		return 0, err
