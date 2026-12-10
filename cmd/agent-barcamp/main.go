@@ -28,7 +28,8 @@ commands:
   agent          run the workstation helper
   enrol          sign in and enrol this workstation: enrol --server <url> --name <machine> [--replace]
   mcp            serve the MCP tools and the Codex statusline provider on stdio
-  hook           handle a harness hook: hook <harness> <event>
+  hook           handle a harness hook: hook <harness> <event>, or hook git prepare-commit-msg <file> [source]
+  git            install-hook: add the Agent-Session commit trailer in this repository
   statusline     print the classic Claude Code status line: statusline claude-code
   version        print the version
 `
@@ -64,6 +65,8 @@ func run(args []string) int {
 		return runEnrol(ctx, args[1:])
 	case "hook":
 		return runHook(ctx, args[1:])
+	case "git":
+		return runGit(ctx, args[1:])
 	case "statusline":
 		return runStatusline(ctx, args[1:])
 	case "mcp":
@@ -215,6 +218,9 @@ func runStatusline(ctx context.Context, args []string) int {
 }
 
 func runHook(ctx context.Context, args []string) int {
+	if len(args) >= 2 && args[0] == "git" && args[1] == "prepare-commit-msg" {
+		return runCommitHook(ctx, args[2:])
+	}
 	if len(args) != 2 {
 		fmt.Fprint(os.Stderr, "usage: agent-barcamp hook <claude-code|codex> <event>\n")
 		return 2
@@ -224,4 +230,58 @@ func runHook(ctx context.Context, args []string) int {
 		fmt.Fprintf(os.Stderr, "agent-barcamp hook: %v\n", err)
 	}
 	return 0
+}
+
+// runCommitHook runs "hook git prepare-commit-msg <file> [source [sha]]".
+// It never fails the commit.
+func runCommitHook(ctx context.Context, args []string) int {
+	if len(args) < 1 {
+		fmt.Fprint(os.Stderr, "usage: agent-barcamp hook git prepare-commit-msg <file> [source]\n")
+		return 0
+	}
+	source := ""
+	if len(args) > 1 {
+		source = args[1]
+	}
+	paths, err := agent.DefaultPaths()
+	if err == nil {
+		var dir string
+		if dir, err = os.Getwd(); err == nil {
+			err = hook.PrepareCommitMsg(ctx, paths, dir, args[0], source)
+		}
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agent-barcamp hook git: %v\n", err)
+	}
+	return 0
+}
+
+func runGit(ctx context.Context, args []string) int {
+	if len(args) < 1 || args[0] != "install-hook" {
+		fmt.Fprint(os.Stderr, "usage: agent-barcamp git install-hook [--exe <path>]\n")
+		return 2
+	}
+	fs := flag.NewFlagSet("git install-hook", flag.ContinueOnError)
+	exe := fs.String("exe", "", "agent-barcamp binary the hook runs (default: this binary)")
+	if err := fs.Parse(args[1:]); err != nil {
+		return 2
+	}
+	if *exe == "" {
+		self, err := os.Executable()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "agent-barcamp git: %v\n", err)
+			return 1
+		}
+		*exe = self
+	}
+	dir, err := os.Getwd()
+	if err == nil {
+		var path string
+		if path, err = hook.InstallGitHook(ctx, dir, *exe); err == nil {
+			fmt.Fprintf(os.Stderr, "Installed %s\n", path)
+			return 0
+		}
+	}
+	fmt.Fprintf(os.Stderr, "agent-barcamp git: %v\n", err)
+	return 1
 }

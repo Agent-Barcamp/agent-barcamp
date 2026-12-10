@@ -100,7 +100,7 @@ func TestEndToEndWithRealServer(t *testing.T) {
 	if _, err := Enrol(context.Background(), EnrolOptions{Server: ts.URL, Name: "laptop", DevPerson: "alice:acme-devs", ConfigDir: paths.Config}); err != nil {
 		t.Fatal(err)
 	}
-	h := startHelperAt(t, nil, paths)
+	h := startHelperAt(t, nil, paths, nil)
 	transcript := filepath.Join(dir, "s.jsonl")
 	inbox := newFakeInbox(t, dir, transcript)
 	repo := gitRepo(t, "git@git.example.org:acme/api.git", "feat/PROJ-12-login")

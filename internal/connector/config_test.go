@@ -48,11 +48,11 @@ func TestLoadConfig(t *testing.T) {
 func TestScanSecrets(t *testing.T) {
 	for text, want := range map[string][]string{
 		"the pod restarted twice":                          nil,
-		"-----BEGIN RSA PRIVATE KEY-----\nMIIE":            {"private-key"},
-		"key AKIAIOSFODNN7EXAMPLE":                         {"aws-access-key"},
-		"glpat-abcdefghijklmnopqrstuv":                     {"gitlab-token"},
+		"-----BEGIN RSA PRIVATE KEY-----\nMIIE":            {"private-key-block"},
+		"key AKIAIOSFODNN7EXAMPLE":                         {"provider-token"},
+		"glpat-abcdefghijklmnopqrstuv":                     {"provider-token"},
 		"clone https://bot:hunter2hunter2@git.example.org": {"credentialed-url"},
-		"password = correcthorsebattery":                   {"password-assignment"},
+		"password = correcthorsebattery":                   {"generic-password"},
 	} {
 		if got := scanSecrets(text); !slices.Equal(got, want) {
 			t.Errorf("%q: %v, want %v", text, got, want)

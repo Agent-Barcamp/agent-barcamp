@@ -201,6 +201,16 @@ func startHelper(t *testing.T, srv *fake.Server, mod func(*Config)) *testHelper 
 			t.Fatal(err)
 		}
 	}
+	h := startHelperAt(t, srv, paths, mod)
+	h.dir = dir
+	return h
+}
+
+// startHelperAt runs a helper on paths with short test timings; mod
+// changes the configuration before it starts.
+func startHelperAt(t *testing.T, srv *fake.Server, paths Paths, mod func(*Config)) *testHelper {
+	t.Helper()
+	dir := filepath.Dir(paths.Socket)
 	cfg := Config{
 		Paths:            paths,
 		Tick:             10 * time.Millisecond,
@@ -208,6 +218,7 @@ func startHelper(t *testing.T, srv *fake.Server, mod func(*Config)) *testHelper 
 		MaxBackoff:       50 * time.Millisecond,
 		StreamMinBackoff: 10 * time.Millisecond,
 		StreamMaxBackoff: 20 * time.Millisecond,
+		StopSettle:       time.Millisecond,
 		// never reach a real Claude Code or Codex session on this machine
 		Deliverers: map[api.Harness]Deliverer{
 			api.HarnessClaudeCode: &ClaudeDeliverer{Home: filepath.Join(dir, "claude")},
@@ -475,7 +486,7 @@ func TestStatusAndResolve(t *testing.T) {
 	if err := h.local.Do(context.Background(), "GET", "/v1/status?harness_session_id=s1", nil, &st); err != nil {
 		t.Fatal(err)
 	}
-	if st.SessionID != reg.Session.ID || st.Server != srv.URL || len(st.Rooms) != 1 || st.Rooms[0].Kind != api.RoomGeneral || st.Memory.State != api.MemoryOff {
+	if st.SessionID != reg.Session.ID || st.Server != srv.URL || len(st.Rooms) != 1 || st.Rooms[0].Kind != api.RoomGeneral || st.Memory.State != api.MemoryOK {
 		t.Fatalf("status = %+v", st)
 	}
 	eventually(t, "connected", func() bool {
@@ -503,7 +514,7 @@ func TestStatusAndResolve(t *testing.T) {
 	if err := h.local.Do(context.Background(), "GET", "/v1/sessions/resolve?harness_session_id=nope", nil, &hs); !errors.As(err, &le) || le.Status != 404 {
 		t.Fatalf("resolve unknown = %v", err)
 	}
-	if err := h.local.Do(context.Background(), "POST", "/v1/turns/s1/3/hold", nil, nil); !errors.As(err, &le) || le.Body.Code != "memory_off" {
+	if err := h.local.Do(context.Background(), "POST", "/v1/turns/s1/3/hold", nil, nil); !errors.As(err, &le) || le.Status != 404 {
 		t.Fatalf("hold = %v", err)
 	}
 
@@ -612,30 +623,11 @@ func TestRestartKeepsSessionsAndJournal(t *testing.T) {
 	eventually(t, "handed over", func() bool { return inbox.count(MessageMarker(m.ID)) == 1 })
 	h.stop()
 
-	h2 := startHelperAt(t, srv, h.paths)
+	h2 := startHelperAt(t, srv, h.paths, nil)
 	_ = h2
 	inbox.release()
 	eventually(t, "acknowledged after restart", func() bool { return acked(srv, m.ID, reg.Session.ID) == 1 })
 	if n := inbox.count(MessageMarker(m.ID)); n != 1 {
 		t.Fatalf("delivered %d times across a restart", n)
 	}
-}
-
-func startHelperAt(t *testing.T, srv *fake.Server, paths Paths) *testHelper {
-	t.Helper()
-	a, err := New(Config{Paths: paths, Tick: 10 * time.Millisecond, StreamMinBackoff: 10 * time.Millisecond, StreamMaxBackoff: 20 * time.Millisecond,
-		Deliverers: map[api.Harness]Deliverer{
-			api.HarnessClaudeCode: &ClaudeDeliverer{Home: filepath.Join(filepath.Dir(paths.Socket), "claude")},
-			api.HarnessCodex:      &CodexDeliverer{Command: filepath.Join(filepath.Dir(paths.Socket), "no-codex")},
-		}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	h := &testHelper{srv: srv, agent: a, paths: paths, cancel: cancel, done: make(chan error, 1)}
-	go func() { h.done <- a.Run(ctx) }()
-	h.local = Dial(paths.Socket)
-	eventually(t, "the helper socket", func() bool { return h.local.Alive(context.Background()) })
-	t.Cleanup(h.stop)
-	return h
 }

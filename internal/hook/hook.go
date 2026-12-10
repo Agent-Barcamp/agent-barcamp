@@ -42,6 +42,7 @@ const (
 	eventStop             = "stop"
 	eventPostToolUse      = "posttooluse"
 	eventUserPromptSubmit = "userpromptsubmit"
+	eventPreCompact       = "precompact"
 )
 
 func normalise(event string) string {
@@ -123,7 +124,7 @@ func Run(ctx context.Context, harness, event string, o Options) error {
 		return ignoreUnknown(err)
 	}
 	switch event {
-	case eventSessionStart, eventStop, eventPostToolUse, eventUserPromptSubmit:
+	case eventSessionStart, eventStop, eventPostToolUse, eventUserPromptSubmit, eventPreCompact:
 	default:
 		return nil
 	}
@@ -137,6 +138,9 @@ func Run(ctx context.Context, harness, event string, o Options) error {
 		return sessionStart(ctx, local, h, in, o)
 	case eventUserPromptSubmit:
 		return ignoreUnknown(local.Do(ctx, http.MethodPost, path+"/state", api.HelperStateRequest{State: api.StateBusy}, nil))
+	case eventPreCompact:
+		// capture the running turn before the harness compacts it
+		return ignoreUnknown(local.Do(ctx, http.MethodPost, path+"/checkpoint", nil, nil))
 	case eventPostToolUse:
 		if h != api.HarnessCodex {
 			return ignoreUnknown(local.Do(ctx, http.MethodPost, path+"/state", api.HelperStateRequest{State: api.StateBusy}, nil))

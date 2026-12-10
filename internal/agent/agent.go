@@ -18,7 +18,9 @@ import (
 	"time"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/capture"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/client"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/redact"
 )
 
 // Deliverer pushes framed peer messages into the sessions of one harness.
@@ -62,6 +64,30 @@ type Config struct {
 	StreamMinBackoff, StreamMaxBackoff, KeepAlive time.Duration
 	// Deliverers overrides the deliverer per harness.
 	Deliverers map[api.Harness]Deliverer
+	// HoldWindow is how long a captured turn waits before it uploads;
+	// default 2 minutes.
+	HoldWindow time.Duration
+	// CheckpointInterval is how often a running turn is captured; default
+	// 5 minutes.
+	CheckpointInterval time.Duration
+	// StopSettle is how long a capture waits after a Stop hook, because
+	// the harness writes its transcript a little after the hook; default
+	// 1 s.
+	StopSettle time.Duration
+	// UploadMaxBackoff bounds the wait between failed uploads; default 5
+	// minutes.
+	UploadMaxBackoff time.Duration
+	// CleanupPeriod is how long the harness keeps local transcripts; the
+	// status warns when queued turns approach it. Default Claude Code's
+	// cleanupPeriodDays, else 30 days.
+	CleanupPeriod time.Duration
+	// MaxToolOutput bounds the text kept of one tool call's input or
+	// output; default 16 KiB.
+	MaxToolOutput int
+	// RedactRules is a Gitleaks-format rule file applied in addition to
+	// the default rules; default redact.toml in the config directory, when
+	// it exists.
+	RedactRules string
 	// Log receives the helper's log; nil discards it.
 	Log io.Writer
 }
@@ -81,10 +107,8 @@ type Session struct {
 	Ticket           string           `json:"ticket,omitempty"`
 	State            api.SessionState `json:"state"`
 	Private          bool             `json:"private"`
-	// Changed marks a transcript with turns not yet captured.
-	Changed   bool       `json:"changed"`
-	Rooms     []api.Room `json:"rooms,omitempty"`
-	StartedAt time.Time  `json:"started_at"`
+	Rooms            []api.Room       `json:"rooms,omitempty"`
+	StartedAt        time.Time        `json:"started_at"`
 	// LastHook is when a hook of the session last reached the helper.
 	LastHook time.Time `json:"last_hook"`
 }
@@ -150,7 +174,9 @@ type Agent struct {
 	authors    map[string]api.Session // server session id -> session
 	lastActive time.Time
 	wake       chan struct{}
+	memWake    chan struct{}
 	inflight   map[string]bool
+	mem        memory
 }
 
 // New returns a helper for cfg.
@@ -176,6 +202,21 @@ func New(cfg Config) (*Agent, error) {
 	def(&cfg.ConfirmWindow, 15*time.Minute)
 	def(&cfg.MinBackoff, time.Second)
 	def(&cfg.MaxBackoff, 60*time.Second)
+	def(&cfg.HoldWindow, 2*time.Minute)
+	def(&cfg.CheckpointInterval, 5*time.Minute)
+	def(&cfg.StopSettle, time.Second)
+	def(&cfg.UploadMaxBackoff, 5*time.Minute)
+	if cfg.CleanupPeriod <= 0 {
+		cfg.CleanupPeriod = claudeCleanupPeriod(ClaudeHome())
+	}
+	if cfg.MaxToolOutput <= 0 {
+		cfg.MaxToolOutput = capture.DefaultMaxToolOutput
+	}
+	if cfg.RedactRules == "" {
+		if p := filepath.Join(cfg.Paths.Config, "redact.toml"); fileExists(p) {
+			cfg.RedactRules = p
+		}
+	}
 	if cfg.Log == nil {
 		cfg.Log = io.Discard
 	}
@@ -186,7 +227,7 @@ func New(cfg Config) (*Agent, error) {
 	for h, d := range cfg.Deliverers {
 		deliverers[h] = d
 	}
-	return &Agent{
+	a := &Agent{
 		cfg:        cfg,
 		log:        log.New(cfg.Log, "agent-barcamp: ", log.LstdFlags),
 		ticket:     ticket,
@@ -195,13 +236,34 @@ func New(cfg Config) (*Agent, error) {
 		rooms:      map[string]api.Room{},
 		authors:    map[string]api.Session{},
 		wake:       make(chan struct{}, 1),
+		memWake:    make(chan struct{}, 1),
 		inflight:   map[string]bool{},
-	}, nil
+		mem:        memory{sessions: map[string]*memSession{}},
+	}
+	// without its redactor the helper captures nothing, rather than
+	// uploading what local rules should have removed
+	a.mem.redactor, a.mem.redactErr = redact.New(redact.Options{ExtraRules: cfg.RedactRules})
+	if a.mem.redactErr != nil {
+		a.log.Printf("session memory is off: %v", a.mem.redactErr)
+	}
+	return a, nil
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 func (a *Agent) kick() {
 	select {
 	case a.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (a *Agent) kickMem() {
+	select {
+	case a.memWake <- struct{}{}:
 	default:
 	}
 }
@@ -287,6 +349,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	a.mu.Lock()
 	a.loadState()
+	a.loadMemoryLocked()
 	a.lastActive = time.Now()
 	a.mu.Unlock()
 
@@ -301,6 +364,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	run(a.streamLoop)
 	run(a.deliveryLoop)
 	run(a.heartbeatLoop)
+	run(a.captureLoop)
+	run(a.uploadLoop)
 	run(func(ctx context.Context) { a.idleWatch(ctx, cancel) })
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpServer.Serve(listener) }()
@@ -334,7 +399,7 @@ func (a *Agent) idleWatch(ctx context.Context, stop context.CancelFunc) {
 		case <-t.C:
 		}
 		a.mu.Lock()
-		idle := len(a.st.Sessions) == 0 && time.Since(a.lastActive) >= a.cfg.IdleTimeout
+		idle := len(a.st.Sessions) == 0 && time.Since(a.lastActive) >= a.cfg.IdleTimeout && !a.memoryBusyLocked()
 		a.mu.Unlock()
 		if idle {
 			a.log.Printf("no session for %s, stopping", a.cfg.IdleTimeout)
@@ -387,6 +452,7 @@ func (a *Agent) RegisterSession(ctx context.Context, req api.HelperRegisterReque
 	a.lastActive = time.Now()
 	s.LastHook = time.Now()
 	a.persistLocked()
+	a.syncMemLocked(s)
 	if s.ServerID != "" {
 		resp := registerResponseLocked(s)
 		a.mu.Unlock()
@@ -452,6 +518,7 @@ func (a *Agent) registerWithServer(ctx context.Context, hsid, cwd string) (api.R
 		a.rooms[r.ID] = r
 	}
 	a.persistLocked()
+	a.syncMemLocked(s)
 	a.kick()
 	return registerResponseLocked(s), nil
 }
@@ -474,6 +541,8 @@ func (a *Agent) EndSession(hsid string) bool {
 		a.mu.Unlock()
 		return false
 	}
+	// the end only queues: the capture loop reads what is left
+	a.endMemLocked(s)
 	delete(a.st.Sessions, hsid)
 	a.st.Queue = filterItems(a.st.Queue, func(it *item) bool { return it.HSID != hsid })
 	a.lastActive = time.Now()
@@ -541,13 +610,16 @@ func (a *Agent) MarkStopped(hsid string) bool {
 	if !ok {
 		return false
 	}
-	s.State, s.Changed, s.LastHook = api.StateIdle, true, time.Now()
+	s.State, s.LastHook = api.StateIdle, time.Now()
+	a.markDirtyLocked(s, true)
 	a.persistLocked()
 	a.kick()
 	return true
 }
 
-// SetPrivate makes a session private or public again.
+// SetPrivate makes a session private or public again. A private session's
+// records are never captured, also after it is public again: capture
+// resumes with the next turn.
 func (a *Agent) SetPrivate(ctx context.Context, hsid string, private bool) error {
 	a.mu.Lock()
 	s, ok := a.st.Sessions[hsid]
@@ -555,7 +627,26 @@ func (a *Agent) SetPrivate(ctx context.Context, hsid string, private bool) error
 		a.mu.Unlock()
 		return errUnknownSession
 	}
+	wasPrivate := s.Private
+	if private {
+		s.Private = true
+		a.syncMemLocked(s)
+	}
+	a.mu.Unlock()
+	if !private && wasPrivate {
+		// read past what the session wrote while private
+		if err := a.capture(hsid, captureSkip); err != nil && !errors.Is(err, errMemoryOff) {
+			return err
+		}
+	}
+	a.mu.Lock()
+	s, ok = a.st.Sessions[hsid]
+	if !ok {
+		a.mu.Unlock()
+		return errUnknownSession
+	}
 	s.Private = private
+	a.syncMemLocked(s)
 	serverID := s.ServerID
 	a.persistLocked()
 	a.mu.Unlock()
@@ -827,6 +918,8 @@ func (a *Agent) handleEvent(ctx context.Context, c *client.Client, ev api.Event)
 			s.Rooms = filterRooms(s.Rooms, ev.RoomID)
 		}
 		delete(a.rooms, ev.RoomID)
+	case api.EventTurnQuarantined, api.EventTurnDeleted:
+		a.turnEventLocked(ev)
 	}
 	a.persistLocked()
 }
@@ -991,7 +1084,8 @@ func (a *Agent) TakeAtBoundary(hsid, event string) (api.HelperBoundaryResponse, 
 	case api.BoundaryPostToolUse:
 		s.State = api.StateBusy
 	case api.BoundaryStop:
-		s.State, s.Changed = api.StateIdle, true
+		s.State = api.StateIdle
+		a.markDirtyLocked(s, true)
 	default:
 		return api.HelperBoundaryResponse{}, fmt.Errorf("unknown boundary event %q", event)
 	}
@@ -1109,9 +1203,7 @@ func (a *Agent) Status(hsid string) api.Status {
 		st.Rooms = append(st.Rooms, api.StatusRoom{ID: r.ID, Kind: r.Kind, Key: r.Key, Online: r.Online})
 		st.Online = max(st.Online, r.Online)
 	}
-	if s.Private {
-		st.Memory.State = api.MemoryPrivate
-	}
+	st.Memory = a.memoryStatusLocked(s)
 	return st
 }
 
@@ -1175,6 +1267,35 @@ func (a *Agent) Resolve(hsid, inbox string, pids []int) (api.HelperSession, bool
 		Harness: found.Harness, HarnessSessionID: found.HarnessSessionID, SessionID: found.ServerID,
 		Repo: found.Repo, Branch: found.Branch, Ticket: found.Ticket, State: found.State, Private: found.Private,
 		Ambiguous: ambiguous,
+	}, true
+}
+
+// ResolveDir finds the session that works in dir, a repository's top
+// level: of the registered sessions whose working directory is dir or
+// below it, the one whose hook ran last.
+func (a *Agent) ResolveDir(dir string) (api.HelperSession, bool) {
+	dir = filepath.Clean(dir)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var found *Session
+	for _, s := range a.st.Sessions {
+		if s.ServerID == "" || s.Cwd == "" {
+			continue
+		}
+		cwd := filepath.Clean(s.Cwd)
+		if cwd != dir && !strings.HasPrefix(cwd, dir+string(filepath.Separator)) {
+			continue
+		}
+		if found == nil || s.LastHook.After(found.LastHook) {
+			found = s
+		}
+	}
+	if found == nil {
+		return api.HelperSession{}, false
+	}
+	return api.HelperSession{
+		Harness: found.Harness, HarnessSessionID: found.HarnessSessionID, SessionID: found.ServerID,
+		Repo: found.Repo, Branch: found.Branch, Ticket: found.Ticket, State: found.State, Private: found.Private,
 	}, true
 }
 

@@ -467,6 +467,9 @@ func (c *Connector) record(ctx context.Context, p *participant, msg api.Message,
 	if reply != "" {
 		entries = append(entries, api.TranscriptEntry{Key: msg.ID + ":reply", At: time.Now().UTC(), Role: "assistant", Content: reply})
 	}
+	if entries = redactEntries(entries); entries == nil {
+		return // no redaction, no record
+	}
 	path := "/api/v1/sessions/" + p.session + "/turns/" + strconv.FormatInt(msg.Seq, 10)
 	err := c.server.Do(ctx, http.MethodPut, path, api.UploadTurnRequest{TurnSeq: msg.Seq, Entries: entries}, nil, nil)
 	switch {
