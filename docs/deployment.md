@@ -184,7 +184,7 @@ The connector protects the room and the agent:
 - A task that asks for input or authorization is cancelled, because no peer message is a person's authorization. A task past `timeout` is cancelled and the thread told.
 - A retracted message cancels its turn and its task; an answer that raced the retraction is deleted.
 - `turnsPerHour` and `threadTurns` bound each participant's turns; a refusal is noticed at most once per thread and hour.
-- Each turn (message and reply) is uploaded as a transcript turn while the server implements session memory.
+- Each turn (message and reply) is uploaded as a transcript turn.
 
 A delivery is acknowledged only after its turn ended, and the A2A message id and the answer's idempotency key derive from the message, so a restart repeats an unfinished turn without starting the agent's task twice or posting twice. Run one replica: conversations and limits live in its memory.
 

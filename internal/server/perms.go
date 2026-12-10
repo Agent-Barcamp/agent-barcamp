@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
@@ -94,11 +95,26 @@ func (rd *reader) session(sess store.Session) (bool, error) {
 	return rd.repo(sess.Repo)
 }
 
+// owns reports whether the caller owns an item of owner: their own, or, for
+// a person in the team's group, what an in-cluster agent of the team wrote.
+func (s *Server) owns(id auth.Identity, owner string) bool {
+	if owner == id.Person {
+		return true
+	}
+	team, ok := strings.CutPrefix(owner, auth.TeamPrefix)
+	return ok && id.Service == nil && id.Subject().InGroup(team)
+}
+
 // transcript reports whether the caller may read a session's turns and
-// summary: their own, or one recorded in a repository they may read. The
-// operators group reads only transcripts of sessions without a repository.
+// summary: ones they own, or ones recorded in a repository they may read.
+// The operators group reads only transcripts of sessions without a
+// repository. In-cluster agents read transcripts only if their service
+// grants it, and then only of the repositories their service names.
 func (rd *reader) transcript(sess store.Session) (bool, error) {
-	if sess.Owner.Person == rd.id.Person {
+	if svc := rd.id.Service; svc != nil && !svc.ReadTranscripts {
+		return false, nil
+	}
+	if rd.s.owns(rd.id, sess.Owner.Person) {
 		return true, nil
 	}
 	if sess.Repo == "" {

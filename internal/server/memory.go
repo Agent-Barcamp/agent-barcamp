@@ -97,14 +97,20 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request, sessionID strin
 	return sess, true
 }
 
-// ownOrAdminSession loads a session the caller owns or, as an
+// ownOrAdminSession loads a session the caller owns (see owns) or, as an
 // administrator, may delete from and pin.
 func (s *Server) ownOrAdminSession(w http.ResponseWriter, r *http.Request, id auth.Identity) (store.Session, bool) {
+	return s.ownedSession(w, r, id, true)
+}
+
+// ownedSession loads a session the caller owns, or with admin also one an
+// administrator acts on.
+func (s *Server) ownedSession(w http.ResponseWriter, r *http.Request, id auth.Identity, admin bool) (store.Session, bool) {
 	sess, ok := s.session(w, r, r.PathValue("id"))
 	if !ok {
 		return sess, false
 	}
-	if sess.Owner.Person != id.Person && !s.isAdmin(id) {
+	if !s.owns(id, sess.Owner.Person) && !(admin && s.isAdmin(id)) {
 		writeError(w, http.StatusForbidden, "forbidden", "only the owner or an administrator may do this")
 		return sess, false
 	}
@@ -231,7 +237,7 @@ func (s *Server) deletedTurns(ctx context.Context, d store.Deleted) {
 }
 
 func (s *Server) handleReleaseTurn(w http.ResponseWriter, r *http.Request, id auth.Identity) {
-	sess, ok := s.ownSession(w, r, id, r.PathValue("id"))
+	sess, ok := s.ownedSession(w, r, id, false)
 	if !ok {
 		return
 	}
@@ -285,7 +291,7 @@ func (s *Server) handleListTurns(w http.ResponseWriter, r *http.Request, id auth
 		s.fail(w, r, err)
 		return
 	}
-	owner := sess.Owner.Person == id.Person
+	owner := s.owns(id, sess.Owner.Person)
 	out := []api.Turn{}
 	for _, t := range stored {
 		if t.Quarantined && !owner {
@@ -337,7 +343,7 @@ func (s *Server) handleGetSummary(w http.ResponseWriter, r *http.Request, id aut
 		return
 	}
 	sum.ExpiresAt = pinUntil(sum.CreatedAt, s.cfg.SummaryRetention, pin)
-	if sess.Owner.Person != id.Person && !s.logAccess(w, r, id, "summary", map[string]string{sess.ID: sess.Owner.Person}) {
+	if !s.owns(id, sess.Owner.Person) && !s.logAccess(w, r, id, "summary", map[string]string{sess.ID: sess.Owner.Person}) {
 		return
 	}
 	writeJSON(w, http.StatusOK, sum.Summary)
@@ -470,7 +476,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, id auth.Id
 				continue
 			}
 			c.PeerContent = c.Owner.Person != id.Person
-			if c.Type != "message" && c.PeerContent {
+			if c.Type != "message" && !s.owns(id, c.Owner.Person) {
 				read[c.SessionID] = c.Owner.Person
 			}
 			hits = append(hits, c.SearchHit)
@@ -540,11 +546,11 @@ func (s *Server) handleMyPurge(w http.ResponseWriter, r *http.Request, id auth.I
 	if !decode(w, r, &req) {
 		return
 	}
-	if req.Person != "" && req.Person != id.Person {
+	if req.Person != "" && !s.owns(id, req.Person) {
 		writeError(w, http.StatusForbidden, "forbidden", "you purge only your own items")
 		return
 	}
-	if req.SessionID == "" {
+	if req.SessionID == "" && req.Person == "" {
 		req.Person = id.Person
 	}
 	s.purge(w, r, id, req, false)
@@ -587,7 +593,7 @@ func (s *Server) purge(w http.ResponseWriter, r *http.Request, id auth.Identity,
 		if !ok {
 			return
 		}
-		if !admin && sess.Owner.Person != id.Person {
+		if !admin && !s.owns(id, sess.Owner.Person) {
 			writeError(w, http.StatusForbidden, "forbidden", "not your session")
 			return
 		}

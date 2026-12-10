@@ -95,6 +95,8 @@ Urgency per receiving session:
 | `POST /api/v1/me/purge` | `api.PurgeRequest`: `{"session_id": "..."}` or `{"since": "...", "until": "..."}` | `api.PurgeResponse` (counts). Deletes one of the caller's sessions (turns, summary, messages the session wrote) or everything the caller wrote in the time range (open bounds when unset) |
 | `POST /api/v1/admin/purge` | `api.PurgeRequest`: `{"session_id": "..."}` or `{"person": "...", "since": "...", "until": "..."}` | `api.PurgeResponse`. Administrators only; the same for any session or person |
 
+The owner of a session's items is its person; what an in-cluster agent wrote is owned by its team (`team:<team>`), whose group members may read, release, delete, pin and purge it like their own. An in-cluster agent reads turns, summaries and transcript search hits only if its service sets `readTranscripts`, and then only of the repositories of the repo rooms its service names.
+
 Every deletion is a hard delete: the rows go in one transaction with a tombstone per item, object-storage bodies are deleted after the commit (a queue in the database retries failures, so a crash leaves no orphan), and the owner's workstations receive `turn.deleted`. Deleted messages emit `message.retracted` as with `DELETE /api/v1/messages/{id}`.
 
 `turn.quarantined`, `turn.released` and `turn.deleted` events carry `session_id` and `turn_seq` and reach every workstation of the session's person, not the workstations that share a room with the session.
