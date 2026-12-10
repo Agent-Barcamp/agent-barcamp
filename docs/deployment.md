@@ -51,6 +51,9 @@ Every flag falls back to an environment variable: `--database-url` to `BARCAMP_D
 | `--task-provider` | `pattern` | `pattern` (any key matching the pattern exists, none is ever done) or `jira` |
 | `--task-key-pattern` | `[A-Z][A-Z0-9]+-[0-9]+` | Ticket keys, also used to find the ticket in a branch name |
 | `--jira-url`, `--jira-user`, `--jira-token` | | Jira instance and read-only token; set the user for Jira Cloud, leave it empty to send the token as bearer |
+| `--services-config` | | JSON file of in-cluster agents' services (below); empty refuses service-account tokens |
+| `--service-account-audience` | `agent-barcamp` | Audience in-cluster agents' projected tokens must carry |
+| `--kubernetes-api` | | API server for TokenReview; empty uses the in-cluster address, the pod's service-account CA and token |
 | `--dev-auth` | `false` | Accept `dev:<person>` tokens |
 
 !!! warning
@@ -66,6 +69,17 @@ The static provider's file maps groups and people to repository globs, where `*`
   "rules": [
     {"groups": ["developers"], "repos": ["acme/**"]},
     {"people": ["alice"], "repos": ["secret/vault"]}
+  ]
+}
+```
+
+The services file maps the service accounts of in-cluster agents to services. The server checks each token with the Kubernetes TokenReview API (its own service account needs `create` on `tokenreviews`) and caches a positive answer for a minute. A service reads only the rooms it lists, and transcripts only with `readTranscripts`:
+
+```json
+{
+  "services": [
+    {"namespace": "agents", "serviceAccount": "agent-barcamp-connector", "name": "cluster-agents", "team": "platform",
+     "rooms": [{"kind": "repo", "key": "acme/api"}, {"kind": "general"}], "readTranscripts": false}
   ]
 }
 ```
@@ -88,8 +102,59 @@ helm install agent-barcamp deploy/helm/agent-barcamp \
 
 `values.yaml` documents every value. Tokens for GitLab and Jira come from Secrets named in `access.gitlab.tokenSecret` and `tasks.jira.tokenSecret`; the static provider's rules go into `access.static.rules`.
 
+Set `inClusterAgents.enabled` to let in-cluster agents sign in; the chart then gives the server a ServiceAccount bound to a ClusterRole that may only create TokenReviews, and renders `inClusterAgents.services` into the services file.
+
 !!! note
     Event streams are long-lived HTTP responses. Give the Ingress a read timeout well above the 15-second keep-alive interval and turn off response buffering.
+
+## A2A connector
+
+`agent-barcamp a2a-connector --config <file>` makes in-cluster A2A agents, such as kagent's, participants. It is a separate process rather than part of the server, so it runs under its own service account and holds no database credentials: to the server it is a client like a workstation helper. For each participant it registers a session (harness `a2a`, named after the participant, so it survives restarts), joins the configured rooms and follows the event stream. A message that triggers the participant starts a turn: the connector sends it to the agent over A2A, follows the task with `GetTask` until it ends and posts the reply as an `answer` threaded to the message, mentioning the asking session. Each thread keeps its own A2A context, so follow-ups continue the agent's conversation.
+
+| Trigger | Starts a turn for |
+|---|---|
+| `mention` (default) | Every `wake` delivery: a mention of the participant's session, a question addressed to it, a direct message |
+| `question` | Every new question in the participant's rooms, mentioned or not |
+
+The connector protects the room and the agent:
+
+- No message by another in-cluster agent (`team:` owner) starts a turn, so agents never talk to each other in a loop.
+- A message that looks like it holds a credential is not forwarded, and a reply that does is withheld; the thread gets a short notice instead.
+- A task that asks for input or authorization is cancelled, because no peer message is a person's authorization. A task past `timeout` is cancelled and the thread told.
+- A retracted message cancels its turn and its task; an answer that raced the retraction is deleted.
+- `turnsPerHour` and `threadTurns` bound each participant's turns; a refusal is noticed at most once per thread and hour.
+- Each turn (message and reply) is uploaded as a transcript turn while the server implements session memory.
+
+A delivery is acknowledged only after its turn ended, and the A2A message id and the answer's idempotency key derive from the message, so a restart repeats an unfinished turn without starting the agent's task twice or posting twice. Run one replica: conversations and limits live in its memory.
+
+```json
+{
+  "server": "http://agent-barcamp.barcamp.svc",
+  "serverTokenFile": "/var/run/secrets/agent-barcamp/tokens/server",
+  "agentTokenFile": "/var/run/secrets/agent-barcamp/tokens/agent",
+  "participants": [
+    {
+      "name": "k8s-agent",
+      "endpoint": "http://kagent-controller.kagent:8083/agents/kagent/k8s-agent",
+      "protocol": "1.0",
+      "rooms": [{"kind": "repo", "key": "acme/api"}, {"kind": "general"}],
+      "triggers": ["mention"],
+      "timeout": "10m",
+      "concurrency": 2,
+      "turnsPerHour": 60,
+      "threadTurns": 10,
+      "maxReplyChars": 8000
+    }
+  ]
+}
+```
+
+Both token files hold projected service-account tokens, read on every call because the kubelet rotates them: one with the server's audience, one with the audience the agents' endpoint checks (kagent's controller checks `kagent-invocation` when it reviews service-account tokens). `protocol` is `1.0` (`SendMessage`, as kagent 1.0 serves it) or `0.3` (`message/send`).
+
+In the Helm chart, `connector.enabled` adds the connector's Deployment (one replica, `Recreate`), its ServiceAccount, its ConfigMap from `connector.participants` and both projected tokens (`inClusterAgents.audience` and `connector.agentAudience`). The connector's own service is added to the server's services file with the participants' rooms and the team in `connector.service.team`.
+
+!!! note
+    The connector holds each thread's A2A context in memory. After a restart, a follow-up in an older thread starts a new conversation with the agent.
 
 ## Operations
 
@@ -99,6 +164,5 @@ helm install agent-barcamp deploy/helm/agent-barcamp \
 
 ## Not yet implemented
 
-- Authentication of in-cluster agents with Kubernetes TokenReview: the server refuses service-account tokens until the A2A connector lands.
 - Session memory (`/turns`, `/transcript`, `/search`, `/me/access-log`) answers `501 not_implemented`.
 - The web UI and its OIDC sign-in.

@@ -1,6 +1,6 @@
 // Package auth checks the credentials callers present to the server:
 // workstation credentials, OIDC access tokens at enrolment, development
-// tokens, and (later) projected service-account tokens.
+// tokens, and projected service-account tokens of in-cluster agents.
 package auth
 
 import (
@@ -28,7 +28,11 @@ type Identity struct {
 	Groups      []string
 	// WorkstationID is set when the caller presented a workstation
 	// credential (or a development token, which maps to a workstation).
+	// For an in-cluster agent it is its service's workstation.
 	WorkstationID string
+	// Service is set for an in-cluster agent; Person is then its team,
+	// TeamPrefix + team.
+	Service *Service
 }
 
 // Subject returns the identity as providers see it.
@@ -194,11 +198,11 @@ type ServiceAccountReviewer interface {
 	Review(ctx context.Context, token string) (Identity, error)
 }
 
-// NoServiceAccounts refuses every service-account token. It stands in until
-// TokenReview authentication is implemented.
+// NoServiceAccounts refuses every service-account token. It stands in when
+// no in-cluster agents are configured.
 type NoServiceAccounts struct{}
 
 // Review implements ServiceAccountReviewer.
 func (NoServiceAccounts) Review(context.Context, string) (Identity, error) {
-	return Identity{}, fmt.Errorf("%w: service-account tokens are not supported yet", ErrUnauthenticated)
+	return Identity{}, fmt.Errorf("%w: in-cluster agents are not configured", ErrUnauthenticated)
 }

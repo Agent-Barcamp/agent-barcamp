@@ -34,7 +34,13 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- if include "agent-barcamp.inClusterAgents" . }}
+      # the server's token authenticates its TokenReview calls
+      serviceAccountName: {{ include "agent-barcamp.fullname" . }}
+      automountServiceAccountToken: true
+      {{- else }}
       automountServiceAccountToken: false
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -128,6 +134,12 @@ spec:
                   name: {{ required "tasks.jira.tokenSecret.name is required" .Values.tasks.jira.tokenSecret.name }}
                   key: {{ .Values.tasks.jira.tokenSecret.key }}
             {{- end }}
+            {{- if include "agent-barcamp.inClusterAgents" . }}
+            - name: BARCAMP_SERVICES_CONFIG
+              value: /etc/agent-barcamp/services.json
+            - name: BARCAMP_SERVICE_ACCOUNT_AUDIENCE
+              value: {{ .Values.inClusterAgents.audience | quote }}
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -153,13 +165,13 @@ spec:
               drop: [ALL]
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-          {{- if eq .Values.access.provider "static" }}
+          {{- if include "agent-barcamp.serverConfigMap" . }}
           volumeMounts:
             - name: config
               mountPath: /etc/agent-barcamp
               readOnly: true
           {{- end }}
-      {{- if eq .Values.access.provider "static" }}
+      {{- if include "agent-barcamp.serverConfigMap" . }}
       volumes:
         - name: config
           configMap:

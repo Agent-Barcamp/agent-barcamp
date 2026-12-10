@@ -1,0 +1,36 @@
+{{- if include "agent-barcamp.inClusterAgents" . }}
+# The server checks in-cluster agents' tokens with TokenReview; it may do
+# nothing else with the Kubernetes API.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "agent-barcamp.fullname" . }}
+  labels:
+    {{- include "agent-barcamp.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "agent-barcamp.fullname" . }}-tokenreview
+  labels:
+    {{- include "agent-barcamp.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [authentication.k8s.io]
+    resources: [tokenreviews]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "agent-barcamp.fullname" . }}-tokenreview
+  labels:
+    {{- include "agent-barcamp.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "agent-barcamp.fullname" . }}-tokenreview
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "agent-barcamp.fullname" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

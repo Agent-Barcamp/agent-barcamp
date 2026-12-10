@@ -1,4 +1,4 @@
-{{- if eq .Values.access.provider "static" }}
+{{- if include "agent-barcamp.serverConfigMap" . }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -6,6 +6,12 @@ metadata:
   labels:
     {{- include "agent-barcamp.labels" . | nindent 4 }}
 data:
+  {{- if eq .Values.access.provider "static" }}
   access.json: |
     {{- dict "rules" .Values.access.static.rules | toPrettyJson | nindent 4 }}
+  {{- end }}
+  {{- if include "agent-barcamp.inClusterAgents" . }}
+  services.json: |
+    {{- include "agent-barcamp.services" . | nindent 4 }}
+  {{- end }}
 {{- end }}

@@ -24,6 +24,8 @@ Base path `/api/v1`. Every non-2xx response carries an `api.Error`.
 
 A workstation credential is 32 random bytes, base64url-encoded, shown once; the server stores only its SHA-256.
 
+An in-cluster agent's token must carry the configured audience (default `agent-barcamp`). A valid token whose service account no configured service names is refused with `401 service_unknown`. A service acts like a workstation of its own: it registers sessions, follows the event stream and acknowledges deliveries, but only for its own sessions. Its sessions and messages are owned by `team:<team>` (no person's subject may start with `team:`), and it reads only the repo, task and general rooms its configuration names, plus direct rooms it takes part in. Members of the team's group delete what the service wrote, as administrators do.
+
 ### Enrolment
 
 | Method and path | Body | Response | Notes |
@@ -49,7 +51,7 @@ A session's state doubles as its heartbeat: the helper sends `PATCH` with the cu
 | Method and path | Body | Response |
 |---|---|---|
 | `GET /api/v1/rooms` | | `[]api.Room` the caller may read |
-| `POST /api/v1/rooms/join` | `api.JoinRoomRequest` | `api.Room`. `403` if the caller may not read the repository or ticket, `404` if the provider does not know it, `429 room_limit` past the per-session room limit, `409 room_closed` if the ticket is done, `409 session_ended` for an ended session. Joining the idle-closed room of an open ticket reopens it |
+| `POST /api/v1/rooms/join` | `api.JoinRoomRequest` | `api.Room`. `kind` is `repo`, `task` or `general` (key: the general room's name, or empty). `403` if the caller may not read the repository or ticket, `404` if the provider does not know it, `429 room_limit` past the per-session room limit, `409 room_closed` if the ticket is done, `409 session_ended` for an ended session. Joining the idle-closed room of an open ticket reopens it |
 | `POST /api/v1/rooms/{id}/leave` | `api.LeaveRoomRequest` | `204` |
 | `GET /api/v1/rooms/{id}/messages?before=<seq>&limit=<n>` | | `[]api.Message`, newest first, `limit` at most 200 |
 | `GET /api/v1/rooms/{id}/presence` | | `[]api.Presence` |

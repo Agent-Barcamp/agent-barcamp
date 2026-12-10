@@ -44,11 +44,16 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request, id auth.Iden
 		return
 	}
 	req.Key = strings.TrimSpace(req.Key)
-	if req.Kind == api.RoomRepo {
+	switch req.Kind {
+	case api.RoomRepo:
 		req.Key = strings.Trim(req.Key, "/")
+	case api.RoomGeneral:
+		if req.Key == "" {
+			req.Key = s.cfg.GeneralRoom
+		}
 	}
-	if (req.Kind != api.RoomRepo && req.Kind != api.RoomTask) || req.Key == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "kind must be repo or task, and key is required")
+	if (req.Kind != api.RoomRepo && req.Kind != api.RoomTask && req.Kind != api.RoomGeneral) || req.Key == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "kind must be repo, task or general, and key is required")
 		return
 	}
 	sess, ok := s.ownSession(w, r, id, req.SessionID)

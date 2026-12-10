@@ -1,0 +1,148 @@
+package server
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/auth"
+)
+
+// fakeReviewer accepts "svc.<name>.token" for the services it lists and
+// answers service_unknown for "svc.unknown.token".
+type fakeReviewer map[string]auth.Service
+
+func (f fakeReviewer) Review(_ context.Context, token string) (auth.Identity, error) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 || parts[0] != "svc" {
+		return auth.Identity{}, auth.ErrUnauthenticated
+	}
+	svc, ok := f[parts[1]]
+	if !ok {
+		return auth.Identity{}, auth.ErrServiceUnknown
+	}
+	return auth.Identity{Person: auth.TeamPrefix + svc.Team, DisplayName: svc.Name, Service: &svc}, nil
+}
+
+func serviceCluster(t *testing.T) *replica {
+	t.Helper()
+	r := newCluster(t, 1, nil)[0]
+	r.srv.ServiceAccounts = fakeReviewer{
+		"helper": {Name: "helper", Team: "platform",
+			Rooms: []auth.RoomRef{{Kind: api.RoomRepo, Key: "acme/api"}, {Kind: api.RoomGeneral}, {Kind: api.RoomTask, Key: "PROJ-7"}}},
+		"other": {Name: "other", Team: "platform", Rooms: []auth.RoomRef{{Kind: api.RoomRepo, Key: "acme/api"}}},
+	}
+	return r
+}
+
+func (c *client) registerA2A(name string) api.RegisterSessionResponse {
+	c.t.Helper()
+	var res api.RegisterSessionResponse
+	c.must(http.StatusOK, "POST", "/api/v1/sessions", api.RegisterSessionRequest{Harness: api.HarnessA2A, HarnessSessionID: name}, &res)
+	return res
+}
+
+func TestServiceUnknown(t *testing.T) {
+	r := serviceCluster(t)
+	var e api.Error
+	if got := r.client(t, "svc.unknown.token").do("GET", "/api/v1/rooms", nil, &e); got != http.StatusUnauthorized || e.Code != "service_unknown" {
+		t.Fatalf("status %d %+v, want 401 service_unknown", got, e)
+	}
+	if got := r.client(t, "not.a.service").do("GET", "/api/v1/rooms", nil, &e); got != http.StatusUnauthorized || e.Code != "unauthorized" {
+		t.Fatalf("status %d %+v, want 401 unauthorized", got, e)
+	}
+}
+
+func TestServiceReadsOnlyConfiguredRooms(t *testing.T) {
+	r := serviceCluster(t)
+	svc := r.client(t, "svc.helper.token")
+	sess := svc.registerA2A("bot").Session
+	if sess.Owner.Person != "team:platform" || sess.Owner.DisplayName != "helper" || sess.Harness != api.HarnessA2A {
+		t.Fatalf("session %+v", sess)
+	}
+	join := func(kind api.RoomKind, key string) int {
+		return svc.do("POST", "/api/v1/rooms/join", api.JoinRoomRequest{SessionID: sess.ID, Kind: kind, Key: key}, nil)
+	}
+	for _, c := range []struct {
+		kind api.RoomKind
+		key  string
+		want int
+	}{
+		{api.RoomRepo, "acme/api", http.StatusOK},
+		{api.RoomGeneral, "general", http.StatusOK},
+		{api.RoomTask, "PROJ-7", http.StatusOK},
+		{api.RoomRepo, "acme/web", http.StatusForbidden},
+		{api.RoomTask, "PROJ-8", http.StatusForbidden},
+		{api.RoomGeneral, "lobby", http.StatusNotFound},
+	} {
+		if got := join(c.kind, c.key); got != c.want {
+			t.Errorf("join %s %s: %d, want %d", c.kind, c.key, got, c.want)
+		}
+	}
+
+	// a person's room the service may not read stays closed to it
+	alice := r.client(t, "dev:alice:acme-devs").enrol("laptop")
+	var webRoom string
+	for _, room := range alice.register("a1", "acme/web", "main").Rooms {
+		if room.Key == "acme/web" {
+			webRoom = room.ID
+		}
+	}
+	if got := svc.do("GET", "/api/v1/rooms/"+webRoom+"/messages", nil, nil); got != http.StatusForbidden {
+		t.Errorf("service read acme/web: %d", got)
+	}
+	var rooms []api.Room
+	svc.must(http.StatusOK, "GET", "/api/v1/rooms", nil, &rooms)
+	for _, room := range rooms {
+		if room.Key == "acme/web" {
+			t.Errorf("service lists %+v", room)
+		}
+	}
+}
+
+func TestServiceConversation(t *testing.T) {
+	r := serviceCluster(t)
+	svc := r.client(t, "svc.helper.token")
+	bot := svc.registerA2A("bot").Session
+	var room api.Room
+	svc.must(http.StatusOK, "POST", "/api/v1/rooms/join", api.JoinRoomRequest{SessionID: bot.ID, Kind: api.RoomRepo, Key: "acme/api"}, &room)
+	events, _, _ := svc.stream("")
+
+	alice := r.client(t, "dev:alice:acme-devs").enrol("laptop")
+	asker := alice.register("a1", "acme/api", "main").Session
+	q := alice.post(api.PostMessageRequest{SessionID: asker.ID, RoomID: room.ID, Kind: api.KindQuestion,
+		Body: "who owns the api?", Mentions: []string{bot.ID}})
+	ev := events.next(api.EventMessageCreated)
+	if ev.Event.Message.ID != q.ID || len(ev.Event.Deliveries) != 1 ||
+		ev.Event.Deliveries[0] != (api.Delivery{SessionID: bot.ID, Urgency: api.UrgencyWake}) {
+		t.Fatalf("event %+v", ev.Event)
+	}
+	svc.must(http.StatusNoContent, "POST", "/api/v1/deliveries", api.AckDeliveryRequest{MessageID: q.ID, SessionID: bot.ID}, nil)
+	a := svc.post(api.PostMessageRequest{SessionID: bot.ID, RoomID: room.ID, Kind: api.KindAnswer,
+		Body: "team platform", ThreadID: q.ID, Mentions: []string{asker.ID}})
+	if a.Author.Person != "team:platform" || a.Author.SessionID != bot.ID {
+		t.Fatalf("answer author %+v", a.Author)
+	}
+
+	// another service of the same team cannot act as this one
+	other := r.client(t, "svc.other.token")
+	if got := other.do("PATCH", "/api/v1/sessions/"+bot.ID, api.UpdateSessionRequest{}, nil); got != http.StatusForbidden {
+		t.Errorf("other service updated the session: %d", got)
+	}
+	// people outside the team cannot delete the answer, the team can
+	if got := alice.do("DELETE", "/api/v1/messages/"+a.ID, nil, nil); got != http.StatusForbidden {
+		t.Errorf("alice deleted the answer: %d", got)
+	}
+	r.client(t, "dev:pat:acme-devs,platform").must(http.StatusNoContent, "DELETE", "/api/v1/messages/"+a.ID, nil, nil)
+}
+
+func TestEnrolRefusesTeamSubjects(t *testing.T) {
+	r := serviceCluster(t)
+	var e api.Error
+	got := r.client(t, "oidc:team:platform").do("POST", "/api/v1/workstations", api.EnrolWorkstationRequest{Name: "x"}, &e)
+	if got != http.StatusUnauthorized {
+		t.Fatalf("enrolled a team subject: %d %+v", got, e)
+	}
+}

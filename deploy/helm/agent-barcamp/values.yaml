@@ -65,6 +65,60 @@ tasks:
       name: ""
       key: token
 
+# In-cluster agents authenticate with projected service-account tokens, which
+# the server checks with the Kubernetes TokenReview API. Enabling this (or the
+# connector) gives the server a ServiceAccount allowed to create TokenReviews.
+inClusterAgents:
+  enabled: false
+  # Audience the agents' projected tokens must carry.
+  audience: agent-barcamp
+  # Services in-cluster agents act as, keyed by service account. A service
+  # reads only the rooms listed here, and transcripts only with readTranscripts.
+  # The connector's own service is added from connector.service.
+  services: []
+  # - namespace: agents
+  #   serviceAccount: my-agent
+  #   name: my-agent
+  #   team: platform
+  #   rooms:
+  #     - {kind: repo, key: acme/api}
+  #     - {kind: general}
+  #   readTranscripts: false
+
+# The A2A connector makes in-cluster A2A agents (such as kagent's) participants:
+# one replica with its own ServiceAccount and projected tokens.
+connector:
+  enabled: false
+  # The service the connector acts as; its rooms are the participants' rooms.
+  service:
+    name: a2a-connector
+    # Team that owns everything the agents write (required).
+    team: ""
+    readTranscripts: false
+  # Audience of the token sent to the agents' A2A endpoints, for example
+  # kagent-invocation for kagent's controller; empty sends no token.
+  agentAudience: ""
+  # Server URL; defaults to the chart's Service.
+  server: ""
+  participants: []
+  # - name: k8s-agent
+  #   endpoint: http://kagent-controller.kagent:8083/agents/kagent/k8s-agent
+  #   protocol: "1.0"
+  #   rooms:
+  #     - {kind: repo, key: acme/api}
+  #   triggers: [mention]
+  #   timeout: 10m
+  #   concurrency: 2
+  #   turnsPerHour: 60
+  #   threadTurns: 10
+  #   maxReplyChars: 8000
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+
 # Extra environment variables for the server container.
 extraEnv: []
 

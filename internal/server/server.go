@@ -152,7 +152,11 @@ func (s *Server) authenticated(h func(http.ResponseWriter, *http.Request, auth.I
 				writeError(w, http.StatusInternalServerError, "internal", "authentication failed")
 				return
 			}
-			writeError(w, http.StatusUnauthorized, "unauthorized", err.Error())
+			code := "unauthorized"
+			if errors.Is(err, auth.ErrServiceUnknown) {
+				code = "service_unknown"
+			}
+			writeError(w, http.StatusUnauthorized, code, err.Error())
 			return
 		}
 		h(w, r, id)
@@ -175,7 +179,16 @@ func (s *Server) identify(r *http.Request) (auth.Identity, error) {
 		return identityOf(ws), nil
 	}
 	if auth.LooksLikeJWT(token) {
-		return s.ServiceAccounts.Review(r.Context(), token)
+		id, err := s.ServiceAccounts.Review(r.Context(), token)
+		if err != nil {
+			return id, err
+		}
+		ws, err := s.Store.EnsureServiceWorkstation(r.Context(), id.Service.Name, id.Person)
+		if err != nil {
+			return auth.Identity{}, err
+		}
+		id.WorkstationID = ws.ID
+		return id, nil
 	}
 	ws, err := s.Store.WorkstationByCredential(r.Context(), auth.HashCredential(token))
 	if errors.Is(err, store.ErrNotFound) {

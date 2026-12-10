@@ -1,0 +1,117 @@
+{{- if .Values.connector.enabled }}
+{{- if not .Values.connector.participants }}
+{{- fail "connector.participants needs at least one participant" }}
+{{- end }}
+{{- $name := printf "%s-connector" (include "agent-barcamp.fullname" .) }}
+{{- $server := .Values.connector.server | default (printf "http://%s.%s.svc:%v" (include "agent-barcamp.fullname" .) .Release.Namespace .Values.service.port) }}
+{{- $config := dict "server" $server "serverTokenFile" "/var/run/secrets/agent-barcamp/tokens/server" "participants" .Values.connector.participants }}
+{{- if .Values.connector.agentAudience }}
+{{- $_ := set $config "agentTokenFile" "/var/run/secrets/agent-barcamp/tokens/agent" }}
+{{- end }}
+# The connector runs under its own ServiceAccount, which needs no Kubernetes
+# permissions: the server and the agents check its projected tokens.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "agent-barcamp.labels" . | nindent 4 }}
+    app.kubernetes.io/component: connector
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "agent-barcamp.labels" . | nindent 4 }}
+    app.kubernetes.io/component: connector
+data:
+  connector.json: |
+    {{- $config | toPrettyJson | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "agent-barcamp.labels" . | nindent 4 }}
+    app.kubernetes.io/component: connector
+spec:
+  # One replica: conversations and limits live in its memory, and two
+  # replicas would both answer.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "agent-barcamp.connectorSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "agent-barcamp.connectorSelectorLabels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ $config | toJson | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: connector
+          image: {{ include "agent-barcamp.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["a2a-connector", "--config", "/etc/agent-barcamp-connector/connector.json"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            {{- toYaml .Values.connector.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/agent-barcamp-connector
+              readOnly: true
+            - name: tokens
+              mountPath: /var/run/secrets/agent-barcamp/tokens
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $name }}
+        # Projected tokens, rotated by the kubelet and read on every call: one
+        # for the server, one for the agents' A2A endpoints.
+        - name: tokens
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: {{ .Values.inClusterAgents.audience | quote }}
+                  expirationSeconds: 3600
+                  path: server
+              {{- with .Values.connector.agentAudience }}
+              - serviceAccountToken:
+                  audience: {{ . | quote }}
+                  expirationSeconds: 3600
+                  path: agent
+              {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}
