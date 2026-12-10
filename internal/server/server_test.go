@@ -143,8 +143,11 @@ func TestJoinRules(t *testing.T) {
 	if code, _, _ := join(api.RoomTask, "not a key"); code != http.StatusNotFound {
 		t.Errorf("unknown ticket: %d", code)
 	}
-	if code, _, _ := join(api.RoomGeneral, "general"); code != http.StatusBadRequest {
-		t.Errorf("general by join: %d", code)
+	if code, _, _ := join(api.RoomGeneral, "general"); code != http.StatusForbidden {
+		t.Errorf("general by join outside the operators group: %d", code)
+	}
+	if code, _, _ := join(api.RoomDirect, "x"); code != http.StatusBadRequest {
+		t.Errorf("direct by join: %d", code)
 	}
 	code, _, room := join(api.RoomRepo, "acme/web")
 	if code != http.StatusOK || room.Kind != api.RoomRepo || room.Key != "acme/web" || room.Online != 1 {

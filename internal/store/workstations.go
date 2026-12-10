@@ -73,6 +73,17 @@ func (s *Store) EnsureDevWorkstation(ctx context.Context, person string, groups 
 		RETURNING `+workstationColumns, person, nonNil(groups), hash[:]))
 }
 
+// EnsureServiceWorkstation returns the workstation an in-cluster agent's
+// service acts through, creating it if needed. It has no credential anyone
+// can present: the service authenticates with its service-account token.
+func (s *Store) EnsureServiceWorkstation(ctx context.Context, service, person string) (Workstation, error) {
+	hash := sha256.Sum256([]byte("service\x00" + service))
+	return scanWorkstation(s.pool.QueryRow(ctx, `INSERT INTO workstations
+		(person, display_name, name, credential_sha256) VALUES ($1, $2, $3, $4)
+		ON CONFLICT (credential_sha256) DO UPDATE SET person = excluded.person, revoked_at = NULL, last_seen_at = now()
+		RETURNING `+workstationColumns, person, service, "service:"+service, hash[:]))
+}
+
 // WorkstationByCredential finds the active workstation of a credential hash.
 func (s *Store) WorkstationByCredential(ctx context.Context, hash []byte) (Workstation, error) {
 	return scanWorkstation(s.pool.QueryRow(ctx, `UPDATE workstations SET last_seen_at = now()

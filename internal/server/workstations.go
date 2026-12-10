@@ -38,6 +38,10 @@ func (s *Server) handleEnrol(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if strings.HasPrefix(claims.Person, auth.TeamPrefix) {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "subjects starting with "+auth.TeamPrefix+" are reserved for teams")
+		return
+	}
 	var req api.EnrolWorkstationRequest
 	if !decode(w, r, &req) {
 		return

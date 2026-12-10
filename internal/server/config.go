@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Agent-Barcamp/agent-barcamp/internal/auth"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/providers"
 )
 
@@ -31,6 +32,16 @@ type Config struct {
 	// tokens, served at GET /api/v1/config.
 	OIDCClientID string
 	OIDCScopes   string
+
+	// ServicesConfig is the JSON file of in-cluster agents' services; empty
+	// refuses service-account tokens.
+	ServicesConfig string
+	// ServiceAccountAudience must be among a service-account token's
+	// audiences.
+	ServiceAccountAudience string
+	// KubernetesAPI is the API server that reviews service-account tokens;
+	// empty uses the in-cluster address.
+	KubernetesAPI string
 
 	OperatorsGroup string
 	AdminsGroup    string
@@ -117,6 +128,10 @@ func NewFlagSet(cfg *Config) *flag.FlagSet {
 	fs.StringVar(&cfg.OIDCClientID, "oidc-client-id", "", "public OIDC client helpers sign in with (authorization code with PKCE)")
 	fs.StringVar(&cfg.OIDCScopes, "oidc-scopes", "openid profile", "space-separated scopes helpers request at sign-in")
 
+	fs.StringVar(&cfg.ServicesConfig, "services-config", "", "JSON file mapping in-cluster agents' service accounts to services; empty refuses them")
+	fs.StringVar(&cfg.ServiceAccountAudience, "service-account-audience", auth.DefaultServiceAccountAudience, "audience in-cluster agents' projected tokens must carry")
+	fs.StringVar(&cfg.KubernetesAPI, "kubernetes-api", "", "Kubernetes API server for TokenReview; empty uses the in-cluster address")
+
 	fs.StringVar(&cfg.OperatorsGroup, "operators-group", "", "group that reads every task room and the general room")
 	fs.StringVar(&cfg.AdminsGroup, "admins-group", "", "group that may delete anything and revoke any workstation")
 	fs.StringVar(&cfg.GeneralRoom, "general-room", "general", "name of the general room")
@@ -189,6 +204,21 @@ func (c *Config) Validate() error {
 		errs = append(errs, errors.New("--oidc-issuer is required unless --dev-auth is set"))
 	}
 	return errors.Join(errs...)
+}
+
+// ServiceAccounts builds the reviewer of in-cluster agents' tokens; nil when
+// none are configured.
+func (c *Config) ServiceAccounts() (auth.ServiceAccountReviewer, error) {
+	if c.ServicesConfig == "" {
+		return nil, nil
+	}
+	services, err := auth.LoadServices(c.ServicesConfig)
+	if err != nil {
+		return nil, err
+	}
+	return auth.NewTokenReview(auth.TokenReviewConfig{
+		APIServer: c.KubernetesAPI, Audience: c.ServiceAccountAudience, Services: services,
+	})
 }
 
 // Providers builds the configured access and task providers.

@@ -25,10 +25,14 @@ func (s *Server) reader(ctx context.Context, id auth.Identity) *reader {
 	return &reader{s: s, ctx: ctx, id: id, repos: map[string]bool{}}
 }
 
-// repo reports whether the caller may read a repository.
+// repo reports whether the caller may read a repository. An in-cluster
+// agent reads the repositories of the repo rooms its service names.
 func (rd *reader) repo(repo string) (bool, error) {
 	if repo == "" {
 		return false, nil
+	}
+	if rd.id.Service != nil {
+		return rd.id.Service.Allows(api.RoomRepo, repo), nil
 	}
 	if ok, cached := rd.repos[repo]; cached {
 		return ok, nil
@@ -44,8 +48,12 @@ func (rd *reader) repo(repo string) (bool, error) {
 // room applies the permission rule to a room: repo rooms follow their
 // repository, task rooms the repositories linked to them plus the operators
 // group, the general room the operators group, and direct rooms their
-// participants.
+// participants. An in-cluster agent reads only the repo, task and general
+// rooms its service names, and the direct rooms it takes part in.
 func (rd *reader) room(room store.Room) (bool, error) {
+	if svc := rd.id.Service; svc != nil && room.Kind != api.RoomDirect {
+		return svc.Allows(room.Kind, room.Key), nil
+	}
 	switch room.Kind {
 	case api.RoomRepo:
 		return rd.repo(room.Key)
@@ -64,12 +72,17 @@ func (rd *reader) room(room store.Room) (bool, error) {
 		}
 		return false, nil
 	case api.RoomGeneral:
-		return rd.s.isOperator(rd.id), nil
+		return rd.general(), nil
 	case api.RoomDirect:
 		people, err := rd.s.Store.DirectParticipants(rd.ctx, room.ID)
 		return slices.Contains(people, rd.id.Person), err
 	}
 	return false, nil
+}
+
+// general reports whether the caller may read the general room.
+func (rd *reader) general() bool {
+	return rd.s.isOperator(rd.id) || rd.id.Service.Allows(api.RoomGeneral, rd.s.cfg.GeneralRoom)
 }
 
 // session reports whether the caller may read a session: their own, or one
@@ -82,8 +95,9 @@ func (rd *reader) session(sess store.Session) (bool, error) {
 }
 
 // ownSession loads a session the caller acts as. Sessions act as their
-// person, so any of the person's workstations may act for it. It answers
-// the request itself when it returns false.
+// person, so any of the person's workstations may act for it; an in-cluster
+// agent acts only for the sessions of its own service. It answers the
+// request itself when it returns false.
 func (s *Server) ownSession(w http.ResponseWriter, r *http.Request, id auth.Identity, sessionID string) (store.Session, bool) {
 	if !validID(sessionID) {
 		writeError(w, http.StatusNotFound, "not_found", "no such session")
@@ -94,7 +108,7 @@ func (s *Server) ownSession(w http.ResponseWriter, r *http.Request, id auth.Iden
 		s.fail(w, r, err)
 		return store.Session{}, false
 	}
-	if sess.Owner.Person != id.Person {
+	if sess.Owner.Person != id.Person || (id.Service != nil && sess.WorkstationID != id.WorkstationID) {
 		writeError(w, http.StatusForbidden, "forbidden", "not your session")
 		return store.Session{}, false
 	}
@@ -136,7 +150,10 @@ func (s *Server) joinRoom(ctx context.Context, rd *reader, sess store.Session, k
 			return room, err
 		}
 	case api.RoomGeneral:
-		if !s.isOperator(rd.id) {
+		if key != s.cfg.GeneralRoom {
+			return room, errUnknown
+		}
+		if !rd.general() {
 			return room, errForbidden
 		}
 		var err error
@@ -160,8 +177,8 @@ func (s *Server) taskRoom(ctx context.Context, rd *reader, sess store.Session, k
 	if !task.Exists {
 		return store.Room{}, errUnknown
 	}
-	allowed := s.isOperator(rd.id)
-	if !allowed {
+	allowed := s.isOperator(rd.id) || rd.id.Service.Allows(api.RoomTask, key)
+	if !allowed && rd.id.Service == nil {
 		if allowed, err = rd.repo(sess.Repo); err != nil {
 			return store.Room{}, err
 		}
@@ -214,7 +231,7 @@ func (s *Server) autoJoin(ctx context.Context, rd *reader, sess store.Session) {
 	}
 	try(api.RoomRepo, sess.Repo)
 	try(api.RoomTask, sess.Ticket)
-	if s.isOperator(rd.id) {
+	if rd.general() {
 		try(api.RoomGeneral, s.cfg.GeneralRoom)
 	}
 }

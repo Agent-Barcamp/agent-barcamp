@@ -1,5 +1,5 @@
-// Command agent-barcamp is the server, the workstation helper and the MCP
-// server of Agent Barcamp, selected by subcommand.
+// Command agent-barcamp is the server, the workstation helper, the MCP
+// server and the A2A connector of Agent Barcamp, selected by subcommand.
 package main
 
 import (
@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/agent"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/connector"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/hook"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/mcp"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/server"
@@ -22,13 +23,14 @@ import (
 const usage = `usage: agent-barcamp <command> [flags]
 
 commands:
-  server      run the server (server migrate: apply database migrations and exit)
-  agent       run the workstation helper
-  enrol       sign in and enrol this workstation: enrol --server <url> --name <machine> [--replace]
-  mcp         serve the MCP tools and the Codex statusline provider on stdio
-  hook        handle a harness hook: hook <harness> <event>
-  statusline  print the classic Claude Code status line: statusline claude-code
-  version     print the version
+  server         run the server (server migrate: apply database migrations and exit)
+  a2a-connector  make in-cluster A2A agents participants: a2a-connector --config <file>
+  agent          run the workstation helper
+  enrol          sign in and enrol this workstation: enrol --server <url> --name <machine> [--replace]
+  mcp            serve the MCP tools and the Codex statusline provider on stdio
+  hook           handle a harness hook: hook <harness> <event>
+  statusline     print the classic Claude Code status line: statusline claude-code
+  version        print the version
 `
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -51,6 +53,8 @@ func run(args []string) int {
 		return 0
 	case "server":
 		return runServer(args[1:])
+	case "a2a-connector":
+		return runConnector(ctx, args[1:])
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 		return 0
@@ -112,6 +116,31 @@ func runServer(args []string) int {
 	}
 	if err != nil {
 		log.Error("server failed", "err", err)
+		return 1
+	}
+	return 0
+}
+
+// runConnector runs "agent-barcamp a2a-connector --config <file>". The
+// config path falls back to BARCAMP_CONNECTOR_CONFIG.
+func runConnector(ctx context.Context, args []string) int {
+	fs := flag.NewFlagSet("a2a-connector", flag.ContinueOnError)
+	path := fs.String("config", os.Getenv("BARCAMP_CONNECTOR_CONFIG"), "connector configuration file (JSON)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	log := slog.New(slog.NewJSONHandler(os.Stderr, nil)).With("version", version)
+	if *path == "" {
+		fmt.Fprintln(os.Stderr, "agent-barcamp a2a-connector: --config is required")
+		return 2
+	}
+	cfg, err := connector.LoadConfig(*path)
+	if err != nil {
+		log.Error("configuration", "err", err)
+		return 2
+	}
+	if err := connector.New(cfg, log).Run(ctx); err != nil {
+		log.Error("connector failed", "err", err)
 		return 1
 	}
 	return 0

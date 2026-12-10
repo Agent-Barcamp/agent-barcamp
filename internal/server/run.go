@@ -34,6 +34,10 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	serviceAccounts, err := cfg.ServiceAccounts()
+	if err != nil {
+		return fmt.Errorf("in-cluster agents: %w", err)
+	}
 	pool, err := store.Connect(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return err
@@ -64,7 +68,7 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 	}
 	srv := New(cfg, Deps{
 		Store: st, Fanout: fan, Access: access, Tasks: tasks, Enrolment: enrol,
-		Metrics: NewMetrics(), Log: log,
+		ServiceAccounts: serviceAccounts, Metrics: NewMetrics(), Log: log,
 	})
 
 	ctx, cancel := context.WithCancel(ctx)
