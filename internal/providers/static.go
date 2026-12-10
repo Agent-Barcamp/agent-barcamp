@@ -92,23 +92,6 @@ func (p *Static) RepoExists(_ context.Context, repo string) (bool, error) {
 	return false, nil
 }
 
-// ReadableRepos implements AccessProvider. Globs cannot be enumerated, so it
-// lists only the repositories that the subject's rules name literally.
-func (p *Static) ReadableRepos(_ context.Context, s Subject) ([]string, error) {
-	var out []string
-	for _, r := range p.rules {
-		if !r.appliesTo(s) {
-			continue
-		}
-		for _, g := range r.Repos {
-			if !strings.Contains(g, "*") && !slices.Contains(out, g) {
-				out = append(out, g)
-			}
-		}
-	}
-	return out, nil
-}
-
 // MatchRepoGlob matches a repository path against a glob in which "*"
 // matches any characters within one segment and "**" any number of segments.
 func MatchRepoGlob(glob, repo string) bool {

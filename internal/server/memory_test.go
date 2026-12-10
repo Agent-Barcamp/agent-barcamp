@@ -9,11 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/blob"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/providers"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/scan"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/summary"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/testblob"
@@ -261,6 +263,96 @@ func TestSearchPermissions(t *testing.T) {
 	bob.must(http.StatusBadRequest, "GET", "/api/v1/search", nil, nil)
 	bob.must(http.StatusBadRequest, "GET", "/api/v1/search?q=x&since=yesterday", nil, nil)
 	bob.must(http.StatusBadRequest, "GET", "/api/v1/search?q=x&limit=1000", nil, nil)
+}
+
+// countingAccess counts the access provider's CanRead calls per person and
+// repository.
+type countingAccess struct {
+	providers.AccessProvider
+	mu    sync.Mutex
+	calls map[string]int
+}
+
+func (c *countingAccess) CanRead(ctx context.Context, s providers.Subject, repo string) (bool, error) {
+	c.mu.Lock()
+	c.calls[s.Person+" "+repo]++
+	c.mu.Unlock()
+	return c.AccessProvider.CanRead(ctx, s, repo)
+}
+
+func (c *countingAccess) count(person, repo string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.calls[person+" "+repo]
+}
+
+// TestSearchSkipsUnreadableRepositories checks that search returns every
+// readable hit even when more unreadable candidates than the scan limit
+// rank above them, never returns an unreadable one, keeps the ranking, and
+// asks the access provider once per repository.
+func TestSearchSkipsUnreadableRepositories(t *testing.T) {
+	var access *countingAccess
+	r := newClusterWith(t, 1, nil, func(d *Deps) {
+		access = &countingAccess{AccessProvider: d.Access, calls: map[string]int{}}
+		d.Access = access
+	})[0]
+	r.srv.searchPage, r.srv.searchScan = 5, 15
+	alice := r.client(t, "dev:alice:acme-devs").enrol("laptop")
+	open := alice.register("h1", "acme/api", "main").Session
+	carol := r.client(t, "dev:carol").enrol("laptop")
+	vault := carol.register("h2", "secret/vault", "main").Session
+	keys := carol.register("h3", "secret/keys", "main").Session
+	for seq := int64(1); seq <= 3; seq++ {
+		alice.must(http.StatusNoContent, "PUT", turnPath(open.ID, seq), turnBody(seq, te("a", "rotating the signing key")), nil)
+	}
+	// Newer, so they rank above alice's turns: more than the scan limit.
+	for seq := int64(1); seq <= 20; seq++ {
+		carol.must(http.StatusNoContent, "PUT", turnPath(vault.ID, seq), turnBody(seq, te("a", "rotating the signing key")), nil)
+		carol.must(http.StatusNoContent, "PUT", turnPath(keys.ID, seq), turnBody(seq, te("a", "rotating the signing key")), nil)
+	}
+
+	bob := r.client(t, "dev:bob:acme-devs")
+	var hits []api.SearchHit
+	bob.must(http.StatusOK, "GET", "/api/v1/search?q="+url.QueryEscape("signing key"), nil, fresh(&hits))
+	if len(hits) != 3 {
+		t.Fatalf("bob's hits %+v", hits)
+	}
+	for i, h := range hits {
+		if h.SessionID != open.ID || h.Repo != "acme/api" || h.TurnSeq != int64(3-i) || !strings.Contains(h.Snippet, "**signing**") {
+			t.Fatalf("hit %d %+v", i, h)
+		}
+	}
+	for _, repo := range []string{"secret/vault", "secret/keys", "acme/api"} {
+		if n := access.count("bob", repo); n != 1 {
+			t.Fatalf("CanRead(bob, %s) asked %d times", repo, n)
+		}
+	}
+
+	// Carol pages through her own turns in ranking order.
+	var page []api.SearchHit
+	carol.must(http.StatusOK, "GET", "/api/v1/search?q="+url.QueryEscape("signing key")+"&limit=8", nil, fresh(&page))
+	if len(page) != 8 {
+		t.Fatalf("carol's hits %+v", page)
+	}
+	for i := 1; i < len(page); i++ {
+		if page[i].At.After(page[i-1].At) {
+			t.Fatalf("hits out of order: %+v", page)
+		}
+	}
+
+	// Room listing asks once per repository and hides unreadable rooms.
+	var rooms []api.Room
+	bob.must(http.StatusOK, "GET", "/api/v1/rooms", nil, &rooms)
+	for _, room := range rooms {
+		if strings.HasPrefix(room.Key, "secret/") {
+			t.Fatalf("bob lists %+v", room)
+		}
+	}
+	for _, repo := range []string{"secret/vault", "secret/keys"} {
+		if n := access.count("bob", repo); n != 2 {
+			t.Fatalf("CanRead(bob, %s) asked %d times after listing rooms", repo, n)
+		}
+	}
 }
 
 // TestOperatorsReadTranscriptsOnlyByRepository checks the permission rule

@@ -101,7 +101,7 @@ The services file maps the service accounts of in-cluster agents to services. Th
 }
 ```
 
-With the GitLab provider, `ReadableRepos` (used by later search features) impersonates the person with the `Sudo` header, which needs an administrator's token with the `sudo` scope in addition to `read_api`.
+The GitLab provider needs only a token with the `read_api` scope, no administrator and no `sudo`. The server asks about one person and one repository at a time (user, project and membership lookups, cached), and never lists the projects a person may read: search and room listing check the repositories of the rooms and sessions the server stores.
 
 ## Session memory
 

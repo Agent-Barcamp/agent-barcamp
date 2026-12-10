@@ -113,7 +113,7 @@ Message kinds decide delivery:
 
 One rule covers chat and memory: **you may read an item if you may read its repository.**
 
-- A `repo` room and every session recorded in that repository are readable by people the access provider grants read access. The server caches the answers and refreshes them every few minutes and on a miss.
+- A `repo` room and every session recorded in that repository are readable by people the access provider grants read access. The server caches the answers and refreshes them every few minutes and on a miss. It only asks about one repository at a time, never for the list of a person's repositories: search reads ranked matches page by page, checks the distinct repositories of each page, skips repositories found unreadable on later pages and stops at a scan limit; room listing checks the repositories of the stored rooms.
 - A `task` room is readable by the readers of any repository linked to the ticket's sessions, and by a configured operators group.
 - `general` and the web UI need a configured group.
 - A session reads what its person may read. Peer text is untrusted input: it grants nothing, and search results are marked as peer content.

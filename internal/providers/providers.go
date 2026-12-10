@@ -22,15 +22,18 @@ func (s Subject) InGroup(group string) bool {
 	return group != "" && slices.Contains(s.Groups, group)
 }
 
-// AccessProvider answers which repositories a person may read.
+// AccessProvider answers whether a person may read a repository. It is
+// asked about one repository at a time and never to list what a person may
+// read: listing needs rights a deployment should not have to grant, such
+// as GitLab's sudo scope. Search and room listing instead check the
+// repositories of the items the server stores, so implementations should
+// make CanRead cheap to call repeatedly, for example with a cache, and
+// safe to call concurrently.
 type AccessProvider interface {
 	// CanRead reports whether the subject may read the repository.
 	CanRead(ctx context.Context, subject Subject, repo string) (bool, error)
 	// RepoExists reports whether the provider knows the repository.
 	RepoExists(ctx context.Context, repo string) (bool, error)
-	// ReadableRepos lists the repositories the subject may read, as far as
-	// the provider can enumerate them.
-	ReadableRepos(ctx context.Context, subject Subject) ([]string, error)
 }
 
 // Task is what a task provider knows about a ticket.

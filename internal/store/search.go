@@ -20,6 +20,15 @@ type SearchQuery struct {
 	Harness string
 	Since   *time.Time
 	Until   *time.Time
+	// After continues a search after this candidate, in ranking order.
+	After *SearchCandidate
+	// SkipRepos lists repositories the caller may not read. Messages of
+	// their repo rooms are skipped, and so are their turns and summaries,
+	// except those of the owners in Own.
+	SkipRepos []string
+	// Own lists the owners whose turns and summaries the caller reads
+	// whatever their repository.
+	Own []string
 }
 
 // SearchCandidate is one match before the permission check and without a
@@ -33,9 +42,18 @@ type SearchCandidate struct {
 }
 
 // SearchCandidates returns matches ranked by relevance, then recency. The
-// caller filters them by permission and pages through with offset. Turns
-// under quarantine never match.
-func (s *Store) SearchCandidates(ctx context.Context, q SearchQuery, offset, limit int) ([]SearchCandidate, error) {
+// caller filters them by permission and pages through with After, adding
+// the repositories it found unreadable to SkipRepos, so that later pages
+// spend no rows on them. Turns under quarantine never match.
+func (s *Store) SearchCandidates(ctx context.Context, q SearchQuery, limit int) ([]SearchCandidate, error) {
+	var (
+		afterRank *float32
+		afterAt   *time.Time
+		afterID   string
+	)
+	if q.After != nil {
+		afterRank, afterAt, afterID = &q.After.Rank, &q.After.At, q.After.ID
+	}
 	rows, err := s.pool.Query(ctx, `WITH q AS (SELECT websearch_to_tsquery('simple', $1) AS q)
 		SELECT * FROM (
 			SELECT 'message' AS type, m.id::text AS id, COALESCE(m.author_session::text, '') AS session_id,
@@ -54,6 +72,7 @@ func (s *Store) SearchCandidates(ctx context.Context, q SearchQuery, offset, lim
 				AND ($5 = '' OR s.harness = $5)
 				AND ($6::timestamptz IS NULL OR m.created_at >= $6)
 				AND ($7::timestamptz IS NULL OR m.created_at < $7)
+				AND NOT (r.kind = 'repo' AND r.key = ANY($8))
 			UNION ALL
 			SELECT 'turn', t.id::text, t.session_id::text, '', '', '', '', s.repo, s.ticket, s.harness,
 				t.person, s.display_name, t.turn_seq, t.created_at, ts_rank_cd(t.tsv, q.q)
@@ -64,6 +83,7 @@ func (s *Store) SearchCandidates(ctx context.Context, q SearchQuery, offset, lim
 				AND ($4 = '' OR t.person = $4) AND ($5 = '' OR s.harness = $5)
 				AND ($6::timestamptz IS NULL OR t.created_at >= $6)
 				AND ($7::timestamptz IS NULL OR t.created_at < $7)
+				AND NOT (s.repo = ANY($8) AND t.person <> ALL($9))
 			UNION ALL
 			SELECT 'summary', m.session_id::text, m.session_id::text, '', '', '', '', s.repo, s.ticket, s.harness,
 				m.person, s.display_name, 0, m.created_at, ts_rank_cd(m.tsv, q.q)
@@ -74,10 +94,13 @@ func (s *Store) SearchCandidates(ctx context.Context, q SearchQuery, offset, lim
 				AND ($4 = '' OR m.person = $4) AND ($5 = '' OR s.harness = $5)
 				AND ($6::timestamptz IS NULL OR m.created_at >= $6)
 				AND ($7::timestamptz IS NULL OR m.created_at < $7)
+				AND NOT (s.repo = ANY($8) AND m.person <> ALL($9))
 		) x
+		WHERE $10::real IS NULL OR rank < $10 OR (rank = $10 AND (at < $11 OR (at = $11 AND id > $12)))
 		ORDER BY rank DESC, at DESC, id
-		OFFSET $8 LIMIT $9`,
-		q.Q, q.Repo, q.Ticket, q.Person, q.Harness, q.Since, q.Until, offset, limit)
+		LIMIT $13`,
+		q.Q, q.Repo, q.Ticket, q.Person, q.Harness, q.Since, q.Until, nonNil(q.SkipRepos), nonNil(q.Own),
+		afterRank, afterAt, afterID, limit)
 	if err != nil {
 		return nil, err
 	}

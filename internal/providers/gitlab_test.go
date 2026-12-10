@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -59,18 +58,6 @@ func (f *fakeGitLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		write(map[string]any{"access_level": level})
-	case r.URL.Path == "/api/v4/projects":
-		if r.Header.Get("Sudo") != "alice" || r.URL.Query().Get("min_access_level") != "20" {
-			write([]any{})
-			return
-		}
-		if r.URL.Query().Get("page") == "1" {
-			w.Header().Set("X-Next-Page", "2")
-			write([]map[string]any{{"id": 10, "path_with_namespace": "acme/api"}})
-			return
-		}
-		w.Header().Set("X-Next-Page", "")
-		write([]map[string]any{{"id": 12, "path_with_namespace": "acme/web"}})
 	default:
 		http.NotFound(w, r)
 	}
@@ -104,11 +91,6 @@ func TestGitLab(t *testing.T) {
 	}
 	if ok, err := g.RepoExists(ctx, "acme/missing"); ok || err != nil {
 		t.Errorf("RepoExists(acme/missing) = %v, %v", ok, err)
-	}
-
-	repos, err := g.ReadableRepos(ctx, Subject{Person: "alice"})
-	if err != nil || !slices.Equal(repos, []string{"acme/api", "acme/web"}) {
-		t.Errorf("ReadableRepos = %v, %v", repos, err)
 	}
 }
 

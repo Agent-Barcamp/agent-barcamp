@@ -110,7 +110,7 @@ func (j *Jira) Lookup(ctx context.Context, key string) (Task, error) {
 			} `json:"status"`
 		} `json:"fields"`
 	}
-	_, err := getJSON(ctx, j.cfg.HTTPClient, j.base+"/rest/api/2/issue/"+url.PathEscape(key)+"?fields=status", h, &issue)
+	err := getJSON(ctx, j.cfg.HTTPClient, j.base+"/rest/api/2/issue/"+url.PathEscape(key)+"?fields=status", h, &issue)
 	var t Task
 	switch {
 	case errors.Is(err, errNotFound):

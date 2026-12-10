@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 )
 
@@ -69,10 +68,6 @@ func TestStatic(t *testing.T) {
 	}
 	if ok, _ := p.RepoExists(ctx, "nobody/knows"); ok {
 		t.Error("nobody/knows should not exist")
-	}
-	repos, _ := p.ReadableRepos(ctx, carol)
-	if !slices.Equal(repos, []string{"secret/vault"}) {
-		t.Errorf("ReadableRepos(carol) = %v", repos)
 	}
 }
 

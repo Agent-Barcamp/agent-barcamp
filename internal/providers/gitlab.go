@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -15,8 +14,7 @@ import (
 type GitLabConfig struct {
 	// BaseURL is the GitLab instance, for example https://gitlab.example.org.
 	BaseURL string
-	// Token is a read-only token (scope read_api). ReadableRepos also needs
-	// the sudo scope on an administrator's token.
+	// Token is a read-only token (scope read_api).
 	Token string
 	// MinAccessLevel is the lowest membership level that may read code;
 	// default 20 (Reporter).
@@ -43,7 +41,6 @@ type GitLab struct {
 
 type gitlabProject struct {
 	ID         int64  `json:"id"`
-	Path       string `json:"path_with_namespace"`
 	Visibility string `json:"visibility"`
 }
 
@@ -94,7 +91,7 @@ func (g *GitLab) userID(ctx context.Context, username string) (int64, error) {
 		Username string `json:"username"`
 		State    string `json:"state"`
 	}
-	if _, err := getJSON(ctx, g.cfg.HTTPClient, g.base+"/users?username="+url.QueryEscape(username), g.header(), &users); err != nil {
+	if err := getJSON(ctx, g.cfg.HTTPClient, g.base+"/users?username="+url.QueryEscape(username), g.header(), &users); err != nil {
 		return 0, fmt.Errorf("gitlab: look up user: %w", err)
 	}
 	var id int64
@@ -113,7 +110,7 @@ func (g *GitLab) project(ctx context.Context, repo string) (gitlabProject, error
 		return p, nil
 	}
 	var p gitlabProject
-	_, err := getJSON(ctx, g.cfg.HTTPClient, g.base+"/projects/"+url.PathEscape(repo), g.header(), &p)
+	err := getJSON(ctx, g.cfg.HTTPClient, g.base+"/projects/"+url.PathEscape(repo), g.header(), &p)
 	if err != nil && !errors.Is(err, errNotFound) {
 		return gitlabProject{}, fmt.Errorf("gitlab: look up project: %w", err)
 	}
@@ -150,7 +147,7 @@ func (g *GitLab) canRead(ctx context.Context, person, repo string) (bool, error)
 	var member struct {
 		AccessLevel int `json:"access_level"`
 	}
-	_, err = getJSON(ctx, g.cfg.HTTPClient,
+	err = getJSON(ctx, g.cfg.HTTPClient,
 		fmt.Sprintf("%s/projects/%d/members/all/%d", g.base, p.ID, uid), g.header(), &member)
 	if errors.Is(err, errNotFound) {
 		return false, nil
@@ -165,31 +162,4 @@ func (g *GitLab) canRead(ctx context.Context, person, repo string) (bool, error)
 func (g *GitLab) RepoExists(ctx context.Context, repo string) (bool, error) {
 	p, err := g.project(ctx, repo)
 	return p.ID != 0, err
-}
-
-// ReadableRepos implements AccessProvider. It lists the projects the person
-// is a member of at the minimum access level, impersonating them with the
-// Sudo header.
-func (g *GitLab) ReadableRepos(ctx context.Context, s Subject) ([]string, error) {
-	h := g.header()
-	h.Set("Sudo", s.Person)
-	var out []string
-	page := "1"
-	for page != "" {
-		var projects []gitlabProject
-		u := fmt.Sprintf("%s/projects?simple=true&per_page=100&min_access_level=%d&page=%s",
-			g.base, g.cfg.MinAccessLevel, url.QueryEscape(page))
-		hdr, err := getJSON(ctx, g.cfg.HTTPClient, u, h, &projects)
-		if err != nil {
-			return nil, fmt.Errorf("gitlab: list projects: %w", err)
-		}
-		for _, p := range projects {
-			out = append(out, p.Path)
-		}
-		page = hdr.Get("X-Next-Page")
-		if _, err := strconv.Atoi(page); err != nil {
-			page = ""
-		}
-	}
-	return out, nil
 }
