@@ -17,6 +17,8 @@ type eventRef struct {
 	RoomID    string
 	SessionID string
 	MessageID string
+	// Person addresses the event to every workstation of a person only.
+	Person string
 }
 
 // insertEvent appends an event and announces it. It takes the event lock, so
@@ -32,9 +34,10 @@ func (s *Store) insertEvent(ctx context.Context, tx pgx.Tx, ev api.Event, ref ev
 		return 0, err
 	}
 	var seq int64
-	err = tx.QueryRow(ctx, `INSERT INTO events (type, room_id, session_id, message_id, payload)
-		VALUES ($1, $2, $3, $4, $5) RETURNING seq`,
-		string(ev.Type), nullable(ref.RoomID), nullable(ref.SessionID), nullable(ref.MessageID), payload).Scan(&seq)
+	err = tx.QueryRow(ctx, `INSERT INTO events (type, room_id, session_id, message_id, person, payload)
+		VALUES ($1, $2, $3, $4, $5, $6) RETURNING seq`,
+		string(ev.Type), nullable(ref.RoomID), nullable(ref.SessionID), nullable(ref.MessageID), nullable(ref.Person),
+		payload).Scan(&seq)
 	if err != nil {
 		return 0, err
 	}
@@ -48,14 +51,17 @@ func (s *Store) insertEvent(ctx context.Context, tx pgx.Tx, ev api.Event, ref ev
 
 // EventsFor returns up to limit events in (after, upTo] that concern the sessions
 // of a workstation: events of rooms its open sessions joined, presence of
-// sessions sharing a room with them, and events of its own sessions.
-// Deliveries are filtered to the workstation's sessions.
+// sessions sharing a room with them, events of its own sessions, and events
+// addressed to its person. Deliveries are filtered to the workstation's
+// sessions.
 func (s *Store) EventsFor(ctx context.Context, workstationID string, after, upTo int64, limit int) ([]api.Event, error) {
 	rows, err := s.pool.Query(ctx, `SELECT e.seq, e.at, e.payload FROM events e
 		WHERE e.seq > $2 AND e.seq <= $4 AND (
 			EXISTS (SELECT 1 FROM memberships m JOIN sessions s ON s.id = m.session_id
 				WHERE m.room_id = e.room_id AND s.workstation_id = $1 AND s.ended_at IS NULL)
-			OR (e.room_id IS NULL AND e.session_id IS NOT NULL AND (
+			OR (e.person IS NOT NULL AND EXISTS (SELECT 1 FROM workstations w
+				WHERE w.id = $1 AND w.person = e.person))
+			OR (e.room_id IS NULL AND e.person IS NULL AND e.session_id IS NOT NULL AND (
 				EXISTS (SELECT 1 FROM sessions s WHERE s.id = e.session_id AND s.workstation_id = $1)
 				OR EXISTS (SELECT 1 FROM memberships m1
 					JOIN memberships m2 ON m2.room_id = m1.room_id

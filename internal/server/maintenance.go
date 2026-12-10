@@ -11,9 +11,10 @@ import (
 const partitionsAhead = 2
 
 // Maintain runs the maintenance jobs once, unless another replica is running
-// them: it creates upcoming message partitions, closes idle task rooms and
-// those of done tickets, deletes expired messages, drops empty past
-// partitions, and prunes events, deliveries, idempotency keys and tombstones.
+// them: it creates upcoming partitions, closes idle task rooms and those of
+// done tickets, deletes expired messages, turns and summaries, works through
+// queued object deletions, drops empty past partitions, and prunes events,
+// deliveries, idempotency keys, tombstones, the access log and ended pins.
 func (s *Server) Maintain(ctx context.Context) error {
 	ran, err := s.Store.WithJobLock(ctx, s.maintain)
 	switch {
@@ -41,6 +42,7 @@ func (s *Server) maintain(ctx context.Context) error {
 	} else {
 		s.Metrics.retentionDeleted.Add(float64(n))
 	}
+	errs = append(errs, s.maintainMemory(ctx, now)...)
 	dropped, err := s.Store.DropEmptyPartitions(ctx, now)
 	if err != nil {
 		errs = append(errs, err)

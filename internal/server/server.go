@@ -15,9 +15,12 @@ import (
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/auth"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/blob"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/fanout"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/providers"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/scan"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/store"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/summary"
 )
 
 // Timing of presence and the event stream.
@@ -44,8 +47,14 @@ type Deps struct {
 	Enrolment auth.TokenVerifier
 	// ServiceAccounts checks in-cluster agents' tokens.
 	ServiceAccounts auth.ServiceAccountReviewer
-	Metrics         *Metrics
-	Log             *slog.Logger
+	// Objects keeps large turn bodies; nil keeps every body in PostgreSQL.
+	Objects blob.Store
+	// Scanner re-scans uploaded turns; nil turns the re-scan off.
+	Scanner scan.Scanner
+	// Summarizer writes session summaries; nil turns them off.
+	Summarizer summary.Summarizer
+	Metrics    *Metrics
+	Log        *slog.Logger
 }
 
 // Server serves the API.
@@ -54,6 +63,8 @@ type Server struct {
 	cfg Config
 	// keepAlive is a field so tests can shorten it.
 	keepAlive time.Duration
+	// scanWake asks the scan loop to look for new turns.
+	scanWake chan struct{}
 }
 
 // New returns a server.
@@ -67,7 +78,7 @@ func New(cfg Config, d Deps) *Server {
 	if d.Metrics == nil {
 		d.Metrics = NewMetrics()
 	}
-	return &Server{Deps: d, cfg: cfg, keepAlive: keepAlive}
+	return &Server{Deps: d, cfg: cfg, keepAlive: keepAlive, scanWake: make(chan struct{}, 1)}
 }
 
 // Handler returns the API's HTTP handler.
@@ -103,19 +114,7 @@ func (s *Server) Handler() http.Handler {
 	authed("GET /api/v1/events", s.handleEvents)
 	authed("POST /api/v1/deliveries", s.handleAck)
 
-	// Session memory comes with a later version.
-	for _, p := range []string{
-		"PUT /api/v1/sessions/{id}/turns/{turn_seq}",
-		"DELETE /api/v1/sessions/{id}/turns/{turn_seq}",
-		"DELETE /api/v1/sessions/{id}/transcript",
-		"GET /api/v1/sessions/{id}/turns",
-		"GET /api/v1/search",
-		"GET /api/v1/me/access-log",
-	} {
-		handle(p, func(w http.ResponseWriter, _ *http.Request) {
-			writeError(w, http.StatusNotImplemented, "not_implemented", "session memory is not implemented yet")
-		})
-	}
+	s.memoryRoutes(authed)
 	// Unknown paths and methods under /api/ answer with an api.Error.
 	handle("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such endpoint")
@@ -238,7 +237,12 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 // decode reads a JSON body into v. Unknown fields are ignored, because
 // clients may be newer than the server.
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
+	return decodeLimit(w, r, v, maxBody)
+}
+
+// decodeLimit is decode with a body limit of limit bytes.
+func decodeLimit(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	if err := dec.Decode(v); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body: "+err.Error())
 		return false

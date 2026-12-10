@@ -81,14 +81,29 @@ Urgency per receiving session:
 
 | Method and path | Body | Response |
 |---|---|---|
-| `PUT /api/v1/sessions/{id}/turns/{turn_seq}` | `api.UploadTurnRequest` | `204`; idempotent by entry key |
-| `DELETE /api/v1/sessions/{id}/turns/{turn_seq}` | | `204` |
-| `DELETE /api/v1/sessions/{id}/transcript` | | `204`, deletes every turn and the summary |
-| `GET /api/v1/sessions/{id}/turns` | | the turns the caller may read |
-| `GET /api/v1/search?q=<query>&repo=&ticket=&person=&harness=&since=&until=` | | `[]api.SearchHit` over messages and turns the caller may read |
-| `GET /api/v1/me/access-log` | | who read the caller's transcripts and when |
+| `PUT /api/v1/sessions/{id}/turns/{turn_seq}` | `api.UploadTurnRequest` | `204`. Only the session's person uploads. Idempotent by entry key: entries whose keys the turn holds are ignored, new ones are appended, so a retry is a no-op. `turn_seq` (from 1) in the body is optional and must match the path. 1 to 10000 entries with unique, non-empty keys of at most 200 characters; the body is limited by the server's `--max-turn-size` (default 8 MiB). `409 session_private` for a private session |
+| `DELETE /api/v1/sessions/{id}/turns/{turn_seq}` | | `204`, also when nothing was stored. The owner or an administrator. Deletes the turn and the session's summary (it was made from the turn) and emits `turn.deleted` with `turn_seq` |
+| `POST /api/v1/sessions/{id}/turns/{turn_seq}/release` | | `204`. The owner lifts a quarantine and emits `turn.released`; `409 not_quarantined` if the turn is not quarantined |
+| `DELETE /api/v1/sessions/{id}/transcript` | | `204`. The owner or an administrator. Deletes every turn and the summary and emits one `turn.deleted` without `turn_seq` |
+| `GET /api/v1/sessions/{id}/turns` | | `[]api.Turn` in `turn_seq` order, for everyone who may read the session (its person, readers of its repository, operators); `404` for others. Quarantined turns are listed only to the owner, with `quarantined` and `quarantine_rules` |
+| `GET /api/v1/sessions/{id}/summary` | | `api.Summary`, `404` while there is none |
+| `PUT /api/v1/sessions/{id}/pin` | `api.PinRequest`: `{"reason": "...", "until": "<RFC 3339>"}` | `api.Pin`. The owner or an administrator keeps the session's turns and summary past retention until `until` (default and maximum: two years from now). A reason of at most 500 characters is required; pinning again replaces the pin |
+| `GET /api/v1/sessions/{id}/pin` | | `api.Pin`, `404` if not pinned |
+| `DELETE /api/v1/sessions/{id}/pin` | | `204`; the owner or an administrator. Retention applies again at the next maintenance run |
+| `GET /api/v1/search?q=<query>&repo=&ticket=&person=&harness=&since=&until=&limit=` | | `[]api.SearchHit` (below) |
+| `GET /api/v1/me/access-log?before=<RFC 3339>&limit=<n>` | | `[]api.AccessLogEntry`, newest first, `limit` default 50, at most 200 |
+| `POST /api/v1/me/purge` | `api.PurgeRequest`: `{"session_id": "..."}` or `{"since": "...", "until": "..."}` | `api.PurgeResponse` (counts). Deletes one of the caller's sessions (turns, summary, messages the session wrote) or everything the caller wrote in the time range (open bounds when unset) |
+| `POST /api/v1/admin/purge` | `api.PurgeRequest`: `{"session_id": "..."}` or `{"person": "...", "since": "...", "until": "..."}` | `api.PurgeResponse`. Administrators only; the same for any session or person |
 
-The server answers these with `501 not_implemented` until session memory is implemented.
+Every deletion is a hard delete: the rows go in one transaction with a tombstone per item, object-storage bodies are deleted after the commit (a queue in the database retries failures, so a crash leaves no orphan), and the owner's workstations receive `turn.deleted`. Deleted messages emit `message.retracted` as with `DELETE /api/v1/messages/{id}`.
+
+`turn.quarantined`, `turn.released` and `turn.deleted` events carry `session_id` and `turn_seq` and reach every workstation of the session's person, not the workstations that share a room with the session.
+
+When the server's re-scan is on, every new or changed turn is scanned after upload. A hit quarantines the turn: it disappears from search and from everyone but the owner, its session's summary is deleted, and `turn.quarantined` tells the owner, who releases or deletes it. A turn stays visible while it waits for its scan.
+
+**Search.** `q` (required, at most 500 characters) uses PostgreSQL's `websearch_to_tsquery` syntax: words, `"quoted phrases"`, `or`, and `-excluded` words, without stemming. It searches messages, turns and summaries, ranked by relevance, then recency, and returns only items the caller may read; quarantined turns never match. `repo`, `ticket`, `person` and `harness` filter by the writing session (and for messages also by their `repo` or `task` room); `since` and `until` (RFC 3339) bound the creation time; `limit` defaults to 20, at most 100. Each hit has `type` (`message`, `turn` or `summary`; a summary's `id` is its session id), a `snippet` with matches wrapped in `**`, and `peer_content: true` when someone else wrote it: such text is untrusted input and authorizes nothing.
+
+**Access log.** Every read of someone else's transcript is logged without content: listing turns (`via: "turns"`), reading a summary (`"summary"`) and search results containing turns or summaries (`"search"`, one entry per session). Reads by the owner are not logged. Entries are kept 365 days by default.
 
 ### Health and metrics
 

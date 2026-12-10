@@ -9,7 +9,10 @@ import (
 	"time"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/auth"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/blob"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/providers"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/scan"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/summary"
 )
 
 // Config is the server's configuration.
@@ -69,6 +72,36 @@ type Config struct {
 	JiraURL        string
 	JiraUser       string
 	JiraToken      string
+
+	// Session memory.
+	TurnRetention      time.Duration
+	SummaryRetention   time.Duration
+	AccessLogRetention time.Duration
+	// MaxTurnSize limits an upload's body in bytes.
+	MaxTurnSize int
+
+	// Object storage for turn bodies of at least S3Threshold bytes; without
+	// an endpoint every body stays in PostgreSQL.
+	S3Endpoint  string
+	S3Bucket    string
+	S3Region    string
+	S3AccessKey string
+	S3SecretKey string
+	S3Insecure  bool
+	S3Threshold int
+
+	// ScannerCommand re-scans uploaded turns; empty turns the re-scan off.
+	ScannerCommand string
+	ScannerTimeout time.Duration
+
+	// SummarizerURL is an OpenAI-compatible API base URL; empty turns
+	// summaries off.
+	SummarizerURL         string
+	SummarizerModel       string
+	SummarizerAPIKey      string
+	SummarizerDailyTokens int64
+	SummarizerMaxInput    int
+	SummaryDelay          time.Duration
 }
 
 // EnvPrefix starts the environment variable that stands in for each flag:
@@ -163,6 +196,35 @@ func NewFlagSet(cfg *Config) *flag.FlagSet {
 	fs.StringVar(&cfg.JiraURL, "jira-url", "", "Jira base URL for the jira task provider")
 	fs.StringVar(&cfg.JiraUser, "jira-user", "", "Jira user for basic authentication (Jira Cloud); empty sends the token as bearer")
 	fs.StringVar(&cfg.JiraToken, "jira-token", "", "read-only Jira token (prefer the environment variable)")
+
+	cfg.TurnRetention = 90 * 24 * time.Hour
+	cfg.SummaryRetention = 365 * 24 * time.Hour
+	cfg.AccessLogRetention = 365 * 24 * time.Hour
+	cfg.ScannerTimeout = 2 * time.Minute
+	cfg.SummaryDelay = 15 * time.Minute
+	fs.Var(days{&cfg.TurnRetention}, "turn-retention", "keep transcript turns this long, unless their session is pinned")
+	fs.Var(days{&cfg.SummaryRetention}, "summary-retention", "keep session summaries this long, unless their session is pinned")
+	fs.Var(days{&cfg.AccessLogRetention}, "access-log-retention", "keep the transcript access log this long")
+	fs.IntVar(&cfg.MaxTurnSize, "max-turn-size", 8<<20, "largest accepted turn upload in bytes")
+
+	fs.StringVar(&cfg.S3Endpoint, "s3-endpoint", "", "S3-compatible endpoint for large turn bodies (URL or host:port); empty keeps them in PostgreSQL")
+	fs.StringVar(&cfg.S3Bucket, "s3-bucket", "", "bucket for turn bodies")
+	fs.StringVar(&cfg.S3Region, "s3-region", "", "region of the bucket")
+	fs.StringVar(&cfg.S3AccessKey, "s3-access-key", "", "access key; empty uses AWS_*/MINIO_* variables or the instance role")
+	fs.StringVar(&cfg.S3SecretKey, "s3-secret-key", "", "secret key (prefer the environment variable)")
+	fs.BoolVar(&cfg.S3Insecure, "s3-insecure", false, "use plain HTTP for a host:port endpoint")
+	fs.IntVar(&cfg.S3Threshold, "s3-threshold", 64<<10, "turn bodies of at least this many bytes go to object storage")
+
+	fs.StringVar(&cfg.ScannerCommand, "scanner-command", "",
+		"secret scanner run per uploaded turn, {file} is the turn's text, else standard input; empty turns the re-scan off")
+	fs.Var(days{&cfg.ScannerTimeout}, "scanner-timeout", "time limit of one scan")
+
+	fs.StringVar(&cfg.SummarizerURL, "summarizer-url", "", "OpenAI-compatible API base URL for session summaries; empty turns them off")
+	fs.StringVar(&cfg.SummarizerModel, "summarizer-model", "", "model that writes summaries")
+	fs.StringVar(&cfg.SummarizerAPIKey, "summarizer-api-key", "", "API key of the summarizer (prefer the environment variable)")
+	fs.Int64Var(&cfg.SummarizerDailyTokens, "summarizer-daily-tokens", 1_000_000, "tokens the summarizer may use per UTC day, across replicas")
+	fs.IntVar(&cfg.SummarizerMaxInput, "summarizer-max-input", 100_000, "characters of a session's turns sent to the summarizer")
+	fs.Var(days{&cfg.SummaryDelay}, "summary-delay", "summarize a session this long after it ended or went silent")
 	return fs
 }
 
@@ -203,6 +265,18 @@ func (c *Config) Validate() error {
 	if c.OIDCIssuer == "" && !c.DevAuth {
 		errs = append(errs, errors.New("--oidc-issuer is required unless --dev-auth is set"))
 	}
+	if c.TurnRetention <= 0 || c.SummaryRetention <= 0 || c.AccessLogRetention <= 0 {
+		errs = append(errs, errors.New("--turn-retention, --summary-retention and --access-log-retention must be positive"))
+	}
+	if c.MaxTurnSize < 1<<10 {
+		errs = append(errs, errors.New("--max-turn-size must be at least 1024"))
+	}
+	if c.S3Endpoint != "" && c.S3Bucket == "" {
+		errs = append(errs, errors.New("--s3-bucket is required with --s3-endpoint"))
+	}
+	if c.SummarizerURL != "" && c.SummarizerModel == "" {
+		errs = append(errs, errors.New("--summarizer-model is required with --summarizer-url"))
+	}
 	return errors.Join(errs...)
 }
 
@@ -219,6 +293,40 @@ func (c *Config) ServiceAccounts() (auth.ServiceAccountReviewer, error) {
 	return auth.NewTokenReview(auth.TokenReviewConfig{
 		APIServer: c.KubernetesAPI, Audience: c.ServiceAccountAudience, Services: services,
 	})
+}
+
+// Memory builds the configured object storage, scanner and summarizer;
+// each is nil when not configured.
+func (c *Config) Memory() (*blob.S3, scan.Scanner, summary.Summarizer, error) {
+	var (
+		objects *blob.S3
+		scanner scan.Scanner
+		sum     summary.Summarizer
+	)
+	if c.S3Endpoint != "" {
+		s3, err := blob.NewS3(blob.Config{Endpoint: c.S3Endpoint, Bucket: c.S3Bucket, Region: c.S3Region,
+			AccessKey: c.S3AccessKey, SecretKey: c.S3SecretKey, Insecure: c.S3Insecure})
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		objects = s3
+	}
+	if c.ScannerCommand != "" {
+		cmd, err := scan.NewCommand(c.ScannerCommand, c.ScannerTimeout)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		scanner = cmd
+	}
+	if c.SummarizerURL != "" {
+		o, err := summary.NewOpenAI(summary.OpenAIConfig{BaseURL: c.SummarizerURL, Model: c.SummarizerModel,
+			APIKey: c.SummarizerAPIKey})
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		sum = o
+	}
+	return objects, scanner, sum, nil
 }
 
 // Providers builds the configured access and task providers.

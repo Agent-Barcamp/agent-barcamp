@@ -66,10 +66,24 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 	if cfg.DevAuth {
 		log.Warn("development authentication is on: anyone can act as anyone")
 	}
-	srv := New(cfg, Deps{
+	objects, scanner, summarizer, err := cfg.Memory()
+	if err != nil {
+		return err
+	}
+	deps := Deps{
 		Store: st, Fanout: fan, Access: access, Tasks: tasks, Enrolment: enrol,
-		ServiceAccounts: serviceAccounts, Metrics: NewMetrics(), Log: log,
-	})
+		ServiceAccounts: serviceAccounts, Scanner: scanner, Summarizer: summarizer, Metrics: NewMetrics(), Log: log,
+	}
+	if objects != nil {
+		checkCtx, done := context.WithTimeout(ctx, 30*time.Second)
+		err := objects.Check(checkCtx)
+		done()
+		if err != nil {
+			return err
+		}
+		deps.Objects = objects
+	}
+	srv := New(cfg, deps)
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -112,6 +126,12 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 	go func() { errc <- apiSrv.Serve(apiLn) }()
 	go func() { errc <- metricsSrv.Serve(metricsLn) }()
 	go srv.maintenanceLoop(ctx)
+	if scanner != nil {
+		go srv.scanLoop(ctx)
+	}
+	if summarizer != nil {
+		go srv.summaryLoop(ctx)
+	}
 	log.Info("serving", "listen", apiLn.Addr().String(), "metrics", metricsLn.Addr().String())
 
 	var serveErr error
