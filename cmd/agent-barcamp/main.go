@@ -12,17 +12,23 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/Agent-Barcamp/agent-barcamp/internal/agent"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/hook"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/mcp"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/server"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/statusline"
 )
 
 const usage = `usage: agent-barcamp <command> [flags]
 
 commands:
-  server   run the server (server migrate: apply database migrations and exit)
-  agent    run the workstation helper
-  mcp      serve the MCP tools and the Codex statusline provider on stdio
-  hook     handle a harness hook: hook <harness> <event>
-  version  print the version
+  server      run the server (server migrate: apply database migrations and exit)
+  agent       run the workstation helper
+  enrol       sign in and enrol this workstation: enrol --server <url> --name <machine> [--replace]
+  mcp         serve the MCP tools and the Codex statusline provider on stdio
+  hook        handle a harness hook: hook <harness> <event>
+  statusline  print the classic Claude Code status line: statusline claude-code
+  version     print the version
 `
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -37,6 +43,8 @@ func run(args []string) int {
 		fmt.Fprint(os.Stderr, usage)
 		return 2
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	switch args[0] {
 	case "version":
 		fmt.Println(version)
@@ -45,6 +53,20 @@ func run(args []string) int {
 		return runServer(args[1:])
 	case "-h", "--help", "help":
 		fmt.Print(usage)
+		return 0
+	case "agent":
+		return runAgent(ctx, args[1:])
+	case "enrol", "enroll":
+		return runEnrol(ctx, args[1:])
+	case "hook":
+		return runHook(ctx, args[1:])
+	case "statusline":
+		return runStatusline(ctx, args[1:])
+	case "mcp":
+		if err := mcp.Run(ctx, version); err != nil && !errors.Is(err, context.Canceled) {
+			fmt.Fprintf(os.Stderr, "agent-barcamp mcp: %v\n", err)
+			return 1
+		}
 		return 0
 	default:
 		fmt.Fprintf(os.Stderr, "agent-barcamp: unknown command %q\n\n%s", args[0], usage)
@@ -91,6 +113,86 @@ func runServer(args []string) int {
 	if err != nil {
 		log.Error("server failed", "err", err)
 		return 1
+	}
+	return 0
+}
+
+func runAgent(ctx context.Context, args []string) int {
+	fs := flag.NewFlagSet("agent", flag.ContinueOnError)
+	server := fs.String("server", "", "server whose credential to use, when several are stored (default $AGENT_BARCAMP_SERVER)")
+	ticket := fs.String("ticket-pattern", agent.DefaultTicketPattern, "regular expression that finds the ticket key in a branch name")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	paths, err := agent.DefaultPaths()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agent-barcamp agent: %v\n", err)
+		return 1
+	}
+	a, err := agent.New(agent.Config{Paths: paths, Server: *server, TicketPattern: *ticket, Log: os.Stderr})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agent-barcamp agent: %v\n", err)
+		return 2
+	}
+	if err := a.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		if errors.Is(err, agent.ErrAlreadyRunning) {
+			return 0
+		}
+		fmt.Fprintf(os.Stderr, "agent-barcamp agent: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func runEnrol(ctx context.Context, args []string) int {
+	fs := flag.NewFlagSet("enrol", flag.ContinueOnError)
+	o := agent.EnrolOptions{Out: os.Stderr}
+	fs.StringVar(&o.Server, "server", "", "server URL, such as https://barcamp.example.org")
+	fs.StringVar(&o.Name, "name", "", "this workstation's name")
+	fs.BoolVar(&o.Replace, "replace", false, "replace another of your workstations with the same name")
+	fs.StringVar(&o.DevPerson, "dev-person", "", "sign in as <person>[:<group>,...] on a server run with --dev-auth")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	paths, err := agent.DefaultPaths()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agent-barcamp enrol: %v\n", err)
+		return 1
+	}
+	o.ConfigDir = paths.Config
+	path, err := agent.Enrol(ctx, o)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agent-barcamp enrol: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(os.Stderr, "Enrolled as %q; credential stored in %s\n", o.Name, path)
+	return 0
+}
+
+func runStatusline(ctx context.Context, args []string) int {
+	if len(args) != 1 || args[0] != "claude-code" {
+		fmt.Fprint(os.Stderr, "usage: agent-barcamp statusline claude-code\n")
+		return 2
+	}
+	paths, err := agent.DefaultPaths()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agent-barcamp statusline: %v\n", err)
+		return 1
+	}
+	if err := statusline.ClaudeCode(ctx, agent.Dial(paths.Socket), os.Stdin, os.Stdout); err != nil {
+		return 1
+	}
+	return 0
+}
+
+func runHook(ctx context.Context, args []string) int {
+	if len(args) != 2 {
+		fmt.Fprint(os.Stderr, "usage: agent-barcamp hook <claude-code|codex> <event>\n")
+		return 2
+	}
+	// a hook never fails the harness; problems go to standard error only
+	if err := hook.Run(ctx, args[0], args[1], hook.Options{}); err != nil {
+		fmt.Fprintf(os.Stderr, "agent-barcamp hook: %v\n", err)
 	}
 	return 0
 }

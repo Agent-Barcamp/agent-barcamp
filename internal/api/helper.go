@@ -1,0 +1,131 @@
+package api
+
+import "time"
+
+// Wire types of the helper API, which the hook commands, the MCP server and
+// the Claude Code mod use on the workstation helper's Unix socket.
+
+// HelperRegisterRequest is what a SessionStart hook tells the helper about a
+// session (POST /v1/sessions).
+type HelperRegisterRequest struct {
+	Harness          Harness `json:"harness"`
+	HarnessSessionID string  `json:"harness_session_id"`
+	TranscriptPath   string  `json:"transcript_path,omitempty"`
+	Cwd              string  `json:"cwd,omitempty"`
+	// PID is the harness process that runs the session; the helper ends the
+	// session when that process exits.
+	PID int `json:"pid,omitempty"`
+	// InboxSocket and InboxToken are Claude Code's inbox socket and token,
+	// from CLAUDE_CODE_MESSAGING_SOCKET and CLAUDE_CODE_MESSAGING_TOKEN.
+	InboxSocket string `json:"inbox_socket,omitempty"`
+	InboxToken  string `json:"inbox_token,omitempty"`
+}
+
+// HelperPrivateRequest makes a session private or public again.
+type HelperPrivateRequest struct {
+	Private bool `json:"private"`
+}
+
+// HelperStateRequest reports a session's state from a hook
+// (POST /v1/sessions/{harness_session_id}/state).
+type HelperStateRequest struct {
+	State SessionState `json:"state"`
+}
+
+// Turn boundary events a hook reports.
+const (
+	BoundaryPostToolUse = "post-tool-use"
+	BoundaryStop        = "stop"
+)
+
+// HelperBoundaryRequest tells the helper that a session reached a turn
+// boundary (POST /v1/sessions/{harness_session_id}/boundary).
+type HelperBoundaryRequest struct {
+	Event string `json:"event"`
+}
+
+// HelperBoundaryResponse carries the framed peer messages the hook hands to
+// the harness. Text is empty when nothing waits.
+type HelperBoundaryResponse struct {
+	Text       string   `json:"text"`
+	MessageIDs []string `json:"message_ids,omitempty"`
+}
+
+// HelperSession is the helper's view of one of its sessions
+// (GET /v1/sessions/resolve).
+type HelperSession struct {
+	Harness          Harness      `json:"harness"`
+	HarnessSessionID string       `json:"harness_session_id"`
+	SessionID        string       `json:"session_id,omitempty"`
+	Repo             string       `json:"repo,omitempty"`
+	Branch           string       `json:"branch,omitempty"`
+	Ticket           string       `json:"ticket,omitempty"`
+	State            SessionState `json:"state"`
+	Private          bool         `json:"private"`
+	// Ambiguous is set when the caller's process runs several sessions and
+	// the helper picked the one whose hook ran last.
+	Ambiguous bool `json:"ambiguous,omitempty"`
+}
+
+// Turn states of HelperTurn.
+const (
+	TurnPending     = "pending"
+	TurnHeld        = "held"
+	TurnUploading   = "uploading"
+	TurnUploaded    = "uploaded"
+	TurnFailed      = "failed"
+	TurnQuarantined = "quarantined"
+)
+
+// HelperTurn is one captured turn of a session
+// (GET /v1/turns/{harness_session_id}).
+type HelperTurn struct {
+	TurnSeq         int64     `json:"turn_seq"`
+	State           string    `json:"state"`
+	At              time.Time `json:"at"`
+	UploadInSeconds int       `json:"upload_in_seconds,omitempty"`
+	Preview         string    `json:"preview,omitempty"`
+}
+
+// Status is what the Claude Code mod and the Codex statusline provider show
+// (GET /v1/status).
+type Status struct {
+	Connected bool         `json:"connected"`
+	Server    string       `json:"server"`
+	SessionID string       `json:"session_id"`
+	Rooms     []StatusRoom `json:"rooms"`
+	Online    int          `json:"online"`
+	Memory    MemoryStatus `json:"memory"`
+}
+
+// StatusRoom is one joined room in the status object.
+type StatusRoom struct {
+	ID     string   `json:"id"`
+	Kind   RoomKind `json:"kind"`
+	Key    string   `json:"key"`
+	Online int      `json:"online"`
+}
+
+// MemoryState is the session memory state in the status object.
+type MemoryState string
+
+// Memory states.
+const (
+	MemoryPending     MemoryState = "pending"
+	MemoryUploading   MemoryState = "uploading"
+	MemoryOK          MemoryState = "ok"
+	MemoryFailed      MemoryState = "failed"
+	MemoryQuarantined MemoryState = "quarantined"
+	MemoryPrivate     MemoryState = "private"
+	MemoryOff         MemoryState = "off"
+)
+
+// MemoryStatus is the memory part of the status object.
+type MemoryStatus struct {
+	State            MemoryState `json:"state"`
+	PendingTurn      int64       `json:"pending_turn"`
+	UploadInSeconds  int         `json:"upload_in_seconds"`
+	Queued           int         `json:"queued"`
+	LastUpload       *time.Time  `json:"last_upload"`
+	QuarantinedTurns []int64     `json:"quarantined_turns"`
+}
