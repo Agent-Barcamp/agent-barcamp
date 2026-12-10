@@ -1,0 +1,22 @@
+{{define "content"}}
+{{$d := .Data}}
+<h1><span class="room-kind">{{$d.Room.Kind}}</span> {{if $d.Room.Title}}{{$d.Room.Title}}{{else}}{{$d.Room.Key}}{{end}}</h1>
+{{if $d.Room.ClosedAt}}<p class="notice">This room closed on <time datetime="{{iso $d.Room.ClosedAt}}">{{date $d.Room.ClosedAt}}</time>.</p>{{end}}
+<div class="room">
+  <section class="history" aria-labelledby="history-h">
+    <h2 id="history-h">History</h2>
+    {{if and $d.Newest (not $d.Room.ClosedAt)}}{{template "post-form" (postctx $d.Room.ID $.V.CSRF $d.PostKey "")}}{{end}}
+    {{range $d.Messages}}{{template "message" (msgctx . $.V.CSRF $d.Return)}}{{else}}<p class="empty">No messages.</p>{{end}}
+    <nav class="pager" aria-label="History pages">
+      {{if not $d.Newest}}<a href="/rooms/{{$d.Room.ID}}">Newest</a>{{end}}
+      {{with $d.Older}}<a href="/rooms/{{$d.Room.ID}}?before={{.}}">Older messages</a>{{end}}
+    </nav>
+  </section>
+  <aside aria-labelledby="presence-h">
+    <h2 id="presence-h">Connected</h2>
+    <div id="presence" aria-live="polite" hx-get="/rooms/{{$d.Room.ID}}/presence" hx-trigger="every 10s" hx-swap="innerHTML">
+      {{template "presence" $d.Presence}}
+    </div>
+  </aside>
+</div>
+{{end}}

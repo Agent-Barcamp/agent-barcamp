@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -95,18 +94,6 @@ func (rd *reader) unreadable() []string {
 	return out
 }
 
-// owners lists the owners whose items the caller owns, as owns decides:
-// the caller and, for a person, the teams of their groups.
-func (rd *reader) owners() []string {
-	out := []string{rd.id.Person}
-	if rd.id.Service == nil {
-		for _, g := range rd.id.Groups {
-			out = append(out, auth.TeamPrefix+g)
-		}
-	}
-	return out
-}
-
 // room applies the permission rule to a room: repo rooms follow their
 // repository, task rooms the repositories linked to them plus the operators
 // group, the general room the operators group, and direct rooms their
@@ -156,16 +143,6 @@ func (rd *reader) session(sess store.Session) (bool, error) {
 	return rd.repo(sess.Repo)
 }
 
-// owns reports whether the caller owns an item of owner: their own, or, for
-// a person in the team's group, what an in-cluster agent of the team wrote.
-func (s *Server) owns(id auth.Identity, owner string) bool {
-	if owner == id.Person {
-		return true
-	}
-	team, ok := strings.CutPrefix(owner, auth.TeamPrefix)
-	return ok && id.Service == nil && id.Subject().InGroup(team)
-}
-
 // transcript reports whether the caller may read a session's turns and
 // summary: ones they own, or ones recorded in a repository they may read.
 // The operators group reads only transcripts of sessions without a
@@ -175,7 +152,7 @@ func (rd *reader) transcript(sess store.Session) (bool, error) {
 	if svc := rd.id.Service; svc != nil && !svc.ReadTranscripts {
 		return false, nil
 	}
-	if rd.s.owns(rd.id, sess.Owner.Person) {
+	if rd.id.Owns(sess.Owner.Person) {
 		return true, nil
 	}
 	if sess.Repo == "" {

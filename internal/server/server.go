@@ -53,8 +53,15 @@ type Deps struct {
 	Scanner scan.Scanner
 	// Summarizer writes session summaries; nil turns them off.
 	Summarizer summary.Summarizer
-	Metrics    *Metrics
-	Log        *slog.Logger
+	// Sealer seals refresh tokens at rest; nil means none are stored.
+	Sealer *auth.Sealer
+	// WorkstationTokens refreshes the groups of workstations with the
+	// helpers' client; WebTokens those of web sessions with the web UI's
+	// client. Either may be nil.
+	WorkstationTokens auth.Refresher
+	WebTokens         auth.Refresher
+	Metrics           *Metrics
+	Log               *slog.Logger
 }
 
 // Server serves the API.
@@ -97,6 +104,8 @@ func (s *Server) Handler() http.Handler {
 
 	handle("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	handle("GET /readyz", s.handleReady)
+
+	s.registerListRoutes(authed)
 
 	handle("GET /api/v1/config", s.handleConfig)
 	handle("POST /api/v1/workstations", s.handleEnrol)
@@ -169,6 +178,10 @@ func (s *Server) authenticated(h func(http.ResponseWriter, *http.Request, auth.I
 }
 
 func (s *Server) identify(r *http.Request) (auth.Identity, error) {
+	// The web UI calls the API in process for the signed-in person.
+	if id, ok := auth.IdentityFrom(r.Context()); ok {
+		return id, nil
+	}
 	token, ok := auth.BearerToken(r.Header.Get("Authorization"))
 	if !ok {
 		return auth.Identity{}, auth.ErrUnauthenticated
@@ -181,7 +194,7 @@ func (s *Server) identify(r *http.Request) (auth.Identity, error) {
 		if err != nil {
 			return auth.Identity{}, err
 		}
-		return identityOf(ws), nil
+		return s.identityOf(ws), nil
 	}
 	if auth.LooksLikeJWT(token) {
 		id, err := s.ServiceAccounts.Review(r.Context(), token)
@@ -202,11 +215,16 @@ func (s *Server) identify(r *http.Request) (auth.Identity, error) {
 	if err != nil {
 		return auth.Identity{}, err
 	}
-	return identityOf(ws), nil
+	return s.identityOf(ws), nil
 }
 
-func identityOf(ws store.Workstation) auth.Identity {
-	return auth.Identity{Person: ws.Person, DisplayName: ws.DisplayName, Groups: ws.Groups, WorkstationID: ws.ID}
+// identityOf is the identity of a workstation, with its groups only while
+// they are fresh.
+func (s *Server) identityOf(ws store.Workstation) auth.Identity {
+	return auth.Identity{
+		Person: ws.Person, DisplayName: ws.DisplayName, WorkstationID: ws.ID,
+		Groups: s.cfg.Freshness().Groups(ws.Groups, ws.GroupsRefreshedAt, time.Now()),
+	}
 }
 
 func (s *Server) isAdmin(id auth.Identity) bool    { return id.Subject().InGroup(s.cfg.AdminsGroup) }

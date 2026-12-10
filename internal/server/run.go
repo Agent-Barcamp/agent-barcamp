@@ -83,7 +83,15 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 		}
 		deps.Objects = objects
 	}
+	webClient, err := cfg.identityClients(&deps)
+	if err != nil {
+		return err
+	}
 	srv := New(cfg, deps)
+	handler, err := srv.withWeb(webClient)
+	if err != nil {
+		return err
+	}
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -114,7 +122,7 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 	streams, stopStreams := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopStreams()
 	apiSrv := &http.Server{
-		Handler:           srv.Handler(),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return streams },
 	}

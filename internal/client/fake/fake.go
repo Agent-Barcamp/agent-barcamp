@@ -30,6 +30,7 @@ type Server struct {
 	config       api.ServerConfig
 	devAuth      bool
 	oidcTokens   map[string]string // access token -> person
+	enrolRefresh string            // refresh token of the last enrolment
 	workstations map[string]*workstation
 	credentials  map[string]string // credential -> workstation id
 	sessions     map[string]*api.Session
@@ -180,6 +181,13 @@ func (s *Server) AddOIDCToken(token, person string) {
 	s.mu.Lock()
 	s.oidcTokens[token] = person
 	s.mu.Unlock()
+}
+
+// EnrolRefreshToken returns the refresh token the last enrolment carried.
+func (s *Server) EnrolRefreshToken() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.enrolRefresh
 }
 
 // Enrol enrols a workstation directly and returns its credential.
@@ -384,6 +392,7 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, c caller) {
 				}
 			}
 		}
+		s.enrolRefresh = req.RefreshToken
 		id, cred := s.enrolLocked(c.person, req.Name)
 		writeJSON(w, 200, api.EnrolWorkstationResponse{WorkstationID: id, Credential: cred})
 	case r.Method == "GET" && path == "/workstations":

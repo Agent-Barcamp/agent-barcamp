@@ -110,7 +110,7 @@ func (s *Server) ownedSession(w http.ResponseWriter, r *http.Request, id auth.Id
 	if !ok {
 		return sess, false
 	}
-	if !s.owns(id, sess.Owner.Person) && !(admin && s.isAdmin(id)) {
+	if !id.Owns(sess.Owner.Person) && !(admin && s.isAdmin(id)) {
 		writeError(w, http.StatusForbidden, "forbidden", "only the owner or an administrator may do this")
 		return sess, false
 	}
@@ -295,7 +295,7 @@ func (s *Server) handleListTurns(w http.ResponseWriter, r *http.Request, id auth
 		s.fail(w, r, err)
 		return
 	}
-	owner := s.owns(id, sess.Owner.Person)
+	owner := id.Owns(sess.Owner.Person)
 	out := []api.Turn{}
 	for _, t := range stored {
 		if t.Quarantined && !owner {
@@ -347,7 +347,7 @@ func (s *Server) handleGetSummary(w http.ResponseWriter, r *http.Request, id aut
 		return
 	}
 	sum.ExpiresAt = pinUntil(sum.CreatedAt, s.cfg.SummaryRetention, pin)
-	if !s.owns(id, sess.Owner.Person) && !s.logAccess(w, r, id, "summary", map[string]string{sess.ID: sess.Owner.Person}) {
+	if !id.Owns(sess.Owner.Person) && !s.logAccess(w, r, id, "summary", map[string]string{sess.ID: sess.Owner.Person}) {
 		return
 	}
 	writeJSON(w, http.StatusOK, sum.Summary)
@@ -464,7 +464,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, id auth.Id
 	sessions := map[string]bool{}
 	hits := []api.SearchHit{}
 	read := map[string]string{}
-	query.Own = rd.owners()
+	query.Own = rd.id.Owners()
 	for scanned := 0; scanned < s.searchScan && len(hits) < limit; {
 		cands, err := s.Store.SearchCandidates(ctx, query, s.searchPage)
 		if err == nil {
@@ -485,7 +485,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, id auth.Id
 				continue
 			}
 			c.PeerContent = c.Owner.Person != id.Person
-			if c.Type != "message" && !s.owns(id, c.Owner.Person) {
+			if c.Type != "message" && !id.Owns(c.Owner.Person) {
 				read[c.SessionID] = c.Owner.Person
 			}
 			hits = append(hits, c.SearchHit)
@@ -573,7 +573,7 @@ func (s *Server) handleMyPurge(w http.ResponseWriter, r *http.Request, id auth.I
 	if !decode(w, r, &req) {
 		return
 	}
-	if req.Person != "" && !s.owns(id, req.Person) {
+	if req.Person != "" && !id.Owns(req.Person) {
 		writeError(w, http.StatusForbidden, "forbidden", "you purge only your own items")
 		return
 	}
@@ -620,7 +620,7 @@ func (s *Server) purge(w http.ResponseWriter, r *http.Request, id auth.Identity,
 		if !ok {
 			return
 		}
-		if !admin && !s.owns(id, sess.Owner.Person) {
+		if !admin && !id.Owns(sess.Owner.Person) {
 			writeError(w, http.StatusForbidden, "forbidden", "not your session")
 			return
 		}

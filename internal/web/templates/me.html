@@ -1,0 +1,73 @@
+{{define "content"}}
+{{$d := .Data}}
+<h1>Mine</h1>
+{{template "purged" $d.Purged}}
+{{if $d.Revoked}}<p class="notice" role="status">The workstation was revoked.</p>{{end}}
+
+<section aria-labelledby="ws-h">
+  <h2 id="ws-h">Workstations</h2>
+  {{if $d.Workstations}}
+  <table class="list">
+    <thead><tr><th scope="col">Name</th><th scope="col">Enrolled</th><th scope="col">Last seen</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+    <tbody>
+    {{range $d.Workstations}}
+    <tr>
+      <td>{{.Name}}</td>
+      <td><time datetime="{{iso .CreatedAt}}">{{when .CreatedAt}}</time></td>
+      <td>{{with .LastSeenAt}}<time datetime="{{iso .}}">{{when .}}</time>{{else}}never{{end}}</td>
+      <td>
+        <form method="post" action="/me/workstations/{{.ID}}/revoke" data-confirm="Revoke this workstation? Its sessions end and it must enrol again.">
+          <input type="hidden" name="csrf" value="{{$.V.CSRF}}">
+          <button type="submit" class="link danger">revoke</button>
+        </form>
+      </td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{else}}<p class="empty">No enrolled workstations.</p>{{end}}
+</section>
+
+<section aria-labelledby="sess-h">
+  <h2 id="sess-h">Recent sessions</h2>
+  {{template "sessions-table" $d.Sessions}}
+  <p><a href="/sessions?person={{$.V.ID.Person}}">All my sessions</a></p>
+</section>
+
+<section aria-labelledby="msg-h">
+  <h2 id="msg-h">Messages</h2>
+  {{range $d.Messages}}{{template "message" (msgctx . $.V.CSRF $d.Return)}}{{else}}<p class="empty">You wrote no messages that are still kept.</p>{{end}}
+  {{with $d.Older}}<nav class="pager" aria-label="Message pages"><a href="/me?before={{.}}">Older messages</a></nav>{{end}}
+</section>
+
+<section aria-labelledby="purge-h">
+  <h2 id="purge-h">Delete a time range</h2>
+  <p>Deletes everything you and your sessions wrote in the range: messages, transcript turns and summaries.</p>
+  <form class="filters" method="post" action="/me/purge" data-confirm="Delete everything you wrote in this range, for everyone? This cannot be undone.">
+    <input type="hidden" name="csrf" value="{{$.V.CSRF}}">
+    <div><label for="since">From (UTC)</label><input id="since" name="since" type="datetime-local" required></div>
+    <div><label for="until">Until (UTC)</label><input id="until" name="until" type="datetime-local" required></div>
+    <div class="actions"><button type="submit" class="danger">Delete range</button></div>
+  </form>
+</section>
+
+<section aria-labelledby="log-h">
+  <h2 id="log-h">Who read my transcripts</h2>
+  {{if $d.AccessLog}}
+  <table class="list">
+    <thead><tr><th scope="col">When</th><th scope="col">Reader</th><th scope="col">Through</th><th scope="col">Session</th></tr></thead>
+    <tbody>
+    {{range $d.AccessLog}}
+    <tr>
+      <td><time datetime="{{iso .At}}">{{when .At}}</time></td>
+      <td>{{if .Reader.DisplayName}}{{.Reader.DisplayName}}{{else}}{{.Reader.Person}}{{end}}{{with .Reader.SessionID}} <a class="agent" href="/sessions/{{.}}">agent session {{short .}}</a>{{end}}</td>
+      <td>{{.Via}}</td>
+      <td><a href="/sessions/{{.SessionID}}">{{short .SessionID}}</a></td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{with $d.OlderReads}}<nav class="pager" aria-label="Access log pages"><a href="/me?reads_before={{.}}">Older reads</a></nav>{{end}}
+  {{else}}<p class="empty">Nobody else read your transcripts.</p>{{end}}
+</section>
+{{end}}

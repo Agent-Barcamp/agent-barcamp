@@ -53,7 +53,7 @@ func Enrol(ctx context.Context, o EnrolOptions) (string, error) {
 	if o.Timeout <= 0 {
 		o.Timeout = 5 * time.Minute
 	}
-	token := ""
+	token, refreshToken := "", ""
 	if o.DevPerson != "" {
 		token = "dev:" + o.DevPerson
 	} else {
@@ -61,12 +61,12 @@ func Enrol(ctx context.Context, o EnrolOptions) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("reading the server's sign-in configuration: %w", err)
 		}
-		token, err = oidcLogin(ctx, cfg, o)
+		token, refreshToken, err = oidcLogin(ctx, cfg, o)
 		if err != nil {
 			return "", err
 		}
 	}
-	resp, err := client.New(o.Server, token).EnrolWorkstation(ctx, api.EnrolWorkstationRequest{Name: o.Name, Replace: o.Replace})
+	resp, err := client.New(o.Server, token).EnrolWorkstation(ctx, api.EnrolWorkstationRequest{Name: o.Name, Replace: o.Replace, RefreshToken: refreshToken})
 	if client.CodeOf(err) == "name_taken" {
 		return "", fmt.Errorf("another of your workstations is named %q; choose another --name or pass --replace", o.Name)
 	}
@@ -88,22 +88,23 @@ func randomString(n int) string {
 }
 
 // oidcLogin runs the authorization code flow with PKCE on a loopback
-// redirect as a public client and returns the access token.
-func oidcLogin(ctx context.Context, cfg api.ServerConfig, o EnrolOptions) (string, error) {
+// redirect as a public client and returns the access token and, if the
+// provider issued one, the refresh token.
+func oidcLogin(ctx context.Context, cfg api.ServerConfig, o EnrolOptions) (string, string, error) {
 	if cfg.OIDCIssuer == "" || cfg.OIDCClientID == "" {
-		return "", errors.New("the server names no OIDC issuer or client")
+		return "", "", errors.New("the server names no OIDC issuer or client")
 	}
 	httpClient := &http.Client{Timeout: 30 * time.Second}
 	var disc discovery
 	if err := getJSON(ctx, httpClient, strings.TrimRight(cfg.OIDCIssuer, "/")+"/.well-known/openid-configuration", &disc); err != nil {
-		return "", fmt.Errorf("OIDC discovery: %w", err)
+		return "", "", fmt.Errorf("OIDC discovery: %w", err)
 	}
 	if disc.AuthorizationEndpoint == "" || disc.TokenEndpoint == "" {
-		return "", errors.New("OIDC discovery names no authorization or token endpoint")
+		return "", "", errors.New("OIDC discovery names no authorization or token endpoint")
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer listener.Close()
 	redirect := fmt.Sprintf("http://127.0.0.1:%d/callback", listener.Addr().(*net.TCPAddr).Port)
@@ -174,12 +175,12 @@ func oidcLogin(ctx context.Context, cfg api.ServerConfig, o EnrolOptions) (strin
 	select {
 	case res = <-results:
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return "", "", ctx.Err()
 	case <-time.After(o.Timeout):
-		return "", errors.New("timed out waiting for the browser sign-in")
+		return "", "", errors.New("timed out waiting for the browser sign-in")
 	}
 	if res.err != nil {
-		return "", res.err
+		return "", "", res.err
 	}
 	form := url.Values{
 		"grant_type":    {"authorization_code"},
@@ -190,26 +191,27 @@ func oidcLogin(ctx context.Context, cfg api.ServerConfig, o EnrolOptions) (strin
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, disc.TokenEndpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("token request: %w", err)
+		return "", "", fmt.Errorf("token request: %w", err)
 	}
 	defer resp.Body.Close()
 	var tokens struct {
-		AccessToken string `json:"access_token"`
-		Error       string `json:"error"`
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		Error        string `json:"error"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&tokens); err != nil || resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("token request answered %d %s", resp.StatusCode, tokens.Error)
+		return "", "", fmt.Errorf("token request answered %d %s", resp.StatusCode, tokens.Error)
 	}
 	if tokens.AccessToken == "" {
-		return "", errors.New("the token answer holds no access token")
+		return "", "", errors.New("the token answer holds no access token")
 	}
-	return tokens.AccessToken, nil
+	return tokens.AccessToken, tokens.RefreshToken, nil
 }
 
 func getJSON(ctx context.Context, c *http.Client, u string, out any) error {

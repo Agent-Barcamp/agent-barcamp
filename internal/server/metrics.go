@@ -31,6 +31,7 @@ type Metrics struct {
 	memoryExpired     *prometheus.CounterVec
 	retractions       *prometheus.CounterVec
 	turnsRedacted     prometheus.Counter
+	groupRefreshes    *prometheus.CounterVec
 }
 
 // NewMetrics registers the metrics on a new registry.
@@ -92,11 +93,14 @@ func NewMetrics() *Metrics {
 		turnsRedacted: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "barcamp_turns_redacted_total", Help: "Turns from which a deleted message was redacted.",
 		}),
+		groupRefreshes: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "barcamp_group_refreshes_total", Help: "Refreshes of people's groups with stored refresh tokens, by holder (workstation, web) and result (ok, error).",
+		}, []string{"holder", "result"}),
 	}
 	m.registry.MustRegister(m.requests, m.duration, m.messagesPosted, m.messagesDeleted, m.streams,
 		m.eventsSent, m.retentionDeleted, m.partitionsDropped, m.tasksClosed, m.maintenance,
 		m.turnsUploaded, m.turnsDeleted, m.scans, m.summaries, m.objectDeletions, m.memoryExpired,
-		m.retractions, m.turnsRedacted,
+		m.retractions, m.turnsRedacted, m.groupRefreshes,
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	return m
 }

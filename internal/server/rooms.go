@@ -147,35 +147,32 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request, id a
 	if !ok {
 		return
 	}
-	q := r.URL.Query()
-	limit := 50
-	if v := q.Get("limit"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 {
-			writeError(w, http.StatusBadRequest, "bad_request", "limit must be a positive number")
+	limit, ok := pageLimit(w, r)
+	if !ok {
+		return
+	}
+	before, ok := beforeSeq(w, r)
+	if !ok {
+		return
+	}
+	var (
+		msgs []store.Message
+		err  error
+	)
+	if thread := r.URL.Query().Get("thread"); thread != "" {
+		if !validID(thread) {
+			writeError(w, http.StatusBadRequest, "bad_request", "thread must be a message id")
 			return
 		}
-		limit = min(n, 200)
+		msgs, err = s.Store.ListThreadMessages(r.Context(), room.ID, thread, before, limit)
+	} else {
+		msgs, err = s.Store.ListMessages(r.Context(), room.ID, before, limit)
 	}
-	var before int64
-	if v := q.Get("before"); v != "" {
-		n, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || n < 1 {
-			writeError(w, http.StatusBadRequest, "bad_request", "before must be a message seq")
-			return
-		}
-		before = n
-	}
-	msgs, err := s.Store.ListMessages(r.Context(), room.ID, before, limit)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	out := make([]api.Message, len(msgs))
-	for i, m := range msgs {
-		out[i] = m.Message
-	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, apiMessages(msgs))
 }
 
 func (s *Server) handlePresence(w http.ResponseWriter, r *http.Request, id auth.Identity) {

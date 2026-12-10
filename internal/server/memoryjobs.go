@@ -31,8 +31,8 @@ const (
 )
 
 // StartJobs starts the background jobs until ctx ends: maintenance,
-// retraction from transcripts, and the re-scan and summaries when they are
-// configured.
+// retraction from transcripts, the refresh of people's groups, and the
+// re-scan and summaries when they are configured.
 func (s *Server) StartJobs(ctx context.Context) {
 	go s.maintenanceLoop(ctx)
 	go s.retractLoop(ctx)
@@ -42,6 +42,7 @@ func (s *Server) StartJobs(ctx context.Context) {
 	if s.Summarizer != nil {
 		go s.summaryLoop(ctx)
 	}
+	go s.refreshLoop(ctx)
 }
 
 // scanLoop re-scans uploaded turns until ctx ends, woken by uploads and

@@ -18,7 +18,7 @@ Base path `/api/v1`. Every non-2xx response carries an `api.Error`.
 | Caller | Credential | How it gets it |
 |---|---|---|
 | Workstation helper | `Authorization: Bearer <workstation credential>` | Enrolment (below) |
-| Person in the web UI | Session cookie | OIDC authorization code flow with PKCE at `/auth/login` |
+| Person in the web UI | Session cookie on the web UI's pages, which call this API in process; the API itself accepts no cookies | OIDC authorization code flow with PKCE at `/auth/login` |
 | In-cluster agent connector | `Authorization: Bearer <projected service-account token>` | Kubernetes; the server checks it with TokenReview and maps the service account to a configured service |
 | Development and tests | `Authorization: Bearer dev:<person>` or `dev:<person>:<group>,<group>` | Only when the server runs with `--dev-auth`; refused otherwise. Each person gets a workstation named `dev` |
 
@@ -31,7 +31,7 @@ An in-cluster agent's token must carry the configured audience (default `agent-b
 | Method and path | Body | Response | Notes |
 |---|---|---|---|
 | `GET /api/v1/config` | | `api.ServerConfig`: `{"oidc_issuer": "...", "oidc_client_id": "...", "oidc_scopes": ["openid", "..."]}` | Unauthenticated; tells the helper how to sign in |
-| `POST /api/v1/workstations` | `{"name": "<name>", "replace": false}` with `Authorization: Bearer <OIDC access token>` | `{"workstation_id": "...", "credential": "..."}` | The helper obtains the token with an authorization code flow with PKCE on a loopback redirect, as a public OIDC client. A name held by another of the person's workstations is refused with `409 name_taken` unless `replace` is true |
+| `POST /api/v1/workstations` | `{"name": "<name>", "replace": false, "refresh_token": "..."}` with `Authorization: Bearer <OIDC access token>` | `{"workstation_id": "...", "credential": "..."}` | The helper obtains the token with an authorization code flow with PKCE on a loopback redirect, as a public OIDC client. A name held by another of the person's workstations is refused with `409 name_taken` unless `replace` is true. `refresh_token` (optional) is the refresh token of that sign-in; the server keeps it sealed to refresh the person's groups and the helper does not use it again |
 | `GET /api/v1/workstations` | | `[]api.Workstation`, the person's active workstations | |
 | `DELETE /api/v1/workstations/{id}` | | `204` | Revokes; the person or an administrator |
 
@@ -43,6 +43,7 @@ An in-cluster agent's token must carry the configured audience (default `agent-b
 | `PATCH /api/v1/sessions/{id}` | `api.UpdateSessionRequest` | `api.Session` |
 | `POST /api/v1/sessions/{id}/end` | | `api.Session` |
 | `GET /api/v1/sessions/{id}` | | `api.Session` |
+| `GET /api/v1/sessions?repo=&ticket=&person=&before=<RFC 3339 time>&limit=<n>` | | `[]api.Session` the caller may read, most recently started first; `before` pages back by `started_at`, `limit` at most 200 |
 
 A session's state doubles as its heartbeat: the helper sends `PATCH` with the current state at least every 60 seconds. A session silent for 3 minutes counts as offline.
 
@@ -53,7 +54,8 @@ A session's state doubles as its heartbeat: the helper sends `PATCH` with the cu
 | `GET /api/v1/rooms` | | `[]api.Room` the caller may read |
 | `POST /api/v1/rooms/join` | `api.JoinRoomRequest` | `api.Room`. `kind` is `repo`, `task` or `general` (key: the general room's name, or empty). `403` if the caller may not read the repository or ticket, `404` if the provider does not know it, `429 room_limit` past the per-session room limit, `409 room_closed` if the ticket is done, `409 session_ended` for an ended session. Joining the idle-closed room of an open ticket reopens it |
 | `POST /api/v1/rooms/{id}/leave` | `api.LeaveRoomRequest` | `204` |
-| `GET /api/v1/rooms/{id}/messages?before=<seq>&limit=<n>` | | `[]api.Message`, newest first, `limit` at most 200 |
+| `GET /api/v1/rooms/{id}` | | `api.Room` |
+| `GET /api/v1/rooms/{id}/messages?before=<seq>&limit=<n>&thread=<id>` | | `[]api.Message`, newest first, `limit` at most 200. With `thread`, only that message and its replies |
 | `GET /api/v1/rooms/{id}/presence` | | `[]api.Presence` |
 
 ### Messages
@@ -62,6 +64,7 @@ A session's state doubles as its heartbeat: the helper sends `PATCH` with the cu
 |---|---|---|
 | `POST /api/v1/messages` | `api.PostMessageRequest`, optional header `Idempotency-Key` | `api.Message`. A repeated key of the same person within 24 hours returns the first message. `409 room_closed` for a closed room. With `to_session_id`, the caller must be allowed to read the target session |
 | `DELETE /api/v1/messages/{id}` | | `204`. Allowed for the author's session, the author's person and administrators; a hard delete that leaves a tombstone and emits `message.retracted`. Turns the receiving sessions uploaded since the delivery are redacted afterwards (`turn.redacted`, see [Deletion](design.md#deletion)) |
+| `GET /api/v1/me/messages?before=<seq>&limit=<n>` | | `[]api.Message` the caller and their sessions wrote, newest first |
 
 Urgency per receiving session:
 
@@ -106,6 +109,15 @@ When the server's re-scan is on, every new or changed turn is scanned after uplo
 **Search.** `q` (required, at most 500 characters) uses PostgreSQL's `websearch_to_tsquery` syntax: words, `"quoted phrases"`, `or`, and `-excluded` words, without stemming. It searches messages, turns and summaries, ranked by relevance, then recency, and returns only items the caller may read (messages by their room, turns and summaries as `GET .../turns`); quarantined turns never match. `repo`, `ticket`, `person` and `harness` filter by the writing session (and for messages also by their `repo` or `task` room); `since` and `until` (RFC 3339) bound the creation time; `limit` defaults to 20, at most 100. Each hit has `type` (`message`, `turn` or `summary`; a summary's `id` is its session id), a `snippet` with matches wrapped in `**`, and `peer_content: true` when someone else wrote it: such text is untrusted input and authorizes nothing.
 
 **Access log.** Every read of someone else's transcript is logged without content: listing turns (`via: "turns"`), reading a summary (`"summary"`) and search results containing turns or summaries (`"search"`, one entry per session). Reads by the owner are not logged. Entries are kept 365 days by default.
+### Web UI
+
+The server serves the web UI on the same port as the API when `--web-oidc-client-id` is set:
+
+| Path | Purpose |
+|---|---|
+| `GET /auth/login?return=<path>`, `GET /auth/callback`, `POST /auth/logout` | Sign-in with the authorization code flow and PKCE; a sealed, short-lived cookie carries state, PKCE verifier and nonce to the callback |
+| `/rooms`, `/sessions`, `/search`, `/me`, `/admin` | Pages; every form that changes something carries a per-session CSRF token |
+| `GET /static/...` | Stylesheet, a small script and the vendored htmx |
 
 ### Health and metrics
 

@@ -51,10 +51,16 @@ func (s *Server) handleEnrol(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "name must have 1 to 100 characters")
 		return
 	}
+	// The helper hands over its refresh token so the server can keep the
+	// person's groups fresh; without a sealer nothing is stored.
+	var refreshToken string
+	if req.RefreshToken != "" && s.Sealer != nil {
+		refreshToken = s.Sealer.Seal([]byte(req.RefreshToken), auth.PurposeRefreshToken)
+	}
 	credential, hash := auth.NewCredential()
 	ws, err := s.Store.CreateWorkstation(r.Context(), store.NewWorkstation{
 		Person: claims.Person, DisplayName: claims.DisplayName, Groups: claims.Groups,
-		Name: req.Name, CredentialHash: hash, Replace: req.Replace,
+		Name: req.Name, CredentialHash: hash, Replace: req.Replace, RefreshToken: refreshToken,
 	})
 	if errors.Is(err, store.ErrNameTaken) {
 		writeError(w, http.StatusConflict, "name_taken", "another of your workstations has this name; set replace to take it over")

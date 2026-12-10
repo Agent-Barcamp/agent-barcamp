@@ -1,0 +1,7 @@
+{{define "content"}}
+{{$d := .Data}}
+<p class="crumbs"><a href="/rooms/{{$d.Room.ID}}">{{if $d.Room.Title}}{{$d.Room.Title}}{{else}}{{$d.Room.Key}}{{end}}</a></p>
+<h1>Thread</h1>
+{{range $d.Messages}}{{template "message" (msgctx . $.V.CSRF $d.Return)}}{{end}}
+{{if not $d.Room.ClosedAt}}{{template "post-form" (postctx $d.Room.ID $.V.CSRF $d.PostKey $d.Root)}}{{end}}
+{{end}}

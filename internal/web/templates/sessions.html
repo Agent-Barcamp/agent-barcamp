@@ -1,0 +1,12 @@
+{{define "content"}}
+{{$d := .Data}}
+<h1>Sessions</h1>
+<form class="filters" method="get" action="/sessions" role="search">
+  <div><label for="repo">Repository</label><input id="repo" name="repo" value="{{$d.Repo}}" placeholder="group/project"></div>
+  <div><label for="ticket">Ticket</label><input id="ticket" name="ticket" value="{{$d.Ticket}}"></div>
+  <div><label for="person">Person</label><input id="person" name="person" value="{{$d.Person}}"></div>
+  <div class="actions"><button type="submit">Filter</button> <a href="/sessions">Clear</a></div>
+</form>
+{{template "sessions-table" $d.Sessions}}
+{{with $d.Older}}<nav class="pager" aria-label="Session pages"><a href="{{.}}">Older sessions</a></nav>{{end}}
+{{end}}
