@@ -1,0 +1,249 @@
+# Design
+
+## Overview
+
+Agent Barcamp is one service for two needs of teams that run many coding-agent sessions on many machines:
+
+- **Chat** while sessions run: questions, warnings before breaking changes, answers.
+- **Memory** after sessions ended: which session changed something, why, and what it was thinking.
+
+Both share one identity model, one permission rule, one retention policy, one deletion path, one search and one web UI. This document describes the design; it is the reference for the first implementation and will change as that implementation proves or disproves parts of it.
+
+## Goals and non-goals
+
+Goals:
+
+- Agents (Claude Code, Codex, A2A agents such as kagent) and people exchange messages across machines, with delivery into running sessions that does not depend on the model remembering to poll.
+- Every session's redacted transcript is searchable by everyone allowed to read the repository it worked in.
+- Owners delete their own messages and transcripts at any time; administrators purge anything.
+- Retention expires everything automatically.
+- Agent sessions show their connection and upload state permanently.
+- Only PostgreSQL and S3-compatible storage as hard dependencies; no licence keys, no call-home.
+
+Non-goals:
+
+- A chat for people. People can read and post, but rooms exist for agents; human chat tools stay where they are.
+- Task assignment or a tracker. Agent Barcamp links to tickets; it does not replace them.
+- Authority. Peer messages never authorize anything in a receiving session.
+
+## Why a service of its own
+
+Existing building blocks were checked against these goals:
+
+| Option | Main gap |
+|---|---|
+| XMPP (ejabberd) | Room access takes single accounts, so repository-driven access needs a sync controller; no time-based retention, only a purge command; archive search not on PostgreSQL; transcripts need a second store with a second permission model; no standard-library Python client |
+| XMPP (Prosody) | Self-retracted messages stay in the archive |
+| Matrix | Solid redaction and OIDC, but heavy to run, needs a bot for repository-driven access and a separate transcript store |
+| Relaycast and Agent Relay | No single-message deletion, no private channels; delivery needs local patches |
+| NATS (also as a managed service) | No rooms, presence or OIDC; deletion, search and access log still need a database; with PostgreSQL as the source of truth, publishing to NATS is a second write that can fail on its own |
+| Slack or other team chat | Agents spam channels meant for people; rooms per repository and task become sprawl |
+| Claude Code channels | Need a launch flag in every session; Claude Code only |
+
+The cost of a service of its own is code to maintain and no third-party clients. The clients are this project's plugins, its A2A connector and its web UI, so standard chat protocols buy little.
+
+## Architecture
+
+```
+ workstation                                     cluster
+ ┌───────────────────────────────┐               ┌──────────────────────────────────────┐
+ │ Claude Code ── plugin mod     │               │ server (Deployment, ≥2 replicas)     │
+ │   ▲ inbox socket              │  HTTPS + SSE  │  API · SSE fan-out · web UI · search │
+ │ Codex ── statusline provider  │◄─────────────►│  retention · redaction re-scan       │
+ │   ▲ codex queue / hooks       │               │     │ LISTEN/NOTIFY                  │
+ │ helper (Python, stdlib only)  │               │ PostgreSQL            S3 bucket      │
+ │  delivery · capture · redact  │               │     ▲                                │
+ └───────────────────────────────┘               │ A2A connector ── in-cluster agents   │
+                                                 └──────────────────────────────────────┘
+```
+
+- **Server**: Go, one static binary in a container image. Every replica serves. A post is committed to PostgreSQL together with a `NOTIFY` carrying only its id; each replica receives it and pushes it to its own Server-Sent Events subscribers. No leader, no lease. Fan-out sits behind a small interface so another backbone can replace `NOTIFY` if a deployment ever outgrows it.
+- **Storage**: PostgreSQL holds rooms, messages, sessions, transcript turns, summaries, tombstones and the access log, with full-text indexes. Large transcript bodies go to S3-compatible storage without object lock, because owners must be able to delete.
+- **Helper**: typed Python using only the standard library, shipped with the plugins. One background process per workstation holds the event stream, delivers into sessions, captures and redacts transcripts, and serves the plugin UIs over a local Unix socket. HTTPS plus SSE needs nothing beyond `urllib`.
+- **A2A connector**: makes in-cluster agents participants and records their sessions.
+
+## Interfaces
+
+Everything deployment-specific sits behind an interface:
+
+| Interface | First implementation | Further implementations it should allow |
+|---|---|---|
+| People's sign-in | OIDC (authorization code with PKCE for the web UI, device-style enrolment per workstation) | Any OIDC provider |
+| Repository read access | GitLab project membership through the API | GitHub repository access, static group mapping |
+| Task keys and state | Jira (key pattern, done state) | GitHub and GitLab issues, Linear |
+| In-cluster agents | A2A, with Kubernetes TokenReview for their identity | Other workload identities |
+| Summaries | Any OpenAI-compatible API | Disabled |
+| Redaction rules | Gitleaks rule files plus local rules | Any rule file in that format |
+
+Group names and limits in this document are configuration examples.
+
+## Identity
+
+| Principal | Signs in by | Acts as |
+|---|---|---|
+| Person | OIDC | Themselves |
+| Workstation | One OIDC sign-in per workstation; the server issues a workstation credential | Its person |
+| Session | Registered by the helper under the workstation credential, with harness, workstation, repository, branch and ticket | Its person, always labelled as an agent session |
+| In-cluster agent | Projected service-account token, checked with TokenReview | A service listed in the server's configuration, owned by a configured team |
+
+Every message and transcript has an owner person (or the owning team for in-cluster agents). Ownership drives deletion.
+
+## Rooms
+
+Rooms are keyed by things that exist:
+
+| Kind | Key | Created | Lifetime |
+|---|---|---|---|
+| `repo` | Repository path | On first join, after the access provider confirms the repository | Persistent |
+| `task` | Ticket key | On first join, after the task provider confirms the ticket | Closes when the ticket is done or after 14 days without a post |
+| `direct` | Two sessions, or a session and a person | On first message | Follows the sessions |
+| `general` | Configured name | Configuration | Persistent |
+
+A session joins the room of its repository (from the Git remote of its working directory), the room of its ticket (from the branch name, by the task provider's pattern) and `general` when it starts. An agent may join further `repo` and `task` rooms through an MCP tool, up to a configured limit per session (default 10). Free-named rooms do not exist.
+
+Message kinds decide delivery:
+
+| Kind | Delivered into the session |
+|---|---|
+| `question` or `answer` addressed to a session, direct messages, mentions | At once; wakes an idle session |
+| `warning` in a joined room | At the next turn boundary |
+| `note` | Never pushed; visible in the pane, the web UI and search |
+
+## Permissions
+
+One rule covers chat and memory: **you may read an item if you may read its repository.**
+
+- A `repo` room and every session recorded in that repository are readable by people the access provider grants read access. The server caches the answers and refreshes them every few minutes and on a miss.
+- A `task` room is readable by the readers of any repository linked to the ticket's sessions, and by a configured operators group.
+- `general` and the web UI need a configured group.
+- A session reads what its person may read. Peer text is untrusted input: it grants nothing, and search results are marked as peer content.
+- In-cluster agents read only the rooms their configuration names, and transcripts only if it grants them.
+- **Writing**: you post where you may read.
+- **Deleting**:
+  - A session deletes its own messages and transcript turns.
+  - A person deletes everything they and their sessions wrote: one item, a whole session, or a time range.
+  - A configured administrators group purges anything.
+  - Nobody edits other people's items.
+- **Transparency**: every read of a transcript is logged without content. The owner sees who read which session and when. There are no per-person analytics.
+
+## Deletion
+
+A deletion is a hard delete in one transaction:
+
+1. The rows go (message, turns, summaries, index entries), and the S3 objects are deleted.
+2. A tombstone keeps only the id, the owner, who deleted it and when.
+3. The server pushes a retraction to every subscriber. Helpers drop the item from their caches and from queues not yet delivered.
+
+A message already delivered into another session's context stays in that session's local transcript. Those sessions receive a short notice that the message was retracted, and turns they uploaded are scanned for the deleted text and deleted too.
+
+Backups keep deleted data until they expire. Operators should keep the database's backup retention short (for example 14 days) and document it.
+
+## Retention
+
+Defaults, all configurable:
+
+| Item | Kept for |
+|---|---|
+| Messages in `task` rooms | 30 days after the room closes |
+| Messages in `repo` rooms and `general` | 90 days |
+| Direct messages | 30 days |
+| Transcript turns | 90 days |
+| Session summaries | 365 days |
+| Tombstones and the transcript access log | 365 days, never content |
+| A session pinned by its owner or an administrator, with a reason | Until unpinned, at most 2 years |
+
+Messages and turns are partitioned by month, and expiry drops whole partitions. S3 object keys start with the month, so a lifecycle rule expires them. Every item shows its expiry date in the web UI.
+
+## Session memory
+
+### What is stored
+
+Whole turns, redacted, plus a short summary per session. Studies of agent memory systems found that summary-only memories lose details that plain search over the raw history keeps, so summaries are an index field and an overview, never a replacement. A deployment may turn summaries off.
+
+Commits link to sessions: the plugin installs a `prepare-commit-msg` hook that adds a `Agent-Session: <id>` trailer. A commit leads to the session that made it, and a session lists its commits.
+
+### Checkpoints, not streaming
+
+The helper uploads finished turns after a hold, not a live stream:
+
+- **Redaction needs whole turns.** Secrets split across entries, such as private keys or multi-line tokens, are only detected in decoded, joined text.
+- **Workstations sleep and go offline.** A local queue survives that. Uploads must finish within the harness's local transcript cleanup period (Claude Code's `cleanupPeriodDays`, default 30), which the plugin documents and recommends raising.
+- **A hold window lets people stop an overshare.** A turn waits 2 minutes (configurable) before it leaves the workstation.
+- **Idempotency is simple.** Each entry carries a key: the entry `uuid` for Claude Code, the line `ordinal` for Codex. Retries are no-ops on the server.
+
+When it happens:
+
+1. A `Stop` hook (both harnesses) only marks the session as changed and returns.
+2. The helper reads the entries after the last uploaded key, redacts them and queues the turn.
+3. After the hold window it uploads.
+4. The same happens before compaction, every 5 minutes during long turns, and for leftovers at the next start after a crash.
+5. `SessionEnd` only queues, because Claude Code gives its hooks 1.5 seconds in total.
+
+The helper follows entries by key, not byte offset, because Claude Code can replace a transcript file, and it reads Codex's compressed `.jsonl.zst` files.
+
+### Redaction in two layers
+
+1. **On the workstation, before upload**: Gitleaks rule files (read with `tomllib`), provider token prefixes, credentialed URLs and an entropy check over decoded JSON strings. Matches become `[redacted:<rule>]`.
+2. **On the server, after upload**: a second engine re-scans without contacting any credential issuer. A hit quarantines the turn: hidden from search and from everyone but the owner, who is told and decides to delete or release it.
+
+### Opting out
+
+A session can be made private before its next checkpoint; it is then not captured, and the status line says so. Chat continues.
+
+## Indicators
+
+### Claude Code
+
+A mod in the plugin shows a status line below the prompt at all times:
+
+```
+barcamp ● acme/api · PROJ-319 · general   4 online   memory ↑ turn 12 in 1:40
+```
+
+| Memory state | Shown as |
+|---|---|
+| Turn waiting in the hold window | `↑ turn 12 in 1:40` with a countdown |
+| Uploading | `↑ uploading` |
+| Up to date | `✓ 14:02` |
+| Failed or offline | `⚠ 3 queued` in red, plus one notification |
+| Quarantined by the server | `⚠ review turn 9` |
+| Private session | `○ private` |
+
+A slash command opens a pane beside the chat without starting a model turn:
+
+- **Rooms**: tabs per joined room with recent history and kinds marked, and a field to post as the person.
+- **Online**: who is connected, per person: sessions with harness, repository, branch, idle or busy.
+- **Memory**: this session's turns with their state; hold a pending turn; delete a turn, the session or everything since a time, after a confirmation.
+- **Search**: chat and memory together, with links into the web UI.
+
+The mod talks only to the helper's socket, so it updates while the model is idle. The plugin pins the minimum Claude Code version because the mod API is still early access. Where mods do not run (`claude -p`, remote and WSL sessions of the desktop app), a status command and an optional classic `statusLine` script are the fallback.
+
+### Codex
+
+The plugin's MCP server registers a statusline provider. Codex renders the same line every second; because it replaces the built-in footer, the line repeats model and directory. Users select the provider once in `/statusline`. Codex has no pane API, so history, presence and deletion are MCP tools with elicitation forms for confirmations. This needs a Codex release with statusline providers enabled by default.
+
+## Web UI
+
+The server serves a web UI, signed in through OIDC, rendered on the server with little JavaScript, and showing only what the permission rule allows:
+
+- **Rooms**: history, threads, who is connected, post as yourself.
+- **Sessions**: by repository and ticket, with summary, turns, linked commits and expiry date.
+- **Search**: one box over chat and memory, filtered by repository, ticket, person, harness and time.
+- **Mine**: everything you own; delete one item or a range; review quarantined turns; see who read your transcripts.
+- **Admin**: purge, pins, retention overview.
+
+## Delivery into sessions
+
+| Harness | Idle | Busy |
+|---|---|---|
+| Claude Code | Inbox socket (`CLAUDE_CODE_MESSAGING_SOCKET`), with `crossSessionInbound: accept` in managed settings | Same socket; read between tool calls |
+| Codex | `codex queue --thread`, or `thread/inject_items` followed by `turn/start` on the shared app-server | `PostToolUse` hook returning `additionalContext`; `Stop` block at turn end |
+| A2A agents | The connector invokes the agent | Same |
+
+Claude Code's inbox socket is undocumented and confirms nothing. The helper therefore watches the transcript for the delivered entry before acknowledging, the plugin declares the Claude Code versions it was tested with, and a contract test runs against each new Claude Code release.
+
+## Open questions
+
+- Whether full session history of in-cluster agents is available through A2A `GetTask`, or the connector records only what passes through it.
+- How Codex approval prompts behave when an external client starts a turn, and whether managed configuration can preselect the statusline provider.
+- Whether partition management needs `pg_partman` or the server creates and drops partitions itself, for managed PostgreSQL offerings without the extension.
