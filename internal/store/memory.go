@@ -158,9 +158,9 @@ func (s *Store) AccessLog(ctx context.Context, owner string, before time.Time, l
 // wrote in [since, until).
 func (s *Store) MessageIDs(ctx context.Context, sessionID, person string, since, until *time.Time) ([]string, error) {
 	rows, err := s.pool.Query(ctx, `SELECT id FROM messages
-		WHERE ($1::uuid IS NOT NULL AND author_session = $1)
+		WHERE retracted_at IS NULL AND (($1::uuid IS NOT NULL AND author_session = $1)
 			OR ($1::uuid IS NULL AND author_person = $2
-				AND ($3::timestamptz IS NULL OR created_at >= $3) AND ($4::timestamptz IS NULL OR created_at < $4))
+				AND ($3::timestamptz IS NULL OR created_at >= $3) AND ($4::timestamptz IS NULL OR created_at < $4)))
 		ORDER BY created_at`, nullable(sessionID), person, since, until)
 	if err != nil {
 		return nil, err

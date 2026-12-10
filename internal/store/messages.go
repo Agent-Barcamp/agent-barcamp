@@ -134,35 +134,64 @@ func (s *Store) PostMessage(ctx context.Context, n NewMessage, deliver DeliveryF
 
 // GetMessage returns a message.
 func (s *Store) GetMessage(ctx context.Context, id string) (Message, error) {
-	return scanMessage(s.pool.QueryRow(ctx, `SELECT `+messageColumns+` FROM messages WHERE id = $1`, id))
+	return scanMessage(s.pool.QueryRow(ctx, `SELECT `+messageColumns+` FROM messages
+		WHERE id = $1 AND retracted_at IS NULL`, id))
 }
 
 // ListMessages returns up to limit messages of a room, newest first, with a
 // seq below before (0 for the newest).
 func (s *Store) ListMessages(ctx context.Context, roomID string, before int64, limit int) ([]Message, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+messageColumns+` FROM messages
-		WHERE room_id = $1 AND ($2 = 0 OR seq < $2) ORDER BY seq DESC LIMIT $3`, roomID, before, limit)
+		WHERE room_id = $1 AND retracted_at IS NULL AND ($2 = 0 OR seq < $2) ORDER BY seq DESC LIMIT $3`, roomID, before, limit)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Message, error) { return scanMessage(r) })
 }
 
-// DeleteMessage hard-deletes a message: the row, its deliveries, its
-// message.created event and its idempotency key go, a tombstone records who
-// deleted it, and a message.retracted event tells every subscriber.
+// DeleteMessage deletes a message: its deliveries, its message.created
+// event and its idempotency key go, a tombstone records who deleted it, and
+// a message.retracted event tells every subscriber. A message that reached
+// no session goes at once. One that reached sessions is hidden from every
+// read and queued for retraction from their transcripts; the retraction job
+// reads its text from the row and then hard-deletes it (see Retraction).
 func (s *Store) DeleteMessage(ctx context.Context, id, deletedBy string) error {
 	return s.tx(ctx, func(tx pgx.Tx) error {
 		var roomID, owner string
-		err := tx.QueryRow(ctx, `DELETE FROM messages WHERE id = $1 RETURNING room_id, author_person`, id).Scan(&roomID, &owner)
+		err := tx.QueryRow(ctx, `UPDATE messages SET retracted_at = now() WHERE id = $1 AND retracted_at IS NULL
+			RETURNING room_id, author_person`, id).Scan(&roomID, &owner)
 		if err != nil {
 			return notFound(err)
 		}
-		for _, q := range []string{
-			`DELETE FROM deliveries WHERE message_id = $1`,
+		var (
+			sessions  []string
+			delivered []time.Time
+		)
+		rows, err := tx.Query(ctx, `DELETE FROM deliveries WHERE message_id = $1 RETURNING session_id, created_at`, id)
+		if err != nil {
+			return err
+		}
+		var (
+			session string
+			at      time.Time
+		)
+		if _, err := pgx.ForEachRow(rows, []any{&session, &at}, func() error {
+			sessions, delivered = append(sessions, session), append(delivered, at)
+			return nil
+		}); err != nil {
+			return err
+		}
+		queries := []string{
 			`DELETE FROM events WHERE message_id = $1 AND type = 'message.created'`,
 			`DELETE FROM idempotency_keys WHERE message_id = $1`,
-		} {
+		}
+		if len(sessions) == 0 {
+			queries = append(queries, `DELETE FROM messages WHERE id = $1`)
+		} else if _, err := tx.Exec(ctx, `INSERT INTO retractions (message_id, sessions, delivered) VALUES ($1, $2, $3)`,
+			id, sessions, delivered); err != nil {
+			return err
+		}
+		for _, q := range queries {
 			if _, err := tx.Exec(ctx, q, id); err != nil {
 				return err
 			}

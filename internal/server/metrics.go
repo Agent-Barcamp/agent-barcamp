@@ -29,6 +29,8 @@ type Metrics struct {
 	summaries         *prometheus.CounterVec
 	objectDeletions   *prometheus.CounterVec
 	memoryExpired     *prometheus.CounterVec
+	retractions       *prometheus.CounterVec
+	turnsRedacted     prometheus.Counter
 }
 
 // NewMetrics registers the metrics on a new registry.
@@ -84,10 +86,17 @@ func NewMetrics() *Metrics {
 		memoryExpired: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "barcamp_retention_deleted_memory_total", Help: "Turns and summaries deleted because they expired, by item.",
 		}, []string{"item"}),
+		retractions: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "barcamp_retractions_total", Help: "Runs of jobs retracting deleted messages from transcripts by result (ok, error, abandoned).",
+		}, []string{"result"}),
+		turnsRedacted: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "barcamp_turns_redacted_total", Help: "Turns from which a deleted message was redacted.",
+		}),
 	}
 	m.registry.MustRegister(m.requests, m.duration, m.messagesPosted, m.messagesDeleted, m.streams,
 		m.eventsSent, m.retentionDeleted, m.partitionsDropped, m.tasksClosed, m.maintenance,
 		m.turnsUploaded, m.turnsDeleted, m.scans, m.summaries, m.objectDeletions, m.memoryExpired,
+		m.retractions, m.turnsRedacted,
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	return m
 }

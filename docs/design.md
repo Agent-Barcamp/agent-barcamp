@@ -134,7 +134,15 @@ A deletion is a hard delete in one transaction:
 2. A tombstone keeps only the id, the owner, who deleted it and when.
 3. The server pushes a retraction to every subscriber. Helpers drop the item from their caches and from queues not yet delivered.
 
-A message already delivered into another session's context stays in that session's local transcript. Those sessions receive a short notice that the message was retracted, and turns they uploaded are scanned for the deleted text and deleted too.
+A message already delivered into another session's context stays in that session's local transcript. Those sessions receive a short notice that the message was retracted, and the server redacts the deleted text from the turns they uploaded at or after the delivery: each match is replaced in place by `[retracted:<message id>]`, the turn's body (also in S3) and search index are rewritten, its session's summary is deleted, and `turn.redacted` tells the turn's owner. A match is the helper's frame of the message, from its `[barcamp:msg:<id>]` tag through the frame's end, and any other occurrence of the message's text, normalised (line endings as `\n`, surrounding space trimmed), as framed, or JSON-escaped. Texts shorter than 16 bytes match only through the frame.
+
+The text must be read before it is gone, but must not be copied anywhere to do so. The order is:
+
+1. The deletion's transaction hides the message row from every read instead of deleting it, deletes the deliveries, writes the tombstone, pushes the retraction, and queues a retraction job. The job names the receiving sessions and delivery times, never the text. A message that reached no session is deleted at once.
+2. A replica claims the job, reads the text from the hidden row into memory, and redacts the turns one transaction each. A turn changed by an upload meanwhile is read again.
+3. One transaction deletes the row and the job. A crash before it leaves both, and the job runs again; turns already redacted no longer match, so repeating is harmless.
+
+A failed job is retried with growing backoff. After 8 attempts (about two hours) the row is deleted anyway, so the text never outlives the deletion for long; the server logs that turns may still hold it. Turns uploaded after the job ran are redacted on upload where they carry the frame of a deleted message.
 
 Backups keep deleted data until they expire. Operators should keep the database's backup retention short (for example 14 days) and document it.
 

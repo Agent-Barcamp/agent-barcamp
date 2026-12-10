@@ -217,15 +217,9 @@ func (s *Store) UpsertTurn(ctx context.Context, up TurnUpload, bodies Bodies) (T
 		if err != nil {
 			return err
 		}
-		var key string
-		if bodies != nil {
-			if key, err = bodies.Save(ctx, createdAt, up.SessionID, up.TurnSeq, data); err != nil {
-				return err
-			}
-		}
-		var inline []byte
-		if key == "" {
-			inline = data
+		key, inline, err := saveBody(ctx, bodies, createdAt, up.SessionID, up.TurnSeq, data)
+		if err != nil {
+			return err
 		}
 		keys := make([]string, len(entries))
 		for i, e := range entries {
@@ -267,12 +261,8 @@ func (s *Store) UpsertTurn(ctx context.Context, up TurnUpload, bodies Bodies) (T
 				return err
 			}
 		}
-		if key != "" {
-			// The object is referenced now: take it off the queue of
-			// abandoned uploads.
-			if _, err := tx.Exec(ctx, `DELETE FROM object_deletions WHERE key = $1`, key); err != nil {
-				return err
-			}
+		if err := adoptObject(ctx, tx, key); err != nil {
+			return err
 		}
 		changed = true
 		return nil
@@ -485,6 +475,30 @@ func (s *Store) RetryScan(ctx context.Context, claimed Turn, backoff time.Durati
 	_, err := s.pool.Exec(ctx, `UPDATE turns SET scan_lease = now() + $4::interval
 		WHERE session_id = $1 AND turn_seq = $2 AND created_at = $3`,
 		claimed.SessionID, claimed.TurnSeq, claimed.CreatedAt, backoff)
+	return err
+}
+
+// saveBody stores a turn body through bodies and returns its object key,
+// or the body to keep inline when bodies keeps it in the database.
+func saveBody(ctx context.Context, bodies Bodies, createdAt time.Time, sessionID string, turnSeq int64,
+	data []byte) (string, []byte, error) {
+	if bodies == nil {
+		return "", data, nil
+	}
+	key, err := bodies.Save(ctx, createdAt, sessionID, turnSeq, data)
+	if err != nil || key != "" {
+		return key, nil, err
+	}
+	return "", data, nil
+}
+
+// adoptObject takes the key of an object a turn references now off the
+// queue of abandoned uploads.
+func adoptObject(ctx context.Context, tx pgx.Tx, key string) error {
+	if key == "" {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `DELETE FROM object_deletions WHERE key = $1`, key)
 	return err
 }
 
