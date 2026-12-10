@@ -1,0 +1,238 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/auth"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/store"
+)
+
+// reader decides what one caller may read, remembering the access
+// provider's answers for the duration of a request.
+type reader struct {
+	s     *Server
+	ctx   context.Context
+	id    auth.Identity
+	repos map[string]bool
+}
+
+func (s *Server) reader(ctx context.Context, id auth.Identity) *reader {
+	return &reader{s: s, ctx: ctx, id: id, repos: map[string]bool{}}
+}
+
+// repo reports whether the caller may read a repository.
+func (rd *reader) repo(repo string) (bool, error) {
+	if repo == "" {
+		return false, nil
+	}
+	if ok, cached := rd.repos[repo]; cached {
+		return ok, nil
+	}
+	ok, err := rd.s.Access.CanRead(rd.ctx, rd.id.Subject(), repo)
+	if err != nil {
+		return false, err
+	}
+	rd.repos[repo] = ok
+	return ok, nil
+}
+
+// room applies the permission rule to a room: repo rooms follow their
+// repository, task rooms the repositories linked to them plus the operators
+// group, the general room the operators group, and direct rooms their
+// participants.
+func (rd *reader) room(room store.Room) (bool, error) {
+	switch room.Kind {
+	case api.RoomRepo:
+		return rd.repo(room.Key)
+	case api.RoomTask:
+		if rd.s.isOperator(rd.id) {
+			return true, nil
+		}
+		repos, err := rd.s.Store.RoomRepos(rd.ctx, room.ID)
+		if err != nil {
+			return false, err
+		}
+		for _, repo := range repos {
+			if ok, err := rd.repo(repo); ok || err != nil {
+				return ok, err
+			}
+		}
+		return false, nil
+	case api.RoomGeneral:
+		return rd.s.isOperator(rd.id), nil
+	case api.RoomDirect:
+		people, err := rd.s.Store.DirectParticipants(rd.ctx, room.ID)
+		return slices.Contains(people, rd.id.Person), err
+	}
+	return false, nil
+}
+
+// session reports whether the caller may read a session: their own, or one
+// recorded in a repository they may read, or any for operators.
+func (rd *reader) session(sess store.Session) (bool, error) {
+	if sess.Owner.Person == rd.id.Person || rd.s.isOperator(rd.id) {
+		return true, nil
+	}
+	return rd.repo(sess.Repo)
+}
+
+// ownSession loads a session the caller acts as. Sessions act as their
+// person, so any of the person's workstations may act for it. It answers
+// the request itself when it returns false.
+func (s *Server) ownSession(w http.ResponseWriter, r *http.Request, id auth.Identity, sessionID string) (store.Session, bool) {
+	if !validID(sessionID) {
+		writeError(w, http.StatusNotFound, "not_found", "no such session")
+		return store.Session{}, false
+	}
+	sess, err := s.Store.GetSession(r.Context(), sessionID)
+	if err != nil {
+		s.fail(w, r, err)
+		return store.Session{}, false
+	}
+	if sess.Owner.Person != id.Person {
+		writeError(w, http.StatusForbidden, "forbidden", "not your session")
+		return store.Session{}, false
+	}
+	return sess, true
+}
+
+// Join refusals.
+var (
+	errForbidden = errors.New("forbidden")
+	errUnknown   = errors.New("unknown to the provider")
+)
+
+// joinRoom joins a session to the room of kind and key after checking that
+// the provider knows the key and the session's person may read the room.
+func (s *Server) joinRoom(ctx context.Context, rd *reader, sess store.Session, kind api.RoomKind, key string) (store.Room, error) {
+	var room store.Room
+	switch kind {
+	case api.RoomRepo:
+		ok, err := rd.repo(key)
+		if err != nil {
+			return room, err
+		}
+		if !ok {
+			exists, err := s.Access.RepoExists(ctx, key)
+			if err != nil {
+				return room, err
+			}
+			if !exists {
+				return room, errUnknown
+			}
+			return room, errForbidden
+		}
+		if room, err = s.Store.EnsureRoom(ctx, api.RoomRepo, key, ""); err != nil {
+			return room, err
+		}
+	case api.RoomTask:
+		var err error
+		if room, err = s.taskRoom(ctx, rd, sess, key); err != nil {
+			return room, err
+		}
+	case api.RoomGeneral:
+		if !s.isOperator(rd.id) {
+			return room, errForbidden
+		}
+		var err error
+		if room, err = s.Store.EnsureRoom(ctx, api.RoomGeneral, s.cfg.GeneralRoom, ""); err != nil {
+			return room, err
+		}
+	default:
+		return room, errUnknown
+	}
+	return room, s.Store.Join(ctx, room, sess, s.cfg.RoomLimit)
+}
+
+// taskRoom returns the open room of a ticket the session may join. A room
+// closed for idleness reopens while its ticket is not done; the room of a
+// done ticket closes.
+func (s *Server) taskRoom(ctx context.Context, rd *reader, sess store.Session, key string) (store.Room, error) {
+	task, err := s.Tasks.Lookup(ctx, key)
+	if err != nil {
+		return store.Room{}, err
+	}
+	if !task.Exists {
+		return store.Room{}, errUnknown
+	}
+	allowed := s.isOperator(rd.id)
+	if !allowed {
+		if allowed, err = rd.repo(sess.Repo); err != nil {
+			return store.Room{}, err
+		}
+	}
+	existing, err := s.Store.RoomByKey(ctx, api.RoomTask, key)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+	case err != nil:
+		return store.Room{}, err
+	case !allowed:
+		if allowed, err = rd.room(existing); err != nil {
+			return store.Room{}, err
+		}
+	}
+	if !allowed {
+		return store.Room{}, errForbidden
+	}
+	room, err := s.Store.EnsureRoom(ctx, api.RoomTask, key, "")
+	if err != nil {
+		return room, err
+	}
+	if task.Done {
+		if _, err := s.Store.CloseRoom(ctx, room.ID, s.cfg.TaskRetention); err != nil {
+			return room, err
+		}
+		return room, store.ErrRoomClosed
+	}
+	if room.ClosedAt != nil {
+		return s.Store.ReopenRoom(ctx, room.ID)
+	}
+	return room, nil
+}
+
+// autoJoin joins a newly registered session to the rooms of its repository,
+// its ticket and the general room, as far as providers and permissions
+// allow. Provider failures are logged and skipped: registration must not
+// fail because a provider is down.
+func (s *Server) autoJoin(ctx context.Context, rd *reader, sess store.Session) {
+	try := func(kind api.RoomKind, key string) {
+		if key == "" {
+			return
+		}
+		_, err := s.joinRoom(ctx, rd, sess, kind, key)
+		switch {
+		case err == nil, errors.Is(err, errForbidden), errors.Is(err, errUnknown),
+			errors.Is(err, store.ErrRoomClosed), errors.Is(err, store.ErrRoomLimit):
+		default:
+			s.Log.Warn("automatic room join failed", "session", sess.ID, "kind", kind, "key", key, "err", err)
+		}
+	}
+	try(api.RoomRepo, sess.Repo)
+	try(api.RoomTask, sess.Ticket)
+	if s.isOperator(rd.id) {
+		try(api.RoomGeneral, s.cfg.GeneralRoom)
+	}
+}
+
+// withOnline turns stored rooms into API rooms with their online counts.
+func (s *Server) withOnline(ctx context.Context, rooms []store.Room) ([]api.Room, error) {
+	ids := make([]string, len(rooms))
+	for i, r := range rooms {
+		ids[i] = r.ID
+	}
+	counts, err := s.Store.OnlineCounts(ctx, ids, time.Now().Add(-offlineAfter))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]api.Room, len(rooms))
+	for i, r := range rooms {
+		out[i] = r.Room
+		out[i].Online = counts[r.ID]
+	}
+	return out, nil
+}

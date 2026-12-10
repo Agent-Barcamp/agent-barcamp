@@ -234,3 +234,47 @@ type Error struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
+
+// ServerConfig is what a helper needs to know before enrolment, served
+// unauthenticated at GET /api/v1/config.
+type ServerConfig struct {
+	// OIDCIssuer is the issuer the helper signs in with.
+	OIDCIssuer string `json:"oidc_issuer"`
+	// OIDCClientID is the public OIDC client for the authorization code flow
+	// with PKCE on a loopback redirect.
+	OIDCClientID string `json:"oidc_client_id"`
+	// OIDCScopes are the scopes to request.
+	OIDCScopes []string `json:"oidc_scopes"`
+}
+
+// EnrolWorkstationRequest enrols a workstation under an OIDC access token.
+type EnrolWorkstationRequest struct {
+	Name string `json:"name"`
+	// Replace revokes another of the person's workstations with this name.
+	Replace bool `json:"replace,omitempty"`
+}
+
+// EnrolWorkstationResponse returns the workstation credential, once.
+type EnrolWorkstationResponse struct {
+	WorkstationID string `json:"workstation_id"`
+	Credential    string `json:"credential"`
+}
+
+// Workstation is one of a person's enrolled workstations.
+type Workstation struct {
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	CreatedAt  time.Time  `json:"created_at"`
+	LastSeenAt *time.Time `json:"last_seen_at,omitempty"`
+}
+
+// LeaveRoomRequest takes a session out of a room.
+type LeaveRoomRequest struct {
+	SessionID string `json:"session_id"`
+}
+
+// AckDeliveryRequest acknowledges that a message reached a session.
+type AckDeliveryRequest struct {
+	MessageID string `json:"message_id"`
+	SessionID string `json:"session_id"`
+}

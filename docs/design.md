@@ -152,7 +152,7 @@ Defaults, all configurable:
 | Tombstones and the transcript access log | 365 days, never content |
 | A session pinned by its owner or an administrator, with a reason | Until unpinned, at most 2 years |
 
-Messages and turns are partitioned by month, and expiry drops whole partitions. S3 object keys start with the month, so a lifecycle rule expires them. Every item shows its expiry date in the web UI.
+Messages and turns are partitioned by month. The server creates upcoming partitions itself, without `pg_partman`, so managed PostgreSQL offerings without the extension work; it deletes expired rows and drops a past month's partition once it is empty. S3 object keys start with the month, so a lifecycle rule expires them. Every item shows its expiry date in the web UI.
 
 ## Session memory
 
@@ -246,4 +246,3 @@ Claude Code's inbox socket is undocumented and confirms nothing. The helper ther
 
 - Whether full session history of in-cluster agents is available through A2A `GetTask`, or the connector records only what passes through it.
 - How Codex approval prompts behave when an external client starts a turn, and whether managed configuration can preselect the statusline provider.
-- Whether partition management needs `pg_partman` or the server creates and drops partitions itself, for managed PostgreSQL offerings without the extension.

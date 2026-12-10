@@ -1,0 +1,200 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
+)
+
+// NewMessage is a message to post.
+type NewMessage struct {
+	RoomID      string
+	Author      api.Principal
+	Kind        api.MessageKind
+	Body        string
+	ThreadID    string
+	Mentions    []string
+	ToSessionID string
+	ExpiresAt   time.Time
+	// IdempotencyKey, if set, makes a repeated post by the same person
+	// within 24 hours return the first message.
+	IdempotencyKey string
+}
+
+// Message is a stored message.
+type Message struct {
+	api.Message
+	ToSessionID string
+}
+
+const messageColumns = `id, seq, room_id, author_person, author_display, author_session, kind, body,
+	thread_id, mentions, to_session_id, created_at, expires_at`
+
+func scanMessage(row pgx.Row) (Message, error) {
+	var (
+		m                         Message
+		authorSession, thread, to *string
+	)
+	err := row.Scan(&m.ID, &m.Seq, &m.RoomID, &m.Author.Person, &m.Author.DisplayName, &authorSession,
+		&m.Kind, &m.Body, &thread, &m.Mentions, &to, &m.CreatedAt, &m.ExpiresAt)
+	if err != nil {
+		return Message{}, notFound(err)
+	}
+	m.Author.SessionID, m.ThreadID, m.ToSessionID = deref(authorSession), deref(thread), deref(to)
+	if len(m.Mentions) == 0 {
+		m.Mentions = nil
+	}
+	return m, nil
+}
+
+// DeliveryFunc decides which member sessions of a room get a new message
+// pushed, and how urgently.
+type DeliveryFunc func(room Room, members []Session, msg Message) []api.Delivery
+
+// PostMessage stores a message, its deliveries and its message.created
+// event in one transaction. It returns the existing message and true when
+// the idempotency key was used before.
+func (s *Store) PostMessage(ctx context.Context, n NewMessage, deliver DeliveryFunc) (Message, bool, error) {
+	var (
+		out      Message
+		existing string
+	)
+	err := s.tx(ctx, func(tx pgx.Tx) error {
+		var id string
+		if n.IdempotencyKey != "" {
+			err := tx.QueryRow(ctx, `INSERT INTO idempotency_keys AS k (person, key, message_id)
+				VALUES ($1, $2, gen_random_uuid())
+				ON CONFLICT (person, key) DO UPDATE SET message_id = gen_random_uuid(), created_at = now()
+					WHERE k.created_at < now() - interval '24 hours'
+				RETURNING message_id`, n.Author.Person, n.IdempotencyKey).Scan(&id)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return tx.QueryRow(ctx, `SELECT message_id FROM idempotency_keys WHERE person = $1 AND key = $2`,
+					n.Author.Person, n.IdempotencyKey).Scan(&existing)
+			}
+			if err != nil {
+				return err
+			}
+		} else if err := tx.QueryRow(ctx, `SELECT gen_random_uuid()`).Scan(&id); err != nil {
+			return err
+		}
+
+		room, err := scanRoom(tx.QueryRow(ctx, `UPDATE rooms r SET last_post_at = now()
+			WHERE r.id = $1 AND r.closed_at IS NULL RETURNING `+roomColumns, n.RoomID))
+		if errors.Is(err, ErrNotFound) {
+			if _, err := scanRoom(tx.QueryRow(ctx, `SELECT `+roomColumns+` FROM rooms r WHERE r.id = $1`, n.RoomID)); err != nil {
+				return err
+			}
+			return ErrRoomClosed
+		}
+		if err != nil {
+			return err
+		}
+
+		out, err = scanMessage(tx.QueryRow(ctx, `INSERT INTO messages
+			(id, room_id, author_person, author_display, author_session, kind, body, thread_id, mentions,
+			 to_session_id, created_at, expires_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now(), $11)
+			RETURNING `+messageColumns,
+			id, n.RoomID, n.Author.Person, n.Author.DisplayName, nullable(n.Author.SessionID), string(n.Kind),
+			n.Body, nullable(n.ThreadID), nonNil(n.Mentions), nullable(n.ToSessionID), n.ExpiresAt))
+		if err != nil {
+			return err
+		}
+		members, err := roomMembers(ctx, tx, n.RoomID, time.Time{})
+		if err != nil {
+			return err
+		}
+		deliveries := deliver(room, members, out)
+		seq, err := s.insertEvent(ctx, tx, api.Event{Type: api.EventMessageCreated, Message: &out.Message, RoomID: n.RoomID},
+			eventRef{RoomID: n.RoomID, MessageID: id})
+		if err != nil {
+			return err
+		}
+		for _, d := range deliveries {
+			if _, err := tx.Exec(ctx, `INSERT INTO deliveries (message_id, session_id, urgency, event_seq)
+				VALUES ($1, $2, $3, $4)`, id, d.SessionID, string(d.Urgency), seq); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return Message{}, false, err
+	}
+	if existing != "" {
+		m, err := s.GetMessage(ctx, existing)
+		return m, true, err
+	}
+	return out, false, nil
+}
+
+// GetMessage returns a message.
+func (s *Store) GetMessage(ctx context.Context, id string) (Message, error) {
+	return scanMessage(s.pool.QueryRow(ctx, `SELECT `+messageColumns+` FROM messages WHERE id = $1`, id))
+}
+
+// ListMessages returns up to limit messages of a room, newest first, with a
+// seq below before (0 for the newest).
+func (s *Store) ListMessages(ctx context.Context, roomID string, before int64, limit int) ([]Message, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+messageColumns+` FROM messages
+		WHERE room_id = $1 AND ($2 = 0 OR seq < $2) ORDER BY seq DESC LIMIT $3`, roomID, before, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Message, error) { return scanMessage(r) })
+}
+
+// DeleteMessage hard-deletes a message: the row, its deliveries, its
+// message.created event and its idempotency key go, a tombstone records who
+// deleted it, and a message.retracted event tells every subscriber.
+func (s *Store) DeleteMessage(ctx context.Context, id, deletedBy string) error {
+	return s.tx(ctx, func(tx pgx.Tx) error {
+		var roomID, owner string
+		err := tx.QueryRow(ctx, `DELETE FROM messages WHERE id = $1 RETURNING room_id, author_person`, id).Scan(&roomID, &owner)
+		if err != nil {
+			return notFound(err)
+		}
+		for _, q := range []string{
+			`DELETE FROM deliveries WHERE message_id = $1`,
+			`DELETE FROM events WHERE message_id = $1 AND type = 'message.created'`,
+			`DELETE FROM idempotency_keys WHERE message_id = $1`,
+		} {
+			if _, err := tx.Exec(ctx, q, id); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO tombstones (id, item_type, room_id, owner, deleted_by)
+			VALUES ($1, 'message', $2, $3, $4)`, id, roomID, owner, deletedBy); err != nil {
+			return err
+		}
+		_, err = s.insertEvent(ctx, tx, api.Event{Type: api.EventMessageRetracted, MessageID: id, RoomID: roomID},
+			eventRef{RoomID: roomID, MessageID: id})
+		return err
+	})
+}
+
+// Tombstone is what remains of a deleted item.
+type Tombstone struct {
+	ID        string
+	ItemType  string
+	RoomID    string
+	Owner     string
+	DeletedBy string
+	DeletedAt time.Time
+}
+
+// GetTombstone returns the tombstone of a deleted item.
+func (s *Store) GetTombstone(ctx context.Context, id string) (Tombstone, error) {
+	var (
+		t    Tombstone
+		room *string
+	)
+	err := s.pool.QueryRow(ctx, `SELECT id, item_type, room_id, owner, deleted_by, deleted_at FROM tombstones
+		WHERE id = $1`, id).Scan(&t.ID, &t.ItemType, &room, &t.Owner, &t.DeletedBy, &t.DeletedAt)
+	t.RoomID = deref(room)
+	return t, notFound(err)
+}

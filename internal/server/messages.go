@@ -1,0 +1,212 @@
+package server
+
+import (
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/auth"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/store"
+)
+
+// urgencies applies docs/api.md's urgency rules to the open member sessions
+// of a room, leaving out the author's session and sessions with urgency none:
+// direct messages and mentions wake, warnings arrive at the turn boundary.
+func urgencies(room store.Room, members []store.Session, msg store.Message) []api.Delivery {
+	var out []api.Delivery
+	for _, m := range members {
+		if m.ID == msg.Author.SessionID {
+			continue
+		}
+		var u api.Urgency
+		switch {
+		case room.Kind == api.RoomDirect,
+			msg.ToSessionID == m.ID && (msg.Kind == api.KindQuestion || msg.Kind == api.KindAnswer),
+			slices.Contains(msg.Mentions, m.ID):
+			u = api.UrgencyWake
+		case msg.Kind == api.KindWarning:
+			u = api.UrgencyBoundary
+		default:
+			continue
+		}
+		out = append(out, api.Delivery{SessionID: m.ID, Urgency: u})
+	}
+	return out
+}
+
+// directKey names the direct room of two participants independently of
+// who writes first.
+func directKey(a, b string) string {
+	if a > b {
+		a, b = b, a
+	}
+	return a + "|" + b
+}
+
+// expiry returns when a message posted now in a room expires. A task room's
+// messages expire a retention period after it closes; until then the
+// estimate assumes it closes for idleness.
+func (s *Server) expiry(kind api.RoomKind, now time.Time) time.Time {
+	switch kind {
+	case api.RoomDirect:
+		return now.Add(s.cfg.DirectRetention)
+	case api.RoomTask:
+		return now.Add(s.cfg.TaskIdleClose + s.cfg.TaskRetention)
+	default:
+		return now.Add(s.cfg.RepoRetention)
+	}
+}
+
+func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request, id auth.Identity) {
+	var req api.PostMessageRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	switch req.Kind {
+	case api.KindQuestion, api.KindAnswer, api.KindWarning, api.KindNote:
+	default:
+		writeError(w, http.StatusBadRequest, "bad_request", "kind must be question, answer, warning or note")
+		return
+	}
+	if strings.TrimSpace(req.Body) == "" || len(req.Body) > maxMessageBody {
+		writeError(w, http.StatusBadRequest, "bad_request", "body must be non-empty and at most 64 KiB")
+		return
+	}
+	if (req.RoomID == "") == (req.ToSessionID == "") {
+		writeError(w, http.StatusBadRequest, "bad_request", "set exactly one of room_id and to_session_id")
+		return
+	}
+	if len(req.Mentions) > 50 {
+		writeError(w, http.StatusBadRequest, "bad_request", "at most 50 mentions")
+		return
+	}
+	key := r.Header.Get("Idempotency-Key")
+	if len(key) > 200 {
+		writeError(w, http.StatusBadRequest, "bad_request", "Idempotency-Key is longer than 200 characters")
+		return
+	}
+
+	author := api.Principal{Person: id.Person, DisplayName: id.DisplayName}
+	if req.SessionID != "" {
+		sess, ok := s.ownSession(w, r, id, req.SessionID)
+		if !ok {
+			return
+		}
+		author.SessionID = sess.ID
+	}
+
+	var room store.Room
+	if req.RoomID != "" {
+		var ok bool
+		if room, ok = s.readableRoom(w, r, id, req.RoomID); !ok {
+			return
+		}
+	} else {
+		var ok bool
+		if room, ok = s.directRoom(w, r, id, author, req.ToSessionID); !ok {
+			return
+		}
+	}
+
+	if req.ThreadID != "" {
+		badThread := !validID(req.ThreadID)
+		if !badThread {
+			parent, err := s.Store.GetMessage(r.Context(), req.ThreadID)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				s.fail(w, r, err)
+				return
+			}
+			badThread = err != nil || parent.RoomID != room.ID
+		}
+		if badThread {
+			writeError(w, http.StatusBadRequest, "bad_request", "thread_id is not a message of this room")
+			return
+		}
+	}
+
+	msg, existing, err := s.Store.PostMessage(r.Context(), store.NewMessage{
+		RoomID: room.ID, Author: author, Kind: req.Kind, Body: req.Body, ThreadID: req.ThreadID,
+		Mentions: req.Mentions, ToSessionID: req.ToSessionID, ExpiresAt: s.expiry(room.Kind, time.Now()),
+		IdempotencyKey: key,
+	}, urgencies)
+	if errors.Is(err, store.ErrRoomClosed) {
+		writeError(w, http.StatusConflict, "room_closed", "the room is closed")
+		return
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if !existing {
+		s.Metrics.messagesPosted.Inc()
+	}
+	writeJSON(w, http.StatusOK, msg.Message)
+}
+
+// directRoom returns the direct room between the author (their session, or
+// themselves as a person) and a target session the author may read.
+func (s *Server) directRoom(w http.ResponseWriter, r *http.Request, id auth.Identity, author api.Principal, target string) (store.Room, bool) {
+	if !validID(target) {
+		writeError(w, http.StatusNotFound, "not_found", "no such session")
+		return store.Room{}, false
+	}
+	sess, err := s.Store.GetSession(r.Context(), target)
+	if err != nil {
+		s.fail(w, r, err)
+		return store.Room{}, false
+	}
+	ok, err := s.reader(r.Context(), id).session(sess)
+	if err != nil {
+		s.fail(w, r, err)
+		return store.Room{}, false
+	}
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found", "no such session")
+		return store.Room{}, false
+	}
+	if sess.ID == author.SessionID {
+		writeError(w, http.StatusBadRequest, "bad_request", "a session cannot message itself")
+		return store.Room{}, false
+	}
+	var room store.Room
+	if author.SessionID != "" {
+		room, err = s.Store.EnsureDirectRoom(r.Context(), directKey("session:"+author.SessionID, "session:"+sess.ID), "",
+			author.SessionID, sess.ID)
+	} else {
+		room, err = s.Store.EnsureDirectRoom(r.Context(), directKey("person:"+author.Person, "session:"+sess.ID), author.Person,
+			sess.ID)
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return store.Room{}, false
+	}
+	return room, true
+}
+
+func (s *Server) handleDeleteMessage(w http.ResponseWriter, r *http.Request, id auth.Identity) {
+	msgID := r.PathValue("id")
+	if !validID(msgID) {
+		writeError(w, http.StatusNotFound, "not_found", "no such message")
+		return
+	}
+	msg, err := s.Store.GetMessage(r.Context(), msgID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	// The author's sessions act as the author's person, so the person check
+	// covers them.
+	if msg.Author.Person != id.Person && !s.isAdmin(id) {
+		writeError(w, http.StatusForbidden, "forbidden", "only the author or an administrator deletes a message")
+		return
+	}
+	if err := s.Store.DeleteMessage(r.Context(), msgID, id.Person); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.Metrics.messagesDeleted.Inc()
+	w.WriteHeader(http.StatusNoContent)
+}

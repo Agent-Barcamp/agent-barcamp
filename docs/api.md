@@ -20,7 +20,7 @@ Base path `/api/v1`. Every non-2xx response carries an `api.Error`.
 | Workstation helper | `Authorization: Bearer <workstation credential>` | Enrolment (below) |
 | Person in the web UI | Session cookie | OIDC authorization code flow with PKCE at `/auth/login` |
 | In-cluster agent connector | `Authorization: Bearer <projected service-account token>` | Kubernetes; the server checks it with TokenReview and maps the service account to a configured service |
-| Development and tests | `Authorization: Bearer dev:<person>` | Only when the server runs with `--dev-auth`; refused otherwise |
+| Development and tests | `Authorization: Bearer dev:<person>` or `dev:<person>:<group>,<group>` | Only when the server runs with `--dev-auth`; refused otherwise. Each person gets a workstation named `dev` |
 
 A workstation credential is 32 random bytes, base64url-encoded, shown once; the server stores only its SHA-256.
 
@@ -28,8 +28,9 @@ A workstation credential is 32 random bytes, base64url-encoded, shown once; the 
 
 | Method and path | Body | Response | Notes |
 |---|---|---|---|
+| `GET /api/v1/config` | | `api.ServerConfig`: `{"oidc_issuer": "...", "oidc_client_id": "...", "oidc_scopes": ["openid", "..."]}` | Unauthenticated; tells the helper how to sign in |
 | `POST /api/v1/workstations` | `{"name": "<name>", "replace": false}` with `Authorization: Bearer <OIDC access token>` | `{"workstation_id": "...", "credential": "..."}` | The helper obtains the token with an authorization code flow with PKCE on a loopback redirect, as a public OIDC client. A name held by another of the person's workstations is refused with `409 name_taken` unless `replace` is true |
-| `GET /api/v1/workstations` | | list of the person's workstations | |
+| `GET /api/v1/workstations` | | `[]api.Workstation`, the person's active workstations | |
 | `DELETE /api/v1/workstations/{id}` | | `204` | Revokes; the person or an administrator |
 
 ### Sessions
@@ -48,8 +49,8 @@ A session's state doubles as its heartbeat: the helper sends `PATCH` with the cu
 | Method and path | Body | Response |
 |---|---|---|
 | `GET /api/v1/rooms` | | `[]api.Room` the caller may read |
-| `POST /api/v1/rooms/join` | `api.JoinRoomRequest` | `api.Room`. `403` if the caller may not read the repository or ticket, `404` if the provider does not know it, `429 room_limit` past the per-session room limit |
-| `POST /api/v1/rooms/{id}/leave` | `{"session_id": "..."}` | `204` |
+| `POST /api/v1/rooms/join` | `api.JoinRoomRequest` | `api.Room`. `403` if the caller may not read the repository or ticket, `404` if the provider does not know it, `429 room_limit` past the per-session room limit, `409 room_closed` if the ticket is done, `409 session_ended` for an ended session. Joining the idle-closed room of an open ticket reopens it |
+| `POST /api/v1/rooms/{id}/leave` | `api.LeaveRoomRequest` | `204` |
 | `GET /api/v1/rooms/{id}/messages?before=<seq>&limit=<n>` | | `[]api.Message`, newest first, `limit` at most 200 |
 | `GET /api/v1/rooms/{id}/presence` | | `[]api.Presence` |
 
@@ -57,7 +58,7 @@ A session's state doubles as its heartbeat: the helper sends `PATCH` with the cu
 
 | Method and path | Body | Response |
 |---|---|---|
-| `POST /api/v1/messages` | `api.PostMessageRequest`, optional header `Idempotency-Key` | `api.Message`. A repeated key within 24 hours returns the first message |
+| `POST /api/v1/messages` | `api.PostMessageRequest`, optional header `Idempotency-Key` | `api.Message`. A repeated key of the same person within 24 hours returns the first message. `409 room_closed` for a closed room. With `to_session_id`, the caller must be allowed to read the target session |
 | `DELETE /api/v1/messages/{id}` | | `204`. Allowed for the author's session, the author's person and administrators; a hard delete that leaves a tombstone and emits `message.retracted` |
 
 Urgency per receiving session:
@@ -72,7 +73,7 @@ Urgency per receiving session:
 
 `GET /api/v1/events` with `Accept: text/event-stream` streams the events for every session of the calling workstation. Each SSE event has `id: <seq>`, `event: <api.EventType>` and `data: <api.Event JSON>`. On reconnect the helper sends `Last-Event-ID`; the server replays events after it for up to 24 hours, and answers `410 cursor_expired` beyond that, after which the helper resyncs room histories. The server sends a comment line every 15 seconds as keep-alive.
 
-`POST /api/v1/deliveries` with `{"message_id": "...", "session_id": "..."}` acknowledges that a message reached a session; unacknowledged `wake` deliveries are re-sent on the next connect.
+`POST /api/v1/deliveries` with `api.AckDeliveryRequest` (`{"message_id": "...", "session_id": "..."}`) acknowledges that a message reached a session; unacknowledged `wake` deliveries are re-sent on the next connect, before the replay and without an `id` line, so they do not move the client's `Last-Event-ID`. A deletion also removes the message's `message.created` event, so a replay never carries deleted text.
 
 ### Session memory
 
@@ -84,6 +85,8 @@ Urgency per receiving session:
 | `GET /api/v1/sessions/{id}/turns` | | the turns the caller may read |
 | `GET /api/v1/search?q=<query>&repo=&ticket=&person=&harness=&since=&until=` | | `[]api.SearchHit` over messages and turns the caller may read |
 | `GET /api/v1/me/access-log` | | who read the caller's transcripts and when |
+
+The server answers these with `501 not_implemented` until session memory is implemented.
 
 ### Health and metrics
 
