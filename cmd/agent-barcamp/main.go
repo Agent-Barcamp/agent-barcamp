@@ -12,10 +12,10 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/Agent-Barcamp/agent-barcamp/internal/server"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/agent"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/hook"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/mcp"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/server"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/statusline"
 )
 
@@ -150,7 +150,7 @@ func runEnrol(ctx context.Context, args []string) int {
 	fs.StringVar(&o.Server, "server", "", "server URL, such as https://barcamp.example.org")
 	fs.StringVar(&o.Name, "name", "", "this workstation's name")
 	fs.BoolVar(&o.Replace, "replace", false, "replace another of your workstations with the same name")
-	fs.StringVar(&o.DevPerson, "dev-person", "", "sign in as this person on a server run with --dev-auth")
+	fs.StringVar(&o.DevPerson, "dev-person", "", "sign in as <person>[:<group>,...] on a server run with --dev-auth")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}

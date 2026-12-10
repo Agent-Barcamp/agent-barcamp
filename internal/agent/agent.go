@@ -411,6 +411,11 @@ func (a *Agent) registerWithServer(ctx context.Context, hsid, cwd string) (api.R
 	a.mu.Unlock()
 	c := a.serverClient()
 	if c == nil {
+		// an unenrolled workstation keeps no sessions, so the helper can stop
+		a.mu.Lock()
+		delete(a.st.Sessions, hsid)
+		a.persistLocked()
+		a.mu.Unlock()
 		return api.RegisterSessionResponse{}, errNotEnrolled
 	}
 	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -563,6 +568,10 @@ func (a *Agent) SetPrivate(ctx context.Context, hsid string, private bool) error
 
 var errUnknownSession = errors.New("unknown session")
 
+// orphanAfter ends a session without a known process after this long
+// without a hook.
+const orphanAfter = 24 * time.Hour
+
 // --- heartbeat ---------------------------------------------------------------
 
 func (a *Agent) heartbeatLoop(ctx context.Context) {
@@ -587,7 +596,9 @@ func (a *Agent) heartbeat(ctx context.Context) {
 	var dead []string
 	a.mu.Lock()
 	for hsid, s := range a.st.Sessions {
-		if s.PID > 0 && !PIDAlive(s.PID) {
+		// a session whose process is unknown ends after a day without a hook,
+		// in case its SessionEnd hook never ran
+		if (s.PID > 0 && !PIDAlive(s.PID)) || (s.PID == 0 && time.Since(s.LastHook) > orphanAfter) {
 			dead = append(dead, hsid)
 			continue
 		}

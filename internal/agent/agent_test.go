@@ -624,7 +624,10 @@ func TestRestartKeepsSessionsAndJournal(t *testing.T) {
 func startHelperAt(t *testing.T, srv *fake.Server, paths Paths) *testHelper {
 	t.Helper()
 	a, err := New(Config{Paths: paths, Tick: 10 * time.Millisecond, StreamMinBackoff: 10 * time.Millisecond, StreamMaxBackoff: 20 * time.Millisecond,
-		Deliverers: map[api.Harness]Deliverer{api.HarnessClaudeCode: &ClaudeDeliverer{Home: filepath.Join(filepath.Dir(paths.Socket), "claude")}}})
+		Deliverers: map[api.Harness]Deliverer{
+			api.HarnessClaudeCode: &ClaudeDeliverer{Home: filepath.Join(filepath.Dir(paths.Socket), "claude")},
+			api.HarnessCodex:      &CodexDeliverer{Command: filepath.Join(filepath.Dir(paths.Socket), "no-codex")},
+		}})
 	if err != nil {
 		t.Fatal(err)
 	}

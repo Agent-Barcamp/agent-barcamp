@@ -659,9 +659,14 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(200)
-	write := func(ev api.Event) bool {
+	write := func(ev api.Event, withID bool) bool {
 		data, _ := json.Marshal(ev)
-		if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", ev.Seq, ev.Type, data); err != nil {
+		if withID {
+			if _, err := fmt.Fprintf(w, "id: %d\n", ev.Seq); err != nil {
+				return false
+			}
+		}
+		if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, data); err != nil {
 			return false
 		}
 		if flusher != nil {
@@ -673,8 +678,10 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 	if flusher != nil {
 		flusher.Flush()
 	}
+	// like the real server, re-sent deliveries carry no id, so the client's
+	// cursor does not move back
 	for _, ev := range resend {
-		if !write(ev) {
+		if !write(ev, false) {
 			return
 		}
 	}
@@ -689,7 +696,7 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 		notify := s.notify
 		s.mu.Unlock()
 		for _, ev := range batch {
-			if !write(ev) {
+			if !write(ev, true) {
 				return
 			}
 			cursor = ev.Seq
