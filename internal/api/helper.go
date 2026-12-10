@@ -128,4 +128,7 @@ type MemoryStatus struct {
 	Queued           int         `json:"queued"`
 	LastUpload       *time.Time  `json:"last_upload"`
 	QuarantinedTurns []int64     `json:"quarantined_turns"`
+	// Warning says that queued turns approach the harness's local
+	// transcript cleanup period; empty otherwise.
+	Warning string `json:"warning,omitempty"`
 }

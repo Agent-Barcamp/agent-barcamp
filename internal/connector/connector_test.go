@@ -488,7 +488,7 @@ func TestSecretInReplyBlocked(t *testing.T) {
 	w := newWorld(t, agent, true, nil)
 	q := w.ask("which key?", "", true)
 	a := w.answer(q)
-	if strings.Contains(a.Body, key) || !strings.Contains(a.Body, "withheld") || !strings.Contains(a.Body, "aws-access-key") {
+	if strings.Contains(a.Body, key) || !strings.Contains(a.Body, "withheld") || !strings.Contains(a.Body, "credential (") {
 		t.Fatalf("answer %+v", a)
 	}
 	w.b.mu.Lock()

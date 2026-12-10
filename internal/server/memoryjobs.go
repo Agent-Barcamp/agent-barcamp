@@ -30,6 +30,18 @@ const (
 	objectBatch = 1000
 )
 
+// StartJobs starts the background jobs until ctx ends: maintenance, and
+// the re-scan and summaries when they are configured.
+func (s *Server) StartJobs(ctx context.Context) {
+	go s.maintenanceLoop(ctx)
+	if s.Scanner != nil {
+		go s.scanLoop(ctx)
+	}
+	if s.Summarizer != nil {
+		go s.summaryLoop(ctx)
+	}
+}
+
 // scanLoop re-scans uploaded turns until ctx ends, woken by uploads and
 // otherwise every scanPoll.
 func (s *Server) scanLoop(ctx context.Context) {

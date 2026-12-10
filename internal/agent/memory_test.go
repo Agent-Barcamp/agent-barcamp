@@ -24,7 +24,7 @@ func TestMemoryEndpointsAndSearch(t *testing.T) {
 	if err := h.local.Do(ctx, "GET", "/v1/turns/unknown", nil, &turns); !errors.As(err, &le) || le.Status != 404 {
 		t.Fatalf("turns of unknown session = %v", err)
 	}
-	if err := h.local.Do(ctx, "DELETE", "/v1/turns/m1/2/hold", nil, nil); !errors.As(err, &le) || le.Body.Code != "memory_off" {
+	if err := h.local.Do(ctx, "DELETE", "/v1/turns/m1/2/hold", nil, nil); !errors.As(err, &le) || le.Status != 404 {
 		t.Fatalf("release = %v", err)
 	}
 	if err := h.local.Do(ctx, "DELETE", "/v1/turns/m1?since=2026-12-10T14:00:00Z", nil, nil); err != nil {

@@ -132,6 +132,7 @@ The helper listens on a Unix socket, mode `0600`:
 | `POST /v1/sessions/{harness_session_id}/boundary` | `{"event": "post-tool-use"}` or `stop` | `api.HelperBoundaryResponse`: the framed messages a busy Codex session takes at this hook; empty text when none waits | Codex PostToolUse and Stop hooks |
 | `POST /v1/sessions/{harness_session_id}/stop` | | `204`; marks the transcript changed | Stop hook |
 | `POST /v1/sessions/{harness_session_id}/end` | | `204` | SessionEnd hook |
+| `POST /v1/sessions/{harness_session_id}/checkpoint` | | `204`; captures the running turn now | PreCompact hook |
 | `POST /v1/sessions/{harness_session_id}/private` | `{"private": true}`; `false` resumes capture from the next turn | `204` | `/barcamp private` |
 | `GET /v1/status?harness_session_id=<id>` | | status object (below) | mod, Codex statusline provider |
 | `GET /v1/rooms`, `GET /v1/rooms/{id}/messages`, `GET /v1/rooms/{id}/presence` | | as the server API | mod pane, MCP tools |
@@ -139,14 +140,16 @@ The helper listens on a Unix socket, mode `0600`:
 | `GET /v1/search?q=<query>&...` | | as the server API's `GET /api/v1/search` | mod pane, MCP tools |
 | `POST /v1/rooms/join`, `POST /v1/rooms/{id}/leave` | as the server API | as the server API | MCP tools |
 | `POST /v1/turns/{harness_session_id}/{turn_seq}/hold`, `DELETE /v1/turns/{harness_session_id}/{turn_seq}` | | `204` | mod pane |
-| `DELETE /v1/turns/{harness_session_id}/{turn_seq}/hold` | | `204`; the held turn uploads after a new hold window | mod pane |
+| `DELETE /v1/turns/{harness_session_id}/{turn_seq}/hold` | | `204`; the held turn uploads after a new hold window; a quarantined turn is released on the server | mod pane |
 | `GET /v1/turns/{harness_session_id}` | | this session's turns, oldest first (below) | mod pane, MCP tools |
 | `DELETE /v1/turns/{harness_session_id}?since=<RFC 3339 time>` | | `204`; deletes the session's turns that started at or after the time, locally and on the server | mod pane, MCP tools |
 | `DELETE /v1/sessions/{harness_session_id}/transcript` | | `204`; deletes every turn of the session, locally and on the server, and its summary | mod pane, MCP tools |
 
 `POST /v1/messages` without `session_id` posts as the person, as the web UI does.
 
-Until memory capture lands, `GET /v1/turns/{harness_session_id}` answers an empty list, holding, releasing or deleting one turn answers `501 memory_off`, and `DELETE /v1/turns/{harness_session_id}?since=` has nothing to delete.
+Deleting a turn that has not left the workstation only drops it from the local queue; an uploaded turn is deleted on the server first (`502 server_error` when that fails, and the turn stays). Holding or releasing an unknown turn answers `404`, holding an uploading or uploaded turn `409 uploading` or `409 uploaded`, releasing a turn that is not held `409 not_held`. A session made private captures nothing it writes while private, also after it is public again; turns queued before stay queued.
+
+`GET /v1/sessions/resolve?cwd=<directory>` finds the registered session whose working directory is the directory or below it, the one whose hook ran last; the commit hook uses it.
 
 Turn object of `GET /v1/turns/{harness_session_id}`, with `state` one of `pending` (in the hold window), `held`, `uploading`, `uploaded`, `failed` (queued for a retry) and `quarantined`:
 
@@ -169,7 +172,8 @@ Status object:
     "upload_in_seconds": 100,
     "queued": 0,
     "last_upload": "2026-12-10T14:02:00Z",
-    "quarantined_turns": []
+    "quarantined_turns": [],
+    "warning": "3 turns have waited 25 days to upload; the harness deletes local transcripts after 30 days"
   }
 }
 ```
@@ -186,8 +190,13 @@ The plugins call `agent-barcamp hook <harness> <event>` with the hook's JSON on 
 Both also take `UserPromptSubmit`, which marks the session busy; other events are ignored. Output:
 
 - `SessionStart` prints `additionalContext` naming the joined rooms and how peer messages are tagged.
+- Claude Code `PreCompact` captures the running turn (`POST /v1/sessions/{harness_session_id}/checkpoint`); `Stop` marks the transcript changed, and `SessionEnd` only queues what is left.
 - Codex `PostToolUse` prints `additionalContext`, and Codex `Stop` prints `{"decision": "block", "reason": ...}`, when messages wait for the session.
 
 For Claude Code, `SessionStart` passes `CLAUDE_CODE_MESSAGING_SOCKET` and `CLAUDE_CODE_MESSAGING_TOKEN` from its environment, which Claude Code sets before SessionStart hooks run. At delivery time the helper prefers Claude Code's session registry (`<config dir>/sessions/<pid>.json` names `messagingSocketPath`; `<pid>.<hash>.key` holds the inbox token for the same `procStart`), which follows a resumed session. Delivery counts only once the message's `[barcamp:msg:<id>]` tag shows in the session's transcript (Claude Code's `.jsonl`, Codex's rollout); then the helper acknowledges it to the server.
 
 `agent-barcamp statusline claude-code` reads Claude Code's status line JSON on standard input, takes `session_id` from it as the harness session id, and prints the status line from `GET /v1/status` with ANSI colours: the fallback `statusLine` command for sessions without mods. It prints the same text as the mod for the cases in `plugins/testdata/statusline.json`, as must the Codex statusline provider.
+
+`agent-barcamp hook git prepare-commit-msg <file> [source]` is git's `prepare-commit-msg` hook, installed per repository with `agent-barcamp git install-hook`. It adds an `Agent-Session: <server session id>` trailer for the session that works in the repository and leaves the message alone when no helper runs or no session matches.
+
+The helper follows the memory events on its event stream: `turn.quarantined` marks the turn quarantined, `turn.released` marks it uploaded again, and `turn.deleted` drops the turn (without `turn_seq`, every turn of the session) from the local queue. Because the server keeps the first content of an entry key, a turn whose uploaded entries change (a running turn uploaded at a checkpoint, where a secret only shows once later records join it) is deleted on the server and uploaded again; the helper ignores the `turn.deleted` its own replacement causes.

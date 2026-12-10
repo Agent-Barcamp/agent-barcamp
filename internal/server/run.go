@@ -125,13 +125,7 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 	errc := make(chan error, 2)
 	go func() { errc <- apiSrv.Serve(apiLn) }()
 	go func() { errc <- metricsSrv.Serve(metricsLn) }()
-	go srv.maintenanceLoop(ctx)
-	if scanner != nil {
-		go srv.scanLoop(ctx)
-	}
-	if summarizer != nil {
-		go srv.summaryLoop(ctx)
-	}
+	srv.StartJobs(ctx)
 	log.Info("serving", "listen", apiLn.Addr().String(), "metrics", metricsLn.Addr().String())
 
 	var serveErr error

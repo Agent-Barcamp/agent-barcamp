@@ -176,7 +176,7 @@ func TestStatuslineResource(t *testing.T) {
 		t.Fatalf("contents = %+v", res.Contents)
 	}
 	text := res.Contents[0].Text
-	for _, want := range []string{`"type":"row"`, ` general`, `memory `, `"off"`, `gpt-x · api`, `"preserveWhitespace":true`} {
+	for _, want := range []string{`"type":"row"`, ` general`, `memory `, `"✓"`, `gpt-x · api`, `"preserveWhitespace":true`} {
 		if !strings.Contains(text, want) {
 			t.Errorf("tree lacks %s: %s", want, text)
 		}

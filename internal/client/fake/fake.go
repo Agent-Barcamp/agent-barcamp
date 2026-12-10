@@ -52,6 +52,77 @@ type Server struct {
 	notify       chan struct{}
 
 	transcriptDeletes []string
+	turns             map[string]map[int64]*api.UploadTurnRequest // session id -> turn seq -> turn
+	uploads           []TurnUpload
+	turnDeletes       []TurnUpload
+	uploadFailure     int
+	quarantined       map[string]bool // session id/turn seq
+}
+
+// TurnUpload records one PUT or DELETE of a turn.
+type TurnUpload struct {
+	SessionID string
+	TurnSeq   int64
+	Entries   int
+}
+
+// FailUploads makes PUT and DELETE of turns answer status; 0 restores
+// normal answers.
+func (s *Server) FailUploads(status int) { s.mu.Lock(); s.uploadFailure = status; s.mu.Unlock() }
+
+// Uploads returns every accepted turn upload in order.
+func (s *Server) Uploads() []TurnUpload {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.uploads)
+}
+
+// TurnDeletes returns every accepted turn deletion in order.
+func (s *Server) TurnDeletes() []TurnUpload {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.turnDeletes)
+}
+
+// Turns returns a session's stored turns, oldest first, with their entries
+// merged by key as the real server does.
+func (s *Server) Turns(sessionID string) []api.UploadTurnRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.turnsLocked(sessionID)
+}
+
+func (s *Server) turnsLocked(sessionID string) []api.UploadTurnRequest {
+	out := []api.UploadTurnRequest{}
+	for _, t := range s.turns[sessionID] {
+		c := *t
+		c.Entries = slices.Clone(t.Entries)
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].TurnSeq < out[j].TurnSeq })
+	return out
+}
+
+// Quarantine marks a turn as quarantined by the server's second scan and
+// tells the owner's helpers.
+func (s *Server) Quarantine(sessionID string, turnSeq int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.quarantined[sessionID+"/"+strconv.FormatInt(turnSeq, 10)] = true
+	s.emitLocked(api.Event{Type: api.EventTurnQuarantined, At: time.Now().UTC(), SessionID: sessionID, TurnSeq: turnSeq})
+}
+
+// DeleteTurn deletes a turn, or with turnSeq 0 the whole transcript, as the
+// owner in the web UI would, and tells the owner's helpers.
+func (s *Server) DeleteTurn(sessionID string, turnSeq int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if turnSeq == 0 {
+		delete(s.turns, sessionID)
+	} else {
+		delete(s.turns[sessionID], turnSeq)
+	}
+	s.emitLocked(api.Event{Type: api.EventTurnDeleted, At: time.Now().UTC(), SessionID: sessionID, TurnSeq: turnSeq})
 }
 
 // TranscriptDeletes returns the sessions whose transcript was deleted.
@@ -87,6 +158,8 @@ func New(t testing.TB) *Server {
 		idempotency:  map[string]api.Message{},
 		acked:        map[string]bool{},
 		updates:      map[string]int{},
+		turns:        map[string]map[int64]*api.UploadTurnRequest{},
+		quarantined:  map[string]bool{},
 		subs:         map[*subscriber]struct{}{},
 		notify:       make(chan struct{}),
 	}
@@ -476,7 +549,26 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, c caller) {
 			return
 		}
 		s.transcriptDeletes = append(s.transcriptDeletes, parts[1])
+		delete(s.turns, parts[1])
 		w.WriteHeader(204)
+	case len(parts) == 3 && parts[0] == "sessions" && parts[2] == "turns" && r.Method == "GET":
+		if _, ok := s.sessions[parts[1]]; !ok {
+			writeError(w, 404, "not_found", "no such session")
+			return
+		}
+		writeJSON(w, 200, s.turnsLocked(parts[1]))
+	case len(parts) == 5 && parts[0] == "sessions" && parts[2] == "turns" && parts[4] == "release" && r.Method == "POST":
+		seq, _ := strconv.ParseInt(parts[3], 10, 64)
+		key := parts[1] + "/" + parts[3]
+		if !s.quarantined[key] {
+			writeError(w, 409, "not_quarantined", "the turn is not quarantined")
+			return
+		}
+		delete(s.quarantined, key)
+		s.emitLocked(api.Event{Type: api.EventTurnReleased, At: time.Now().UTC(), SessionID: parts[1], TurnSeq: seq})
+		w.WriteHeader(204)
+	case len(parts) == 4 && parts[0] == "sessions" && parts[2] == "turns" && (r.Method == "PUT" || r.Method == "DELETE"):
+		s.turnLocked(w, r, c, parts[1], parts[3])
 	case r.Method == "POST" && path == "/deliveries":
 		var ack api.AckDeliveryRequest
 		if decode(r, &ack) != nil {
@@ -489,6 +581,55 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, c caller) {
 	default:
 		writeError(w, 404, "not_found", r.Method+" "+path)
 	}
+}
+
+func (s *Server) turnLocked(w http.ResponseWriter, r *http.Request, c caller, sessionID, seqText string) {
+	seq, err := strconv.ParseInt(seqText, 10, 64)
+	if err != nil || seq <= 0 {
+		writeError(w, 400, "bad_request", "bad turn_seq")
+		return
+	}
+	if _, ok := s.sessions[sessionID]; !ok {
+		writeError(w, 404, "not_found", "no such session")
+		return
+	}
+	if s.sessionWS[sessionID] != c.ws {
+		writeError(w, 403, "forbidden", "not your session")
+		return
+	}
+	if s.uploadFailure != 0 {
+		writeError(w, s.uploadFailure, "unavailable", "uploads fail on purpose")
+		return
+	}
+	if r.Method == "DELETE" {
+		delete(s.turns[sessionID], seq)
+		s.turnDeletes = append(s.turnDeletes, TurnUpload{SessionID: sessionID, TurnSeq: seq})
+		s.emitLocked(api.Event{Type: api.EventTurnDeleted, At: time.Now().UTC(), SessionID: sessionID, TurnSeq: seq})
+		w.WriteHeader(204)
+		return
+	}
+	var req api.UploadTurnRequest
+	if decode(r, &req) != nil || req.TurnSeq != seq {
+		writeError(w, 400, "bad_request", "body must carry the path's turn_seq")
+		return
+	}
+	if s.turns[sessionID] == nil {
+		s.turns[sessionID] = map[int64]*api.UploadTurnRequest{}
+	}
+	t, ok := s.turns[sessionID][seq]
+	if !ok {
+		t = &api.UploadTurnRequest{TurnSeq: seq}
+		s.turns[sessionID][seq] = t
+	}
+	// idempotent by entry key, as the real server: a key the turn holds
+	// keeps its first content
+	for _, e := range req.Entries {
+		if !slices.ContainsFunc(t.Entries, func(o api.TranscriptEntry) bool { return o.Key == e.Key }) {
+			t.Entries = append(t.Entries, e)
+		}
+	}
+	s.uploads = append(s.uploads, TurnUpload{SessionID: sessionID, TurnSeq: seq, Entries: len(req.Entries)})
+	w.WriteHeader(204)
 }
 
 func (s *Server) registerLocked(wsID string, req api.RegisterSessionRequest) (api.RegisterSessionResponse, error) {

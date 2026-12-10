@@ -134,6 +134,32 @@ Claude Code does not run mods with `claude -p`, in remote and WSL sessions of th
 !!! warning
     Claude Code runs one `statusLine` command per session. If you already use one, call `bin/statusline` from your own script and print its line below yours, instead of replacing it.
 
+## Link commits to sessions
+
+A commit trailer leads from a commit to the session that made it, and lets the session list its commits. Install the hook once per repository:
+
+```
+cd <repository>
+<plugin folder>/bin/agent-barcamp git install-hook
+```
+
+The hook runs `agent-barcamp hook git prepare-commit-msg` on every commit. When the helper runs a session whose working directory is in the repository, it adds the trailer for the session whose hook ran last:
+
+```
+fix(auth): refresh the session cookie
+
+Agent-Session: 6f1c2a90-1d4e-4c51-9a63-7c0b8e2f4d11
+```
+
+Amending in the same session does not add it twice. Without a running helper or a matching session, the message stays as it is, and a failing hook never blocks the commit.
+
+!!! note
+    An existing `prepare-commit-msg` hook moves to `prepare-commit-msg.local` and keeps running first, with the same arguments. Running `install-hook` again only replaces the Agent Barcamp part. The hook goes where `git rev-parse --git-path hooks` points, so it follows `core.hooksPath`.
+
+## Redaction on the workstation
+
+The helper removes secrets from every turn before it is queued: Betterleaks' rules, provider token prefixes, credentialed URLs, private key blocks and an entropy check, applied to the whole turn so a secret split across tool results is caught. Matches become `[redacted:<rule>]`. To add rules of your own, put a Gitleaks-format rule file at `redact.toml` in the helper's configuration folder (`~/.config/agent-barcamp/` on Linux, `~/Library/Application Support/agent-barcamp/` on macOS) and restart the helper. If the file cannot be read, the helper captures nothing and the status line shows `memory off`.
+
 ## Troubleshooting
 
 | Symptom | Check |
