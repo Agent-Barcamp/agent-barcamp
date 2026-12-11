@@ -57,11 +57,17 @@ func (s *Store) ClaimSummary(ctx context.Context, endedBefore, silentBefore time
 	return sess, err == nil, err
 }
 
-// FinishSummary stores the summary of a claimed session. A summary deleted
-// meanwhile (the turns it came from were deleted) is not written.
+// FinishSummary stores the summary of a claimed session, indexed with its
+// session's repository and ticket. A summary deleted meanwhile (the turns
+// it came from were deleted) is not written.
 func (s *Store) FinishSummary(ctx context.Context, sessionID, text, model string) error {
-	_, err := s.pool.Exec(ctx, `UPDATE summaries SET state = 'done', text = $2, model = $3, created_at = now(),
-		claimed_until = NULL WHERE session_id = $1 AND state = 'pending'`, sessionID, text, model)
+	c, err := sessionContext(ctx, s.pool, sessionID)
+	if err != nil {
+		return err
+	}
+	_, err = s.pool.Exec(ctx, `UPDATE summaries SET state = 'done', text = $2, model = $3, created_at = now(),
+		claimed_until = NULL, terms_tsv = to_tsvector('simple', $4) WHERE session_id = $1 AND state = 'pending'`,
+		sessionID, text, model, contextTerms(c, text))
 	return err
 }
 
@@ -196,7 +202,9 @@ func (s *Store) DeleteExpiredTurns(ctx context.Context, olderThan time.Time) (in
 					WHERE x.created_at < $1
 						AND NOT EXISTS (SELECT 1 FROM pins p WHERE p.session_id = x.session_id AND p.until > now())
 					LIMIT $2)
-				RETURNING t.body_key),
+				RETURNING t.session_id, t.turn_seq, t.created_at, t.body_key),
+			c AS (DELETE FROM turn_chunks k USING d
+				WHERE k.session_id = d.session_id AND k.turn_seq = d.turn_seq AND k.created_at = d.created_at),
 			q AS (INSERT INTO object_deletions (key) SELECT body_key FROM d WHERE body_key IS NOT NULL
 				ON CONFLICT (key) DO UPDATE SET not_before = now())
 			SELECT count(*) FROM d`, olderThan, retentionBatch).Scan(&n)
@@ -221,15 +229,17 @@ func (s *Store) DeleteExpiredSummaries(ctx context.Context, olderThan time.Time)
 	return tag.RowsAffected(), nil
 }
 
-// PruneMemory removes access-log entries older than accessLogAge, ended
-// pins and the summarizer's usage of past months.
-func (s *Store) PruneMemory(ctx context.Context, accessLogAge time.Duration) error {
+// PruneMemory removes access-log entries older than accessLogAge, logged
+// searches older than searchLogAge, ended pins and the summarizer's usage
+// of past months.
+func (s *Store) PruneMemory(ctx context.Context, accessLogAge, searchLogAge time.Duration) error {
 	return s.tx(ctx, func(tx pgx.Tx) error {
 		for _, q := range []struct {
 			sql  string
 			args []any
 		}{
 			{`DELETE FROM access_log WHERE at < now() - $1::interval`, []any{accessLogAge}},
+			{`DELETE FROM search_log WHERE at < now() - $1::interval`, []any{searchLogAge}},
 			{`DELETE FROM pins WHERE until < now()`, nil},
 			{`DELETE FROM summarizer_usage WHERE day < current_date - 31`, nil},
 		} {

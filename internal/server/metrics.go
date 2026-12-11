@@ -32,6 +32,9 @@ type Metrics struct {
 	retractions       *prometheus.CounterVec
 	turnsRedacted     prometheus.Counter
 	groupRefreshes    *prometheus.CounterVec
+	searchDuration    *prometheus.HistogramVec
+	searchOpens       prometheus.Counter
+	searchIndexed     prometheus.Counter
 }
 
 // NewMetrics registers the metrics on a new registry.
@@ -96,11 +99,21 @@ func NewMetrics() *Metrics {
 		groupRefreshes: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "barcamp_group_refreshes_total", Help: "Refreshes of people's groups with stored refresh tokens, by holder (workstation, web) and result (ok, error).",
 		}, []string{"holder", "result"}),
+		searchDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name: "barcamp_search_duration_seconds", Help: "Search duration, by whether hits matching only some words were added (relaxed).",
+			Buckets: []float64{.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10},
+		}, []string{"relaxed"}),
+		searchOpens: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "barcamp_search_opens_total", Help: "Reads of a session or chunk that followed a search returning it.",
+		}),
+		searchIndexed: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "barcamp_search_backlog_indexed_total", Help: "Turns, messages and summaries from before chunked search indexed by the background job.",
+		}),
 	}
 	m.registry.MustRegister(m.requests, m.duration, m.messagesPosted, m.messagesDeleted, m.streams,
 		m.eventsSent, m.retentionDeleted, m.partitionsDropped, m.tasksClosed, m.maintenance,
 		m.turnsUploaded, m.turnsDeleted, m.scans, m.summaries, m.objectDeletions, m.memoryExpired,
-		m.retractions, m.turnsRedacted, m.groupRefreshes,
+		m.retractions, m.turnsRedacted, m.groupRefreshes, m.searchDuration, m.searchOpens, m.searchIndexed,
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	return m
 }

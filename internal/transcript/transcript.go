@@ -284,9 +284,16 @@ func Cut(s string, max int) (string, int) {
 	if len(s) <= max {
 		return s, 0
 	}
-	n := max
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
+	n := RuneStart(s, max)
 	return s[:n], len(s) - n
+}
+
+// RuneStart returns the byte offset of the character at or before byte i
+// of s, or len(s) for i past the end.
+func RuneStart(s string, i int) int {
+	i = min(i, len(s))
+	for i > 0 && i < len(s) && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return i
 }

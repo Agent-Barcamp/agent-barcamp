@@ -359,6 +359,7 @@ func (s *Server) handleListTurns(w http.ResponseWriter, r *http.Request, id auth
 			return
 		}
 	}
+	s.noteSearchOpen(ctx, id, r.URL.Query().Get("chunk"), sess.ID)
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -479,116 +480,6 @@ func queryLimit(w http.ResponseWriter, r *http.Request, def, max int) (int, bool
 	return n, true
 }
 
-func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, id auth.Identity) {
-	q := r.URL.Query()
-	query := store.SearchQuery{
-		Q: strings.TrimSpace(q.Get("q")), Repo: strings.Trim(q.Get("repo"), "/"),
-		Person: q.Get("person"), Harness: q.Get("harness"),
-	}
-	if query.Q == "" || len(query.Q) > 500 {
-		writeError(w, http.StatusBadRequest, "bad_request", "q must be non-empty and at most 500 characters")
-		return
-	}
-	var ok bool
-	if query.Attributes, ok = attributeParams(w, r); !ok {
-		return
-	}
-	if query.Since, ok = queryTime(w, r, "since"); !ok {
-		return
-	}
-	if query.Until, ok = queryTime(w, r, "until"); !ok {
-		return
-	}
-	limit, ok := queryLimit(w, r, 20, 100)
-	if !ok {
-		return
-	}
-	ctx := r.Context()
-	rd := s.reader(ctx, id)
-	rooms := map[string]bool{}
-	sessions := map[string]bool{}
-	hits := []api.SearchHit{}
-	read := map[string]string{}
-	query.Own = rd.id.Owners()
-	for scanned := 0; scanned < s.searchScan && len(hits) < limit; {
-		cands, err := s.Store.SearchCandidates(ctx, query, s.searchPage)
-		if err == nil {
-			err = rd.prefetch(candidateRepos(cands))
-		}
-		if err != nil {
-			s.fail(w, r, err)
-			return
-		}
-		scanned += len(cands)
-		for _, c := range cands {
-			allowed, err := s.mayReadHit(rd, c, rooms, sessions)
-			if err != nil {
-				s.fail(w, r, err)
-				return
-			}
-			if !allowed {
-				continue
-			}
-			c.PeerContent = c.Owner.Person != id.Person
-			if c.Type != "message" && !id.Owns(c.Owner.Person) {
-				read[c.SessionID] = c.Owner.Person
-			}
-			hits = append(hits, c.SearchHit)
-			if len(hits) == limit {
-				break
-			}
-		}
-		if len(cands) < s.searchPage {
-			break
-		}
-		// Later pages skip the repositories found unreadable, so that one
-		// busy repository cannot use up the scan limit.
-		query.After, query.SkipRepos = &cands[len(cands)-1], rd.unreadable()
-	}
-	if err := s.Store.Snippets(ctx, query.Q, hits); err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	if !s.logAccess(w, r, id, "search", read) {
-		return
-	}
-	writeJSON(w, http.StatusOK, hits)
-}
-
-// candidateRepos lists the repositories whose permission decides search
-// candidates: those of repo rooms for messages, of sessions for the rest.
-func candidateRepos(cands []store.SearchCandidate) []string {
-	out := make([]string, 0, len(cands))
-	for _, c := range cands {
-		switch {
-		case c.Type != "message":
-			out = append(out, c.Repo)
-		case c.Room.Kind == api.RoomRepo:
-			out = append(out, c.Room.Key)
-		}
-	}
-	return out
-}
-
-// mayReadHit applies the permission rule to a search candidate, caching
-// the answers per room and session.
-func (s *Server) mayReadHit(rd *reader, c store.SearchCandidate, rooms, sessions map[string]bool) (bool, error) {
-	if c.Type == "message" {
-		if ok, cached := rooms[c.RoomID]; cached {
-			return ok, nil
-		}
-		ok, err := rd.room(c.Room)
-		rooms[c.RoomID] = ok
-		return ok, err
-	}
-	if ok, cached := sessions[c.SessionID]; cached {
-		return ok, nil
-	}
-	ok, err := rd.transcript(store.Session{Session: api.Session{ID: c.SessionID, Owner: c.Owner, Repo: c.Repo}})
-	sessions[c.SessionID] = ok
-	return ok, err
-}
-
 func (s *Server) handleAccessLog(w http.ResponseWriter, r *http.Request, id auth.Identity) {
 	before, ok := queryTime(w, r, "before")
 	if !ok {
@@ -674,6 +565,9 @@ func (s *Server) purge(w http.ResponseWriter, r *http.Request, id auth.Identity,
 		f = store.TurnFilter{Person: req.Person, Since: req.Since, Until: req.Until}
 	}
 	d, err := s.Store.DeleteTurns(ctx, f, id.Person)
+	if err == nil {
+		err = s.Store.DeleteSearchLog(ctx, req.SessionID, req.Person, req.Since, req.Until)
+	}
 	if err != nil {
 		s.fail(w, r, err)
 		return

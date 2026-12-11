@@ -2,19 +2,58 @@ package store
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/textsearch"
+)
+
+// Ranking of search.
+const (
+	// searchCap is how many of the newest matches of each kind (messages,
+	// chunks, turns not chunked yet, summaries) are ranked, so that the
+	// cost of a search does not grow with the number of matches.
+	searchCap = 1000
+	// rankNorm is ts_rank_cd's normalization: divide by 1 + the log of
+	// the document's length, so that long tool output does not win on
+	// term counts alone.
+	rankNorm = 1
+	// rrfK is the constant of reciprocal rank fusion.
+	rrfK = 60
+	// snippetRunes is the length of a snippet.
+	snippetRunes = 280
+)
+
+// Weights of ts_rank_cd as {D, C, B, A}. Chunks weigh their context (A)
+// above prompts and assistant text (B), tool calls (C) and tool output
+// (D). Messages and summaries carry no weights, which reads as D: they
+// rank like prose.
+const (
+	chunkWeights = `'{0.1, 0.2, 0.4, 1.0}'::real[]`
+	proseWeights = `'{0.4, 0.2, 0.4, 1.0}'::real[]`
+	// turnWeights rank turns that are not chunked yet, whose text mixes
+	// prose and tool output.
+	turnWeights = `'{0.2, 0.2, 0.4, 1.0}'::real[]`
 )
 
 // SearchQuery is a full-text query over messages, turns and summaries with
-// optional filters. Q uses websearch_to_tsquery syntax: words, "phrases",
-// or, and -excluded words.
+// optional filters.
 type SearchQuery struct {
-	Q    string
-	Repo string
+	// TSQuery is the query as to_tsquery text (textsearch.Query.TSQuery).
+	TSQuery string
+	// Clauses, set for a relaxed query, are the to_tsquery texts of its
+	// clauses (textsearch.Query.Clauses): items matching more rank first.
+	Clauses []string
+	// Fragments are identifier fragments that the trigram index looks for
+	// in chunks, when it is enabled (textsearch.Query.Fragments).
+	Fragments []string
+	Repo      string
 	// Attributes filter by the writing session (attributeMatch).
 	Attributes []api.AttributeFilter
 	Person     string
@@ -37,70 +76,221 @@ type SearchQuery struct {
 // messages carry their room.
 type SearchCandidate struct {
 	api.SearchHit
+	// Key is unique among candidates: the chunk id of a chunk, otherwise
+	// the item's id.
+	Key string
 	// Room is set for messages.
 	Room Room
-	Rank float32
+	Rank float64
+}
+
+// searchColumns are the columns every leg of a search returns.
+const searchColumns = `type, key, id, session_id, room_id, kind, room_key, direct_person, repo, harness,
+	person, display, turn_seq, at`
+
+// sessionFilters are the conditions on a session's items, each " AND ..."
+// and only for the filters set, so that the planner estimates and prunes
+// from the statement itself. p is the alias of the table that holds the
+// item's person, t of the one that holds its created_at, and the session
+// is s.
+func sessionFilters(p, t string, q SearchQuery) string {
+	var f string
+	if q.Repo != "" {
+		f += " AND s.repo = @repo"
+	}
+	if len(q.Attributes) > 0 {
+		f += " AND " + attributeMatch("s", "@attributes", "@own")
+	}
+	if q.Person != "" {
+		f += " AND " + p + ".person = @person"
+	}
+	if q.Harness != "" {
+		f += " AND s.harness = @harness"
+	}
+	if len(q.SkipRepos) > 0 {
+		f += " AND NOT (s.repo = ANY(@skip) AND " + p + ".person <> ALL(@own))"
+	}
+	return f + timeFilters(t, q)
+}
+
+// messageFilters are the conditions on messages like sessionFilters: by
+// their repo room or writing session, and without the repo rooms skipped.
+func messageFilters(q SearchQuery) string {
+	var f string
+	if q.Repo != "" {
+		f += " AND ((r.kind = 'repo' AND r.key = @repo) OR s.repo = @repo)"
+	}
+	if len(q.Attributes) > 0 {
+		f += " AND s.id IS NOT NULL AND " + attributeMatch("s", "@attributes", "@own")
+	}
+	if q.Person != "" {
+		f += " AND m.author_person = @person"
+	}
+	if q.Harness != "" {
+		f += " AND s.harness = @harness"
+	}
+	if len(q.SkipRepos) > 0 {
+		f += " AND NOT (r.kind = 'repo' AND r.key = ANY(@skip))"
+	}
+	return f + timeFilters("m", q)
+}
+
+// timeFilters bound created_at only when asked, so that the planner
+// prunes partitions from the statement itself.
+func timeFilters(t string, q SearchQuery) string {
+	var f string
+	if q.Since != nil {
+		f += " AND " + t + ".created_at >= @since"
+	}
+	if q.Until != nil {
+		f += " AND " + t + ".created_at < @until"
+	}
+	return f
+}
+
+// chunkLeg selects the searchCap newest matching chunks, then drops those
+// of quarantined turns; match is the condition on c, extra the columns
+// besides searchColumns. Turns are joined only to the capped chunks:
+// joined before, the planner misjudges how many rows the join keeps.
+func chunkLeg(q SearchQuery, match, extra string) string {
+	return `SELECT 'turn' AS type,
+			c.session_id::text || '/' || c.turn_seq || '/' || c.part ||
+				CASE WHEN c.part_byte > 0 THEN '@' || c.part_byte ELSE '' END AS key,
+			t.id::text AS id, c.session_id::text AS session_id, '' AS room_id, '' AS kind, '' AS room_key,
+			'' AS direct_person, c.repo, c.harness, c.person, c.display, c.turn_seq,
+			c.created_at AS at, ` + extra + `
+		FROM (SELECT c.*, s.repo, s.harness, s.person, s.display_name AS display
+			FROM turn_chunks c JOIN sessions s ON s.id = c.session_id
+			WHERE ` + match + sessionFilters("s", "c", q) + `
+			ORDER BY c.created_at DESC LIMIT @cap) c
+		JOIN turns t ON t.session_id = c.session_id AND t.turn_seq = c.turn_seq AND t.created_at = c.created_at
+		WHERE t.scan_state <> 'hit'`
+}
+
+// ftsLegs select the full-text matches of each kind, newest first, at
+// most searchCap each, with their tsvector and which weights rank them.
+func ftsLegs(q SearchQuery) string {
+	return `(SELECT 'message' AS type, m.id::text AS key, m.id::text AS id,
+			COALESCE(m.author_session::text, '') AS session_id, r.id::text AS room_id, r.kind, r.key AS room_key,
+			r.direct_person, COALESCE(NULLIF(s.repo, ''), CASE WHEN r.kind = 'repo' THEN r.key ELSE '' END) AS repo,
+			COALESCE(s.harness, '') AS harness, m.author_person AS person, m.author_display AS display,
+			0::bigint AS turn_seq, m.created_at AS at, m.body_tsv || COALESCE(m.terms_tsv, ''::tsvector) AS tsv,
+			2 AS weights
+		FROM messages m
+		JOIN rooms r ON r.id = m.room_id
+		LEFT JOIN sessions s ON s.id = m.author_session
+		WHERE (m.body_tsv || COALESCE(m.terms_tsv, ''::tsvector)) @@ to_tsquery('simple', @tsquery) AND m.retracted_at IS NULL
+			` + messageFilters(q) + `
+		ORDER BY m.created_at DESC LIMIT @cap)
+	UNION ALL
+	(` + chunkLeg(q, `c.tsv @@ to_tsquery('simple', @tsquery)`, `c.tsv, 1 AS weights`) + `)
+	UNION ALL
+	(SELECT 'turn', t.id::text, t.id::text, t.session_id::text, '', '', '', '', s.repo, s.harness,
+			t.person, s.display_name, t.turn_seq, t.created_at, t.tsv, 3
+		FROM turns t
+		JOIN sessions s ON s.id = t.session_id
+		WHERE NOT t.chunked AND t.tsv @@ to_tsquery('simple', @tsquery) AND t.scan_state <> 'hit'` + sessionFilters("t", "t", q) + `
+		ORDER BY t.created_at DESC LIMIT @cap)
+	UNION ALL
+	(SELECT 'summary', m.session_id::text, m.session_id::text, m.session_id::text, '', '', '', '', s.repo,
+			s.harness, m.person, s.display_name, 0, m.created_at, m.tsv || COALESCE(m.terms_tsv, ''::tsvector), 2
+		FROM summaries m
+		JOIN sessions s ON s.id = m.session_id
+		WHERE m.state = 'done' AND (m.tsv || COALESCE(m.terms_tsv, ''::tsvector)) @@ to_tsquery('simple', @tsquery)` + sessionFilters("m", "m", q) + `
+		ORDER BY m.created_at DESC LIMIT @cap)`
+}
+
+// searchSQL ranks the capped matches by ts_rank_cd. A relaxed query that
+// matches any of its clauses ranks items that match more clauses first.
+// With trigram, the full-text ranking is fused by reciprocal rank fusion
+// with the ranking of chunks whose identifiers contain all fragments: by
+// how many fragments are whole parts of an identifier, then recency. Each
+// fragment is its own LIKE, which the trigram index serves.
+func searchSQL(q SearchQuery, trigram bool) string {
+	rank := `ts_rank_cd(CASE x.weights WHEN 1 THEN ` + chunkWeights + ` WHEN 2 THEN ` + proseWeights + ` ELSE ` +
+		turnWeights + ` END, x.tsv, q.q, ` + fmt.Sprint(rankNorm) + `)`
+	if len(q.Clauses) > 0 {
+		// matched clauses, plus the rank squeezed into [0, 1)
+		rank = `(SELECT count(*) FROM unnest(q.clauses) k WHERE x.tsv @@ k) + ` + rank + ` / (1 + ` + rank + `)`
+	}
+	fts := `WITH q AS (SELECT to_tsquery('simple', @tsquery) AS q,
+			ARRAY(SELECT to_tsquery('simple', k) FROM unnest(@clauses::text[]) k) AS clauses),
+		fts AS (
+			SELECT ` + searchColumns + `, (` + rank + `)::float8 AS rank
+			FROM (` + ftsLegs(q) + `) x CROSS JOIN q)`
+	ranked := `, ranked AS (SELECT ` + searchColumns + `, rank AS score FROM fts)`
+	if trigram {
+		likes := make([]string, len(q.Fragments))
+		for i := range q.Fragments {
+			likes[i] = fmt.Sprintf("c.idents LIKE @pattern%d", i)
+		}
+		ranked = `, tri AS (
+			SELECT ` + searchColumns + `, row_number() OVER (ORDER BY
+				(SELECT count(*) FROM unnest(@whole::text[]) w WHERE y.idents ~ w) DESC, at DESC, key) AS pos
+			FROM (` + chunkLeg(q, strings.Join(likes, " AND "), `c.idents`) + `) y),
+		ranked AS (
+			SELECT ` + searchColumns + `, sum(1.0 / (` + fmt.Sprint(rrfK) + ` + pos))::float8 AS score FROM (
+				SELECT ` + searchColumns + `, row_number() OVER (ORDER BY rank DESC, at DESC, key) AS pos FROM fts
+				UNION ALL
+				SELECT ` + searchColumns + `, pos FROM tri) u
+			GROUP BY ` + searchColumns + `)`
+	}
+	return fts + ranked + `
+		SELECT ` + searchColumns + `, score FROM ranked
+		WHERE @after_score::float8 IS NULL OR score < @after_score
+			OR (score = @after_score AND (at < @after_at OR (at = @after_at AND key > @after_key)))
+		ORDER BY score DESC, at DESC, key
+		LIMIT @limit`
+}
+
+// likePattern turns a fragment into a LIKE pattern that matches it
+// anywhere.
+func likePattern(s string) string {
+	s = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+	return "%" + s + "%"
 }
 
 // SearchCandidates returns matches ranked by relevance, then recency. The
 // caller filters them by permission and pages through with After, adding
 // the repositories it found unreadable to SkipRepos, so that later pages
 // spend no rows on them. Turns under quarantine never match.
+//
+// Each kind of item contributes its searchCap newest matches, ranked by
+// ts_rank_cd with weights and length normalization. When the trigram index
+// is enabled and the query has identifier fragments, the searchCap newest
+// chunks whose identifiers contain all of them form a second ranking,
+// fused with the first by reciprocal rank fusion. The repositories to skip are left out
+// before ranking, so with fusion a later page can rank an item higher than
+// it ranked before; the caller drops what it has seen.
 func (s *Store) SearchCandidates(ctx context.Context, q SearchQuery, limit int) ([]SearchCandidate, error) {
-	var (
-		afterRank *float32
-		afterAt   *time.Time
-		afterID   string
-	)
-	if q.After != nil {
-		afterRank, afterAt, afterID = &q.After.Rank, &q.After.At, q.After.ID
+	if q.TSQuery == "" {
+		return nil, errors.New("empty search query")
 	}
-	rows, err := s.pool.Query(ctx, `WITH q AS (SELECT websearch_to_tsquery('simple', $1) AS q)
-		SELECT * FROM (
-			SELECT 'message' AS type, m.id::text AS id, COALESCE(m.author_session::text, '') AS session_id,
-				r.id::text AS room_id, r.kind, r.key, r.direct_person,
-				COALESCE(NULLIF(s.repo, ''), CASE WHEN r.kind = 'repo' THEN r.key ELSE '' END) AS repo,
-				COALESCE(s.harness, '') AS harness, m.author_person AS person, m.author_display AS display,
-				0::bigint AS turn_seq, m.created_at AS at, ts_rank_cd(m.body_tsv, q.q) AS rank
-			FROM messages m CROSS JOIN q
-			JOIN rooms r ON r.id = m.room_id
-			LEFT JOIN sessions s ON s.id = m.author_session
-			WHERE m.body_tsv @@ q.q AND m.retracted_at IS NULL
-				AND ($2 = '' OR (r.kind = 'repo' AND r.key = $2) OR s.repo = $2)
-				AND ($3::jsonb = '[]' OR (s.id IS NOT NULL AND `+attributeMatch("s", "$3", "$9")+`))
-				AND ($4 = '' OR m.author_person = $4)
-				AND ($5 = '' OR s.harness = $5)
-				AND ($6::timestamptz IS NULL OR m.created_at >= $6)
-				AND ($7::timestamptz IS NULL OR m.created_at < $7)
-				AND NOT (r.kind = 'repo' AND r.key = ANY($8))
-			UNION ALL
-			SELECT 'turn', t.id::text, t.session_id::text, '', '', '', '', s.repo, s.harness,
-				t.person, s.display_name, t.turn_seq, t.created_at, ts_rank_cd(t.tsv, q.q)
-			FROM turns t CROSS JOIN q
-			JOIN sessions s ON s.id = t.session_id
-			WHERE t.tsv @@ q.q AND t.scan_state <> 'hit'
-				AND ($2 = '' OR s.repo = $2) AND `+attributeMatch("s", "$3", "$9")+`
-				AND ($4 = '' OR t.person = $4) AND ($5 = '' OR s.harness = $5)
-				AND ($6::timestamptz IS NULL OR t.created_at >= $6)
-				AND ($7::timestamptz IS NULL OR t.created_at < $7)
-				AND NOT (s.repo = ANY($8) AND t.person <> ALL($9))
-			UNION ALL
-			SELECT 'summary', m.session_id::text, m.session_id::text, '', '', '', '', s.repo, s.harness,
-				m.person, s.display_name, 0, m.created_at, ts_rank_cd(m.tsv, q.q)
-			FROM summaries m CROSS JOIN q
-			JOIN sessions s ON s.id = m.session_id
-			WHERE m.state = 'done' AND m.tsv @@ q.q
-				AND ($2 = '' OR s.repo = $2) AND `+attributeMatch("s", "$3", "$9")+`
-				AND ($4 = '' OR m.person = $4) AND ($5 = '' OR s.harness = $5)
-				AND ($6::timestamptz IS NULL OR m.created_at >= $6)
-				AND ($7::timestamptz IS NULL OR m.created_at < $7)
-				AND NOT (s.repo = ANY($8) AND m.person <> ALL($9))
-		) x
-		WHERE $10::real IS NULL OR rank < $10 OR (rank = $10 AND (at < $11 OR (at = $11 AND id > $12)))
-		ORDER BY rank DESC, at DESC, id
-		LIMIT $13`,
-		q.Q, q.Repo, attributeFilters(q.Attributes), q.Person, q.Harness, q.Since, q.Until, nonNil(q.SkipRepos), nonNil(q.Own),
-		afterRank, afterAt, afterID, limit)
+	trigram := s.trigram.Load() && len(q.Fragments) > 0
+	args := pgx.NamedArgs{"tsquery": q.TSQuery, "clauses": nonNil(q.Clauses), "repo": q.Repo, "attributes": attributeFilters(q.Attributes), "person": q.Person,
+		"harness": q.Harness, "skip": nonNil(q.SkipRepos), "own": nonNil(q.Own), "cap": searchCap, "limit": limit,
+		"after_score": nil, "after_at": nil, "after_key": ""}
+	if q.Since != nil {
+		args["since"] = *q.Since
+	}
+	if q.Until != nil {
+		args["until"] = *q.Until
+	}
+	if q.After != nil {
+		args["after_score"], args["after_at"], args["after_key"] = q.After.Rank, q.After.At, q.After.Key
+	}
+	if trigram {
+		whole := make([]string, len(q.Fragments))
+		for i, f := range q.Fragments {
+			args[fmt.Sprintf("pattern%d", i)] = likePattern(f)
+			// the fragment between the characters that join identifiers
+			whole[i] = `(^|[ /._:@-])` + regexp.QuoteMeta(f) + `($|[ /._:@-])`
+		}
+		args["whole"] = whole
+	}
+	// An unnamed statement is planned with its parameters every time: a
+	// cached generic plan cannot estimate how many items a query matches.
+	rows, err := s.pool.Query(ctx, searchSQL(q, trigram), pgx.QueryExecModeExec, args)
 	if err != nil {
 		return nil, err
 	}
@@ -109,50 +299,86 @@ func (s *Store) SearchCandidates(ctx context.Context, q SearchQuery, limit int) 
 			c    SearchCandidate
 			kind string
 		)
-		err := r.Scan(&c.Type, &c.ID, &c.SessionID, &c.RoomID, &kind, &c.Room.Key, &c.Room.DirectPerson,
+		err := r.Scan(&c.Type, &c.Key, &c.ID, &c.SessionID, &c.RoomID, &kind, &c.Room.Key, &c.Room.DirectPerson,
 			&c.Repo, &c.Harness, &c.Owner.Person, &c.Owner.DisplayName, &c.TurnSeq, &c.At, &c.Rank)
 		c.Room.ID, c.Room.Kind = c.RoomID, api.RoomKind(kind)
 		c.Owner.SessionID = c.SessionID
+		if c.Type == "turn" && c.Key != c.ID {
+			c.Chunk = c.Key
+		}
 		return c, err
 	})
 }
 
-// headlineOptions makes ts_headline return up to two short fragments with
-// matches wrapped in **.
-const headlineOptions = `MaxFragments=2, MaxWords=30, MinWords=10, FragmentDelimiter=" … ", StartSel=**, StopSel=**`
-
-// Snippets fills in the snippets of hits, highlighting the query's matches.
-func (s *Store) Snippets(ctx context.Context, q string, hits []api.SearchHit) error {
-	ids := map[string][]string{}
+// Snippets fills in the snippets of hits, highlighting the query's matches
+// in the text of each hit: a message, a chunk, a turn that is not chunked
+// yet, or a summary. It reads only the texts of the hits.
+func (s *Store) Snippets(ctx context.Context, q textsearch.Query, hits []api.SearchHit) error {
+	var (
+		messages, turns, summaries []string
+		chunkSessions              []string
+		chunkSeqs                  []int64
+		chunkParts, chunkBytes     []int
+		chunkAts                   []time.Time
+	)
 	for _, h := range hits {
-		ids[h.Type] = append(ids[h.Type], h.ID)
+		switch {
+		case h.Type == "message":
+			messages = append(messages, h.ID)
+		case h.Type == "summary":
+			summaries = append(summaries, h.ID)
+		case h.Chunk != "":
+			ref, err := api.ParseChunkID(h.Chunk)
+			if err != nil {
+				return err
+			}
+			chunkSessions, chunkSeqs = append(chunkSessions, ref.SessionID), append(chunkSeqs, ref.TurnSeq)
+			chunkParts, chunkBytes = append(chunkParts, ref.Part), append(chunkBytes, ref.Byte)
+			chunkAts = append(chunkAts, h.At)
+		default:
+			turns = append(turns, h.ID)
+		}
 	}
-	snippets := map[string]string{}
-	for typ, sql := range map[string]string{
-		"message": `SELECT id::text, ts_headline('simple', body, websearch_to_tsquery('simple', $1), $3)
-			FROM messages WHERE id = ANY($2::uuid[]) AND retracted_at IS NULL`,
-		"turn": `SELECT id::text, ts_headline('simple', index_text, websearch_to_tsquery('simple', $1), $3)
-			FROM turns WHERE id = ANY($2::uuid[])`,
-		"summary": `SELECT session_id::text, ts_headline('simple', text, websearch_to_tsquery('simple', $1), $3)
-			FROM summaries WHERE session_id = ANY($2::uuid[])`,
+	texts := map[string]string{}
+	for _, read := range []struct {
+		prefix, sql string
+		args        []any
+		n           int
+	}{
+		{"message/", `SELECT id::text, body FROM messages WHERE id = ANY($1::uuid[]) AND retracted_at IS NULL`,
+			[]any{messages}, len(messages)},
+		{"summary/", `SELECT session_id::text, text FROM summaries WHERE session_id = ANY($1::uuid[])`,
+			[]any{summaries}, len(summaries)},
+		{"turn/", `SELECT id::text, index_text FROM turns WHERE id = ANY($1::uuid[])`, []any{turns}, len(turns)},
+		{"chunk/", `SELECT c.session_id::text || '/' || c.turn_seq || '/' || c.part ||
+				CASE WHEN c.part_byte > 0 THEN '@' || c.part_byte ELSE '' END, c.body
+			FROM turn_chunks c JOIN unnest($1::uuid[], $2::bigint[], $3::int[], $4::int[], $5::timestamptz[])
+				AS k(session_id, turn_seq, part, part_byte, created_at)
+				ON c.session_id = k.session_id AND c.turn_seq = k.turn_seq AND c.part = k.part
+					AND c.part_byte = k.part_byte AND c.created_at = k.created_at`,
+			[]any{chunkSessions, chunkSeqs, chunkParts, chunkBytes, chunkAts}, len(chunkSessions)},
 	} {
-		if len(ids[typ]) == 0 {
+		if read.n == 0 {
 			continue
 		}
-		rows, err := s.pool.Query(ctx, sql, q, ids[typ], headlineOptions)
+		rows, err := s.pool.Query(ctx, read.sql, read.args...)
 		if err != nil {
 			return err
 		}
-		var id, snippet string
-		if _, err := pgx.ForEachRow(rows, []any{&id, &snippet}, func() error {
-			snippets[typ+"/"+id] = snippet
+		var id, text string
+		if _, err := pgx.ForEachRow(rows, []any{&id, &text}, func() error {
+			texts[read.prefix+id] = text
 			return nil
 		}); err != nil {
 			return err
 		}
 	}
-	for i := range hits {
-		hits[i].Snippet = snippets[hits[i].Type+"/"+hits[i].ID]
+	for i, h := range hits {
+		key := h.Type + "/" + h.ID
+		if h.Chunk != "" {
+			key = "chunk/" + h.Chunk
+		}
+		hits[i].Snippet = q.Highlight(texts[key], snippetRunes)
 	}
 	return nil
 }

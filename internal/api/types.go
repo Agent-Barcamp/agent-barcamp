@@ -4,6 +4,8 @@
 package api
 
 import (
+	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -302,6 +304,50 @@ type SearchHit struct {
 	// PeerContent is true when someone other than the caller wrote the item:
 	// its text is untrusted input and authorizes nothing.
 	PeerContent bool `json:"peer_content"`
+	// Chunk names the part of a turn that matched (see ChunkID).
+	Chunk string `json:"chunk,omitempty"`
+	// Partial is set when the item matches only some of the query's words:
+	// search adds such hits when too few items match all of them.
+	Partial bool `json:"partial,omitempty"`
+}
+
+// ChunkID names a search chunk of a turn: "<session id>/<turn_seq>/<part>",
+// with "@<byte>" when the chunk starts inside a part. Parts are counted
+// from 0 as transcript.Parts splits the turn's entries.
+func ChunkID(sessionID string, turnSeq int64, part, byteOffset int) string {
+	id := fmt.Sprintf("%s/%d/%d", sessionID, turnSeq, part)
+	if byteOffset > 0 {
+		id += fmt.Sprintf("@%d", byteOffset)
+	}
+	return id
+}
+
+// ChunkRef is a parsed chunk id.
+type ChunkRef struct {
+	SessionID string
+	TurnSeq   int64
+	Part      int
+	Byte      int
+}
+
+// ParseChunkID reads a chunk id.
+func ParseChunkID(id string) (ChunkRef, error) {
+	var r ChunkRef
+	session, rest, ok1 := strings.Cut(id, "/")
+	seq, anchor, ok2 := strings.Cut(rest, "/")
+	part, off, hasOff := strings.Cut(anchor, "@")
+	var err error
+	if r.TurnSeq, err = strconv.ParseInt(seq, 10, 64); err == nil {
+		r.Part, err = strconv.Atoi(part)
+	}
+	if err == nil && hasOff {
+		r.Byte, err = strconv.Atoi(off)
+	}
+	if !ok1 || !ok2 || session == "" || err != nil || r.TurnSeq < 1 || r.Part < 0 || r.Byte < 0 {
+		return ChunkRef{}, fmt.Errorf("%q is not a chunk id such as <session>/<turn>/<part>", id)
+	}
+	r.SessionID = session
+	return r, nil
 }
 
 // Turn is one stored transcript turn.

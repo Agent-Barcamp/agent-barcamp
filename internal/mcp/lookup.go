@@ -32,10 +32,16 @@ const (
 	indexPage = 50
 	// maxTurns is the most turns whose content one answer shows.
 	maxTurns = 5
-	// maxPartBytes caps a prompt, text or thinking part; maxOutputBytes a
-	// tool output.
+	// maxPartBytes caps a prompt, text or thinking part, and a tool output
+	// of an opened chunk; maxOutputBytes other tool outputs.
 	maxPartBytes   = 4 << 10
 	maxOutputBytes = 1 << 10
+	// chunkContext is how much of a part before an opened chunk is shown
+	// when the chunk starts inside the part.
+	chunkContext = 1 << 10
+	// searchWindow is the default time window of barcamp_search: monthly
+	// partitions are only skipped when a search is bounded in time.
+	searchWindow = 90 * 24 * time.Hour
 )
 
 // optionalRead runs a helper GET whose 403 and 404 mean "not readable".
@@ -88,7 +94,7 @@ type SearchInput struct {
 	Attributes []string `json:"attributes,omitempty" jsonschema:"only items of sessions with all these attributes, each name=value, such as ticket=PROJ-123"`
 	Person     string   `json:"person,omitempty" jsonschema:"only items this person wrote"`
 	Harness    string   `json:"harness,omitempty" jsonschema:"only items of sessions of this harness: claude-code or codex"`
-	Since      string   `json:"since,omitempty" jsonschema:"only items created at or after this RFC 3339 time"`
+	Since      string   `json:"since,omitempty" jsonschema:"only items created at or after this RFC 3339 time (default: 90 days ago, unless until is set)"`
 	Until      string   `json:"until,omitempty" jsonschema:"only items created before this RFC 3339 time"`
 	Limit      int      `json:"limit,omitempty" jsonschema:"at most this many hits (default 10, at most 50)"`
 }
@@ -99,14 +105,17 @@ type searchRow struct {
 	Session string    `json:"session,omitempty"`
 	Room    string    `json:"room,omitempty"`
 	TurnSeq int64     `json:"turn_seq,omitempty"`
+	Chunk   string    `json:"chunk,omitempty"`
 	At      time.Time `json:"at"`
 	Author  string    `json:"author"`
 	Repo    string    `json:"repo,omitempty"`
 	Snippet string    `json:"snippet"`
+	// Partial marks a hit that matches only some of the query's words.
+	Partial bool `json:"partial,omitempty"`
 }
 
-const searchHint = "To read more, open a hit with barcamp_session: a message hit by message (its id), a turn or summary hit by session, " +
-	"which lists the session's turns; then from_turn=<turn_seq> with turns=1 shows that turn.\n"
+const searchHint = "To read more, open a hit with barcamp_session: a turn hit by chunk (its chunk), a message hit by message (its id), " +
+	"a summary hit by session, which lists the session's turns. Hits with partial=true match only some of the words.\n"
 
 func (s *server) search(ctx context.Context, _ *mcp.CallToolRequest, in SearchInput) (*mcp.CallToolResult, any, error) {
 	if strings.TrimSpace(in.Query) == "" {
@@ -125,6 +134,17 @@ func (s *server) search(ctx context.Context, _ *mcp.CallToolRequest, in SearchIn
 	}
 	for _, a := range in.Attributes {
 		q.Add("attribute", a)
+	}
+	var window string
+	if in.Since == "" && in.Until == "" {
+		since := s.o.Now().Add(-searchWindow).UTC().Format(time.RFC3339)
+		q.Set("since", since)
+		window = "Searched items since " + since + " (the default window); pass since to search further back.\n"
+	}
+	// The server logs searches to measure search, except those of private
+	// sessions, which it recognizes by the session.
+	if hs, err := s.self(ctx); err == nil && !hs.Ambiguous {
+		q.Set("session", hs.SessionID)
 	}
 	for k, v := range map[string]string{"repo": in.Repo, "person": in.Person, "harness": in.Harness, "since": in.Since, "until": in.Until} {
 		if v == "" {
@@ -147,7 +167,8 @@ func (s *server) search(ctx context.Context, _ *mcp.CallToolRequest, in SearchIn
 	}
 	rows := make([]searchRow, 0, len(hits))
 	for _, h := range hits {
-		row := searchRow{Type: h.Type, ID: h.ID, Session: h.SessionID, TurnSeq: h.TurnSeq, At: h.At, Author: h.Owner.DisplayName, Repo: h.Repo, Snippet: snippet(h.Snippet)}
+		row := searchRow{Type: h.Type, ID: h.ID, Session: h.SessionID, TurnSeq: h.TurnSeq, Chunk: h.Chunk, At: h.At,
+			Author: h.Owner.DisplayName, Repo: h.Repo, Snippet: snippet(h.Snippet), Partial: h.Partial}
 		if row.Author == "" {
 			row.Author = h.Owner.Person
 		}
@@ -156,7 +177,7 @@ func (s *server) search(ctx context.Context, _ *mcp.CallToolRequest, in SearchIn
 		}
 		rows = append(rows, row)
 	}
-	prefix := searchHint + untrusted
+	prefix := window + searchHint + untrusted
 	text, n, err := fitting(prefix, rows)
 	if err != nil {
 		return nil, nil, err
@@ -198,7 +219,8 @@ func snippet(s string) string {
 // SessionInput is barcamp_session's input; an answer's "next" holds the
 // input of the call that returns the rest.
 type SessionInput struct {
-	Session           string `json:"session,omitempty" jsonschema:"session id or web UI link; set session or message"`
+	Session           string `json:"session,omitempty" jsonschema:"session id or web UI link; set session, message or chunk"`
+	Chunk             string `json:"chunk,omitempty" jsonschema:"a turn search hit's chunk: shows the turn from just before where the hit matched, tool outputs included"`
 	Message           string `json:"message,omitempty" jsonschema:"message id or web UI link: looks up the session that wrote it and the turn it was posted in"`
 	FromTurn          int64  `json:"from_turn,omitempty" jsonschema:"first turn listed, or shown with turns (default 1, or the message's turn)"`
 	Turns             int    `json:"turns,omitempty" jsonschema:"show the content of this many turns from from_turn (at most 5); without it only the turn index is listed"`
@@ -282,8 +304,13 @@ func (s *server) lookupSession(ctx context.Context, _ *mcp.CallToolRequest, in S
 	if err := s.sessionLinks(ctx, &in); err != nil {
 		return nil, nil, err
 	}
+	if in.Chunk != "" {
+		if err := in.openChunk(); err != nil {
+			return nil, nil, err
+		}
+	}
 	if (in.Session == "") == (in.Message == "") {
-		return nil, nil, errors.New("set exactly one of session and message")
+		return nil, nil, errors.New("set exactly one of session, message and chunk")
 	}
 	if in.Turns < 0 || in.Turns > maxTurns {
 		return nil, nil, fmt.Errorf("turns must be between 0 and %d", maxTurns)
@@ -328,6 +355,10 @@ func (s *server) lookupSession(ctx context.Context, _ *mcp.CallToolRequest, in S
 	}
 	var turns []api.Turn
 	q := url.Values{"from": {strconv.FormatInt(from, 10)}, "limit": {strconv.Itoa(limit + 1)}}
+	if in.Chunk != "" {
+		// tells the server that a search hit was opened
+		q.Set("chunk", in.Chunk)
+	}
 	if res.Transcript, err = optionalRead(s.o.Helper.Do(ctx, http.MethodGet, base+"/turns?"+q.Encode(), nil, &turns)); err != nil {
 		return nil, nil, err
 	}
@@ -343,6 +374,25 @@ func (s *server) lookupSession(ctx context.Context, _ *mcp.CallToolRequest, in S
 		return nil, nil, err
 	}
 	return textResult(text), nil, nil
+}
+
+// openChunk turns a chunk into the call that shows its turn from the part
+// before the chunk, or from shortly before the chunk when it starts inside
+// a part, with tool outputs.
+func (in *SessionInput) openChunk() error {
+	if in.Session != "" || in.Message != "" || in.FromTurn != 0 || in.Turns != 0 || in.Offset != 0 || in.PartOffset != 0 {
+		return errors.New("chunk takes no session, message, from_turn, turns, offset or part_offset")
+	}
+	ref, err := api.ParseChunkID(in.Chunk)
+	if err != nil {
+		return err
+	}
+	in.Session, in.FromTurn, in.Turns, in.IncludeToolOutput = ref.SessionID, ref.TurnSeq, 1, true
+	in.Offset = max(ref.Part-1, 0)
+	if ref.Byte > 0 {
+		in.Offset, in.PartOffset = ref.Part, max(ref.Byte-chunkContext, 0)
+	}
+	return nil
 }
 
 // lookupMessage finds a message's room, author session and the turn it was
@@ -472,12 +522,12 @@ func (r *sessionResult) part(p transcript.Part, n, partOffset int, in SessionInp
 		return pv, false
 	default:
 		capBytes := maxPartBytes
-		if p.Kind == transcript.ToolOutput {
+		if p.Kind == transcript.ToolOutput && in.Chunk == "" {
 			capBytes = maxOutputBytes
 		}
 		text := p.Text
 		if partOffset > 0 {
-			pv.FromByte = runeStart(text, partOffset)
+			pv.FromByte = transcript.RuneStart(text, partOffset)
 			text = text[pv.FromByte:]
 		}
 		pv.Text, pv.CutBytes = transcript.Cut(text, capBytes)
@@ -497,13 +547,4 @@ func (r *sessionResult) notes(left leftOut) {
 	if left.cut {
 		r.Notes = append(r.Notes, "Parts with cut_bytes are cut: the rest of part n of turn t comes with from_turn=t, offset=n, turns=1, part_offset=from_byte plus the bytes of its text.")
 	}
-}
-
-// runeStart returns the byte offset of the character at or before i in s.
-func runeStart(s string, i int) int {
-	i = min(i, len(s))
-	for i > 0 && i < len(s) && !utf8.RuneStart(s[i]) {
-		i--
-	}
-	return i
 }

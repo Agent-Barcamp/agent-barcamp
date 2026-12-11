@@ -36,3 +36,24 @@ func TestTurnCovers(t *testing.T) {
 		t.Error("a turn without times covers the zero time")
 	}
 }
+
+func TestChunkID(t *testing.T) {
+	for _, c := range []struct {
+		part, off int
+		want      string
+	}{{0, 0, "s1/3/0"}, {7, 8192, "s1/3/7@8192"}} {
+		id := ChunkID("s1", 3, c.part, c.off)
+		if id != c.want {
+			t.Fatalf("ChunkID = %q, want %q", id, c.want)
+		}
+		r, err := ParseChunkID(id)
+		if err != nil || r != (ChunkRef{SessionID: "s1", TurnSeq: 3, Part: c.part, Byte: c.off}) {
+			t.Fatalf("ParseChunkID(%q) = %+v, %v", id, r, err)
+		}
+	}
+	for _, bad := range []string{"", "s1", "s1/3", "s1/x/0", "s1/0/0", "/3/0", "s1/3/-1", "s1/3/0@x", "s1/3/0@-2"} {
+		if _, err := ParseChunkID(bad); err == nil {
+			t.Errorf("ParseChunkID(%q) accepted", bad)
+		}
+	}
+}

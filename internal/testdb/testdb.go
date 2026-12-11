@@ -34,6 +34,10 @@ func URL(t testing.TB) string {
 		t.Fatalf("connect to test database: %v", err)
 	}
 	defer func() { _ = conn.Close(ctx) }()
+	// pg_trgm, where the database has it, goes to public: created in a
+	// test's schema, it would be dropped with that schema while other
+	// tests use it.
+	_, _ = conn.Exec(ctx, "CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public")
 	if _, err := conn.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
 		t.Fatal(err)
 	}

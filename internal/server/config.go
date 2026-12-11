@@ -85,6 +85,9 @@ type Config struct {
 	TurnRetention      time.Duration
 	SummaryRetention   time.Duration
 	AccessLogRetention time.Duration
+	// SearchTrigram adds a trigram index to search where PostgreSQL has
+	// the pg_trgm extension or lets the server create it.
+	SearchTrigram bool
 	// MaxTurnSize limits an upload's body in bytes.
 	MaxTurnSize int
 
@@ -217,6 +220,7 @@ func NewFlagSet(cfg *Config) *flag.FlagSet {
 	fs.Var(days{&cfg.SummaryRetention}, "summary-retention", "keep session summaries this long, unless their session is pinned")
 	fs.Var(days{&cfg.AccessLogRetention}, "access-log-retention", "keep the transcript access log this long")
 	fs.IntVar(&cfg.MaxTurnSize, "max-turn-size", 8<<20, "largest accepted turn upload in bytes")
+	fs.BoolVar(&cfg.SearchTrigram, "search-trigram", true, "find parts of identifiers with pg_trgm when PostgreSQL has it or allows creating it")
 
 	fs.StringVar(&cfg.S3Endpoint, "s3-endpoint", "", "S3-compatible endpoint for large turn bodies (URL or host:port); empty keeps them in PostgreSQL")
 	fs.StringVar(&cfg.S3Bucket, "s3-bucket", "", "bucket for turn bodies")

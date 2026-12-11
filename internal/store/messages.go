@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/textsearch"
 )
 
 // NewMessage is a message to post.
@@ -96,11 +97,12 @@ func (s *Store) PostMessage(ctx context.Context, n NewMessage, deliver DeliveryF
 
 		out, err = scanMessage(tx.QueryRow(ctx, `INSERT INTO messages
 			(id, room_id, author_person, author_display, author_session, kind, body, thread_id, mentions,
-			 to_session_id, created_at, expires_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now(), $11)
+			 to_session_id, created_at, expires_at, terms_tsv)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now(), $11, to_tsvector('simple', $12))
 			RETURNING `+messageColumns,
 			id, n.RoomID, n.Author.Person, n.Author.DisplayName, nullable(n.Author.SessionID), string(n.Kind),
-			n.Body, nullable(n.ThreadID), nonNil(n.Mentions), nullable(n.ToSessionID), n.ExpiresAt))
+			n.Body, nullable(n.ThreadID), nonNil(n.Mentions), nullable(n.ToSessionID), n.ExpiresAt,
+			textsearch.Terms(n.Body)))
 		if err != nil {
 			return err
 		}

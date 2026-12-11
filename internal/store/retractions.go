@@ -92,7 +92,7 @@ func (s *Store) RetractionTurns(ctx context.Context, r Retraction) ([]Turn, erro
 }
 
 // RedactTurn replaces the entries of a turn as read with redacted ones,
-// re-indexes it for search, deletes its session's summary (made from the
+// rewrites its search chunks, deletes its session's summary (made from the
 // old text), and emits turn.redacted for messageID to the owner. A turn
 // uploaded or redacted since it was read fails with ErrTurnChanged, and a
 // deleted one with ErrNotFound. A body in object storage is written under
@@ -122,9 +122,16 @@ func (s *Store) RedactTurn(ctx context.Context, read Turn, entries []api.Transcr
 		// A changed updated_at makes a scan claimed before finish without
 		// effect; the cleared lease lets the turn be scanned again at once.
 		if _, err := tx.Exec(ctx, `UPDATE turns SET updated_at = now(), body = $4, body_key = $5, body_size = $6,
-				index_text = $7, scan_lease = NULL
+				index_text = '', chunked = true, scan_lease = NULL
 			WHERE session_id = $1 AND turn_seq = $2 AND created_at = $3`,
-			read.SessionID, read.TurnSeq, read.CreatedAt, inline, nullable(newKey), len(data), indexText(entries)); err != nil {
+			read.SessionID, read.TurnSeq, read.CreatedAt, inline, nullable(newKey), len(data)); err != nil {
+			return err
+		}
+		c, err := sessionContext(ctx, tx, read.SessionID)
+		if err != nil {
+			return err
+		}
+		if err := writeChunks(ctx, tx, read.SessionID, read.TurnSeq, read.CreatedAt, c, entries); err != nil {
 			return err
 		}
 		if err := adoptObject(ctx, tx, newKey); err != nil {

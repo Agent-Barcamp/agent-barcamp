@@ -352,8 +352,9 @@ func TestPartitionsRetentionAndClose(t *testing.T) {
 		VALUES (gen_random_uuid(), $1, 'alice', 'note', 'old', $2, $2)`, repo.ID, old); err != nil {
 		t.Fatal(err)
 	}
-	if dropped, _ := s.DropEmptyPartitions(ctx, time.Now()); !slices.Equal(dropped, []string{partitionName("turns", monthStart(old))}) {
-		t.Fatalf("dropped %v, want only the empty turns partition", dropped)
+	if dropped, _ := s.DropEmptyPartitions(ctx, time.Now()); !slices.Equal(dropped,
+		[]string{partitionName("turn_chunks", monthStart(old)), partitionName("turns", monthStart(old))}) {
+		t.Fatalf("dropped %v, want only the empty turns and chunks partitions", dropped)
 	}
 	n, err := s.DeleteExpiredMessages(ctx)
 	if err != nil || n != 2 {
