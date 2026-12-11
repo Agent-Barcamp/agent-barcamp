@@ -188,21 +188,17 @@ func writeJSON(w io.Writer, v any) error {
 }
 
 // harnessPID finds the harness process that runs the session among the
-// hook's ancestors: for Claude Code the one whose registry entry names the
-// session, else the nearest process named after the harness.
+// hook's ancestors: for Claude Code only the one whose registry entry names
+// the session, since the nearest claude process may be another session that
+// started a nested or test session; for Codex the nearest process named
+// codex.
 func harnessPID(h api.Harness, sessionID string, o Options) int {
 	ancestors := agent.Ancestors(o.ParentPID)
 	if h == api.HarnessClaudeCode {
-		if pid := agent.ClaudeSessionPID(o.ClaudeHome, sessionID, ancestors); pid > 0 {
-			return pid
-		}
-	}
-	name := "claude"
-	if h == api.HarnessCodex {
-		name = "codex"
+		return agent.ClaudeSessionPID(o.ClaudeHome, sessionID, ancestors)
 	}
 	for _, pid := range ancestors {
-		if strings.Contains(strings.ToLower(agent.CommandName(pid)), name) {
+		if strings.Contains(strings.ToLower(agent.CommandName(pid)), "codex") {
 			return pid
 		}
 	}
@@ -214,9 +210,10 @@ func sessionStart(ctx context.Context, local *agent.Local, h api.Harness, in pay
 		Harness: h, HarnessSessionID: in.SessionID, TranscriptPath: in.TranscriptPath, Cwd: in.Cwd,
 		PID: harnessPID(h, in.SessionID, o),
 	}
-	if h == api.HarnessClaudeCode {
-		// Claude Code exports the session's inbox before SessionStart hooks run
-		req.InboxSocket = o.Getenv("CLAUDE_CODE_MESSAGING_SOCKET")
+	if socket := o.Getenv("CLAUDE_CODE_MESSAGING_SOCKET"); h == api.HarnessClaudeCode && agent.ClaudeInboxOf(o.ClaudeHome, in.SessionID, socket) {
+		// Claude Code exports the inbox of the session that started the
+		// hook, which is this session's only when its registry entry says so
+		req.InboxSocket = socket
 		req.InboxToken = o.Getenv("CLAUDE_CODE_MESSAGING_TOKEN")
 	}
 	var resp api.RegisterSessionResponse

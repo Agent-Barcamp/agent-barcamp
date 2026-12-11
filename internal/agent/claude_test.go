@@ -55,6 +55,20 @@ func TestClaudeRegistryInbox(t *testing.T) {
 	if _, _, err := d.inbox(&Session{HarnessSessionID: "s-3"}); err != errNoInbox {
 		t.Fatalf("no inbox = %v", err)
 	}
+	// a stored socket that the registry names for another session is that
+	// session's inbox (a state kept from an older helper): never written to
+	leaked := &Session{HarnessSessionID: "s-4", InboxSocket: "/run/cc/" + p + ".sock", InboxToken: "hook-token"}
+	if socket, _, err := d.inbox(leaked); err != errNoInbox {
+		t.Fatalf("another session's inbox = %q %v", socket, err)
+	}
+	if got := ClaudeInboxOf(home, "s-1", "/run/cc/"+p+".sock"); !got {
+		t.Fatal("the registry's own socket of s-1 is refused")
+	}
+	for _, tc := range [][2]string{{"s-2", "/run/cc/" + p + ".sock"}, {"s-1", "/from/hook.sock"}} {
+		if ClaudeInboxOf(home, tc[0], tc[1]) {
+			t.Fatalf("%s's inbox %s accepted", tc[0], tc[1])
+		}
+	}
 
 	// an unknown wire version is not guessed at
 	writeFile(t, filepath.Join(home, "sessions", p+".json"),
