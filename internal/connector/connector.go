@@ -88,7 +88,7 @@ func New(cfg Config, log *slog.Logger) *Connector {
 	c.server = &client.Client{
 		BaseURL: strings.TrimRight(cfg.Server, "/"),
 		HTTP: &http.Client{Timeout: 30 * time.Second,
-			Transport: &tokenTransport{file: cfg.ServerTokenFile, base: http.DefaultTransport}},
+			Transport: &tokenTransport{file: cfg.ServerTokenFile, base: client.Transport()}},
 	}
 	var agentToken func() (string, error)
 	if cfg.AgentTokenFile != "" {

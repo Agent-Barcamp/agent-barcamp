@@ -66,7 +66,22 @@ func CodeOf(err error) string {
 	return ""
 }
 
-var defaultHTTP = &http.Client{Timeout: 30 * time.Second}
+var defaultHTTP = &http.Client{Timeout: 30 * time.Second, Transport: Transport()}
+
+// Transport returns the transport for long-lived clients of the server,
+// whose HTTP/2 connections are health-checked (newTransport).
+func Transport() *http.Transport { return newTransport(15*time.Second, 10*time.Second) }
+
+// newTransport returns a transport that health-checks its HTTP/2
+// connections: after sendPing without a frame it pings, and it drops the
+// connection when the ping goes unanswered for pingTimeout. Without it, a
+// connection whose peer vanished (a VPN reconnect, a NAT timeout, a proxy
+// gone) takes every request until TCP gives up, many minutes later.
+func newTransport(sendPing, pingTimeout time.Duration) *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.HTTP2 = &http.HTTP2Config{SendPingTimeout: sendPing, PingTimeout: pingTimeout}
+	return t
+}
 
 func (c *Client) http() *http.Client {
 	if c.HTTP != nil {
