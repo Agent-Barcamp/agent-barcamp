@@ -46,7 +46,15 @@ export type HelperStatus = {
   enrolment?: EnrolStatus
   /** What waits for the person (`GET /v1/inbox`); absent from older helpers. */
   for_you?: number
+  /** What the person switched off; absent from older helpers. */
+  opt_out?: OptOut
 }
+
+/**
+ * What the person switched off, on this workstation or for their account:
+ * Agent Barcamp as a whole (`off`), or memory for every new session.
+ */
+export type OptOut = { off?: boolean; memory_off?: boolean }
 
 /** What the last poll of the helper found. */
 export type Snapshot = {
@@ -61,6 +69,8 @@ export type Snapshot = {
    * failure. Absent (other renderers) reads as a failure.
    */
   connectedOnce?: boolean
+  /** What the person switched off: the helper's, or the workstation settings' while no helper runs. */
+  opt_out?: OptOut
 }
 
 export type Principal = {

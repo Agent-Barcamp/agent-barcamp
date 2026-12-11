@@ -1,5 +1,5 @@
 {
-  "comment": "Status line cases every renderer of the line (the Claude Code mod, the Codex statusline provider, the classic statusLine command) must match. Rooms show in the order the helper gives them: the configured order of the rooms a session joined at start, then the others. `snapshot.at` and `now` are milliseconds; `line` is the plain text, `head_color` the colour role of the first segment (the fire and the name), `memory_color` the colour role of the memory part. `for_you_color`, where present, is the colour role of the `? N for you` part.",
+  "comment": "Status line cases every renderer of the line (the Claude Code mod, the Codex statusline provider, the classic statusLine command) must match. Rooms show in the order the helper gives them: the configured order of the rooms a session joined at start, then the others. `snapshot.at` and `now` are milliseconds; `line` is the plain text, `head_color` the colour role of the first segment (the fire and the name), `memory_color` the colour role of the memory part. `for_you_color`, where present, is the colour role of the `? N for you` part. `snapshot.opt_out`, where present, is what the person switched off (`off`, `memory_off`), from the helper or, without one, the workstation settings.",
   "cases": [
     {
       "name": "pending turn counts down",
@@ -248,6 +248,36 @@
         }
       },
       "line": "▲ barcamp  #api  ●●●● 4 around the fire  memory ○ private",
+      "memory_color": "muted",
+      "head_color": "brand"
+    },
+    {
+      "name": "memory switched off for every session",
+      "time_zone": "UTC",
+      "now": 0,
+      "snapshot": {
+        "reason": "ok",
+        "at": 0,
+        "status": {
+          "connected": true,
+          "rooms": [
+            {
+              "id": "r",
+              "kind": "repo",
+              "key": "acme/api",
+              "online": 4
+            }
+          ],
+          "online": 4,
+          "memory": {
+            "state": "private"
+          }
+        },
+        "opt_out": {
+          "memory_off": true
+        }
+      },
+      "line": "▲ barcamp  #api  ●●●● 4 around the fire  memory off · always",
       "memory_color": "muted",
       "head_color": "brand"
     },
@@ -700,6 +730,60 @@
       "line": "△ barcamp  disconnected, retrying  memory ✓ 14:02",
       "memory_color": "ok",
       "head_color": "error"
+    },
+    {
+      "name": "switched off",
+      "time_zone": "UTC",
+      "now": 0,
+      "snapshot": {
+        "reason": "ok",
+        "at": 0,
+        "status": {
+          "connected": true,
+          "rooms": [
+            {
+              "id": "r",
+              "kind": "repo",
+              "key": "acme/api",
+              "online": 4
+            },
+            {
+              "id": "g",
+              "kind": "general",
+              "key": "general",
+              "online": 2
+            }
+          ],
+          "online": 4,
+          "for_you": 0,
+          "memory": {
+            "state": "ok",
+            "last_upload": "2026-12-10T14:02:00Z"
+          }
+        },
+        "opt_out": {
+          "off": true
+        }
+      },
+      "line": "△ barcamp off · /barcamp on",
+      "memory_color": "",
+      "head_color": "muted"
+    },
+    {
+      "name": "switched off, so no helper runs",
+      "time_zone": "UTC",
+      "now": 0,
+      "snapshot": {
+        "reason": "absent",
+        "at": 0,
+        "status": null,
+        "opt_out": {
+          "off": true
+        }
+      },
+      "line": "△ barcamp off · /barcamp on",
+      "memory_color": "",
+      "head_color": "muted"
     }
   ]
 }

@@ -5,7 +5,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Section } from '../types'
-import { enrol, HELPER_DOWN, join, openPane, PANE_ID, poll, refreshPane, setPrivate, statusText, waiting } from './actions'
+import { enrol, flip, HELPER_DOWN, SWITCHED_OFF, join, openPane, PANE_ID, poll, refreshPane, setPrivate, statusText, waiting } from './actions'
 import { drawBand } from './band'
 import { plain, statusSegments } from './format'
 import { drawPane, segmentsText } from './pane'
@@ -29,7 +29,9 @@ const PANE_REFRESH_TICKS = 3
 const USAGE = [
   '/barcamp [now|for-you|happened|fire|rooms|memory|search]  open the pane (at that section)',
   '/barcamp status                        print the status line',
-  '/barcamp private on|off                stop or resume session memory',
+  '/barcamp private on|off                stop or resume this session\'s memory',
+  '/barcamp private always|default        every new session starts private, or keeps memory again',
+  '/barcamp off|on                        switch Agent Barcamp off or on, here and for your account',
   '/barcamp join repo|task <key>          join another room',
   '/barcamp enrol [<server URL>] [replace]  sign this workstation in (the configured server without a URL)',
   '/barcamp help                          this list',
@@ -48,7 +50,7 @@ export const register: Register = on => {
     await $.command.register({
       name: 'barcamp',
       description: 'Agent Barcamp: what waits for you, who is around the fire, rooms, session memory',
-      argumentHint: '[now|fire|rooms|memory|search|status|private|join|enrol|help]',
+      argumentHint: '[now|fire|rooms|memory|search|status|private|join|enrol|off|on|help]',
       immediate: true,
     })
     if (e.isInteractive) {
@@ -71,16 +73,22 @@ export const register: Register = on => {
     const said = (text: string) => ({ text, isTextDisplayOnly: true as const })
     if (verb === '' || verb in SECTIONS) {
       const placed = await openPane($, SECTIONS[verb], true)
-      if ((await getSnapshot($)).reason === 'absent') return said(HELPER_DOWN)
+      const current = await getSnapshot($)
+      if (current.opt_out?.off) return said(SWITCHED_OFF)
+      if (current.reason === 'absent') return said(HELPER_DOWN)
       return said(placed ? PANE_KEYS : await statusText($))
     }
     if (verb === 'status') return said(await statusText($))
     if (verb === 'help') return said(USAGE)
     if (verb === 'private') {
       const word = rest[0] ?? 'on'
-      if (word !== 'on' && word !== 'off') return said(`Not understood: private ${word}. Use /barcamp private on or /barcamp private off.`)
+      if (word === 'always' || word === 'default') return said(await flip($, ['private', word]))
+      if (word !== 'on' && word !== 'off') {
+        return said(`Not understood: private ${word}. Use /barcamp private on, off, always or default.`)
+      }
       return said(await setPrivate($, word === 'on'))
     }
+    if (verb === 'off' || verb === 'on') return said(await flip($, [verb]))
     if (verb === 'join') return said(await join($, rest[0] ?? '', rest.slice(1).join(' ')))
     if (verb === 'enrol' || verb === 'enroll') {
       const replace = rest.includes('replace')

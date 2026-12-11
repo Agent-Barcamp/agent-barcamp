@@ -246,3 +246,22 @@ func TestSessionEndWithoutHelper(t *testing.T) {
 		t.Fatal("session-end started a helper")
 	}
 }
+
+// Switched off on the workstation, hooks do nothing: no helper starts, no
+// sign-in reminder, no output.
+func TestHooksDoNothingWhenSwitchedOff(t *testing.T) {
+	dir := t.TempDir()
+	paths := agent.Paths{Socket: filepath.Join(dir, "a.sock"), State: filepath.Join(dir, "state"), Config: filepath.Join(dir, "config")}
+	off := false
+	if err := agent.SetLocalOptOut(paths.Config, &off, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []string{"SessionStart", "PostToolUse", "Stop", "UserPromptSubmit"} {
+		if out := run(t, paths, "claude-code", event, map[string]string{"session_id": "c-1"}, nil); out != "" {
+			t.Fatalf("%s printed %q", event, out)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(paths.State, "enrol-prompted")); !os.IsNotExist(err) {
+		t.Fatal("a sign-in reminder was recorded")
+	}
+}

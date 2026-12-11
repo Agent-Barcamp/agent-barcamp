@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Agent-Barcamp/agent-barcamp/internal/agent"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 )
 
@@ -47,6 +48,9 @@ type Snapshot struct {
 	// At is when the status was read; a pending turn counts down from it.
 	At     time.Time
 	Status *api.Status
+	// OptOut is what the person switched off, from the helper or, without
+	// one, the workstation's settings.
+	OptOut agent.OptOut
 }
 
 // Options adjust the line to where it is drawn.
@@ -56,6 +60,9 @@ type Options struct {
 	// EnrolCommand is how the person signs the workstation in;
 	// EnrolCommandFor gives it per harness.
 	EnrolCommand string
+	// OnCommand is how the person switches Agent Barcamp back on;
+	// OnCommandFor gives it per harness.
+	OnCommand string
 }
 
 // The glyphs the line shares with the pane and the web UI.
@@ -66,6 +73,15 @@ const (
 	// maxSeats is the most sessions drawn as seats; more show the count alone.
 	maxSeats = 5
 )
+
+// OnCommandFor is what a person of harness h types to switch Agent
+// Barcamp back on.
+func OnCommandFor(h api.Harness) string {
+	if h == api.HarnessCodex {
+		return "agent-barcamp on"
+	}
+	return "/barcamp on"
+}
 
 // EnrolCommandFor is what a person of harness h types to sign in.
 func EnrolCommandFor(h api.Harness) string {
@@ -80,8 +96,9 @@ func countdown(seconds float64) string {
 	return fmt.Sprintf("%d:%02d", total/60, total%60)
 }
 
-// Memory renders the memory part; elapsed counts a pending turn down.
-func Memory(m api.MemoryStatus, elapsed time.Duration, loc *time.Location) Segment {
+// Memory renders the memory part; elapsed counts a pending turn down;
+// always says that memory is switched off for every session.
+func Memory(m api.MemoryStatus, elapsed time.Duration, loc *time.Location, always bool) Segment {
 	switch m.State {
 	case api.MemoryPending:
 		return Segment{Text: fmt.Sprintf("↑ turn %s uploads in %s", turnOrUnknown(m.PendingTurn), countdown(float64(m.UploadInSeconds)-elapsed.Seconds())), Color: Muted}
@@ -102,6 +119,9 @@ func Memory(m api.MemoryStatus, elapsed time.Duration, loc *time.Location) Segme
 		}
 		return Segment{Text: "⚠ review turn " + turn, Color: Attention}
 	case api.MemoryPrivate:
+		if always {
+			return Segment{Text: "off · always", Color: Muted}
+		}
 		return Segment{Text: "○ private", Color: Muted}
 	}
 	return Segment{Text: "off", Color: Muted}
@@ -178,6 +198,13 @@ func Segments(s Snapshot, now time.Time, o Options) []Segment {
 	out := func(why string, c Color) []Segment {
 		return []Segment{{Text: fireOut + " barcamp", Color: c}, {Text: "  " + why, Color: c}}
 	}
+	if s.OptOut.Off {
+		on := o.OnCommand
+		if on == "" {
+			on = OnCommandFor(api.HarnessClaudeCode)
+		}
+		return []Segment{{Text: fireOut + " barcamp off", Color: Muted}, {Text: " · " + on, Color: Muted}}
+	}
 	if s.Reason == ReasonAbsent || s.Status == nil {
 		if s.Reason == ReasonAbsent {
 			return out("helper not running · start a new session", Muted)
@@ -192,7 +219,7 @@ func Segments(s Snapshot, now time.Time, o Options) []Segment {
 		return out("signing in", Muted)
 	}
 	elapsed := max(now.Sub(s.At), 0)
-	memory := []Segment{{Text: "  memory ", Color: Muted}, Memory(st.Memory, elapsed, loc)}
+	memory := []Segment{{Text: "  memory ", Color: Muted}, Memory(st.Memory, elapsed, loc, s.OptOut.MemoryOff)}
 	if !st.Connected {
 		return append(out("disconnected, retrying", Error), memory...)
 	}

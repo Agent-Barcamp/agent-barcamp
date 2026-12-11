@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/agent"
-	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 )
 
 // Helper is the helper API call the status line needs.
@@ -24,21 +23,32 @@ type Helper interface {
 // no helper answers on the socket, error when it answers badly.
 func Read(ctx context.Context, h Helper, hsid string) Snapshot {
 	snap := Snapshot{At: time.Now()}
-	var st api.Status
+	var st agent.HelperStatus
 	err := h.Do(ctx, http.MethodGet, "/v1/status?harness_session_id="+url.QueryEscape(hsid), nil, &st)
 	var le *agent.LocalError
 	var opErr *net.OpError
 	switch {
 	case err == nil:
-		snap.Reason, snap.Status = ReasonOK, &st
+		snap.Reason, snap.Status, snap.OptOut = ReasonOK, &st.Status, st.OptOut
 	case errors.As(err, &le):
 		snap.Reason = ReasonError
 	case errors.As(err, &opErr):
-		snap.Reason = ReasonAbsent
+		// a helper that does not run may be switched off
+		snap.Reason, snap.OptOut = ReasonAbsent, agent.LocalOptOut(ConfigDir())
 	default:
 		snap.Reason = ReasonError
 	}
 	return snap
+}
+
+// ConfigDir is the workstation's config directory, whose settings say
+// whether Agent Barcamp is switched off while no helper runs.
+var ConfigDir = func() string {
+	p, err := agent.DefaultPaths()
+	if err != nil {
+		return ""
+	}
+	return p.Config
 }
 
 // ClaudeCode is the classic Claude Code statusLine command: it reads Claude

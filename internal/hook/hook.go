@@ -128,6 +128,10 @@ func Run(ctx context.Context, harness, event string, o Options) error {
 	default:
 		return nil
 	}
+	if agent.LocalOptOut(o.Paths.Config).Off {
+		// switched off on this workstation: no helper, no reminder, no rooms
+		return nil
+	}
 	local, err := agent.EnsureRunning(ctx, o.Paths, o.Exe, o.StartWait)
 	if err != nil {
 		return err

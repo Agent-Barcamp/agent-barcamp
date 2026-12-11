@@ -176,7 +176,8 @@ type Agent struct {
 	credWake   chan struct{}      // a new credential is stored
 	beatNow    chan struct{}
 	connected  bool
-	forYou     int // the size of the person's inbox
+	forYou     int         // the size of the person's inbox
+	prefs      Preferences // the person's switches on the server, as read last
 	st         state
 	rooms      map[string]api.Room    // room id -> room
 	authors    map[string]api.Session // server session id -> session
@@ -445,9 +446,15 @@ func (a *Agent) RegisterSession(ctx context.Context, req api.HelperRegisterReque
 		return api.RegisterSessionResponse{}, errors.New("harness and harness_session_id are required")
 	}
 	a.mu.Lock()
+	opt := a.optOutLocked()
+	if opt.Off {
+		a.mu.Unlock()
+		return api.RegisterSessionResponse{}, errBarcampOff
+	}
 	s, ok := a.st.Sessions[req.HarnessSessionID]
 	if !ok {
-		s = &Session{Harness: req.Harness, HarnessSessionID: req.HarnessSessionID, State: api.StateIdle, StartedAt: time.Now().UTC()}
+		// with memory switched off every session starts private
+		s = &Session{Harness: req.Harness, HarnessSessionID: req.HarnessSessionID, State: api.StateIdle, StartedAt: time.Now().UTC(), Private: opt.MemoryOff}
 		a.st.Sessions[req.HarnessSessionID] = s
 	}
 	// a resumed or cleared session keeps its registration with fresh paths
@@ -715,6 +722,20 @@ func (a *Agent) heartbeat(ctx context.Context) {
 	var beats []beat
 	var dead []string
 	a.mu.Lock()
+	if a.optOutLocked().Off {
+		// switched off: the sessions leave their rooms
+		for hsid := range a.st.Sessions {
+			dead = append(dead, hsid)
+		}
+		a.mu.Unlock()
+		for _, hsid := range dead {
+			a.EndSession(hsid)
+		}
+		if c := a.serverClient(); c != nil {
+			a.refreshPreferences(ctx, c)
+		}
+		return
+	}
 	for hsid, s := range a.st.Sessions {
 		// a session whose process is unknown ends after a day without a hook,
 		// in case its SessionEnd hook never ran
@@ -741,6 +762,7 @@ func (a *Agent) heartbeat(ctx context.Context) {
 	if c == nil {
 		return
 	}
+	a.refreshPreferences(ctx, c)
 	for _, b := range beats {
 		if b.serverID == "" {
 			_, _ = a.registerWithServer(ctx, b.hsid, b.cwd)
@@ -829,6 +851,7 @@ func (a *Agent) streamLoop(ctx context.Context) {
 				if v {
 					// inbox.changed only tells changes from here on
 					go a.refreshInbox(sctx, c)
+					go a.refreshPreferences(sctx, c)
 				}
 			},
 			MinBackoff: a.cfg.StreamMinBackoff,
@@ -1236,7 +1259,14 @@ func (a *Agent) confirmAndAck(ctx context.Context) {
 
 // Status returns the status object for a session; hsid "" gives the
 // helper's connection only.
-func (a *Agent) Status(hsid string) api.Status {
+func (a *Agent) Status(hsid string) HelperStatus {
+	st := a.status(hsid)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return HelperStatus{Status: st, OptOut: a.optOutLocked()}
+}
+
+func (a *Agent) status(hsid string) api.Status {
 	a.serverClient() // loads a credential stored since the last call
 	a.mu.Lock()
 	defer a.mu.Unlock()

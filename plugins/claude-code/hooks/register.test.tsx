@@ -759,7 +759,7 @@ test('/barcamp says what it did not understand, and private takes only on or off
   ])
   expect((await $.command.run({ ...TYPED, args: 'stauts' })).text).toMatch(/^Not understood: stauts\.\n\/barcamp \[now/)
   expect((await $.command.run({ ...TYPED, args: 'private of' })).text).toBe(
-    'Not understood: private of. Use /barcamp private on or /barcamp private off.',
+    'Not understood: private of. Use /barcamp private on, off, always or default.',
   )
   expect(requests.some(one => one.path.endsWith('/private'))).toBe(false)
   expect((await $.command.run({ ...TYPED, args: 'help' })).text).toContain('ctrl+x tab')
@@ -784,6 +784,64 @@ test('the status line leaves direct rooms out', async ($, on) => {
   const ui = await $.ui.mount(STATUS_LINE)
   expect((await ui.find({ type: 'Text', text: /barcamp/ }))?.text).toBe(
     '▲ barcamp  #api #PROJ-319 #general  ●●●● 4 around the fire  memory on',
+  )
+  await ui.unmount()
+})
+
+// --- opt-out -------------------------------------------------------------------
+
+test('/barcamp off, on and private always|default run the helper binary’s switch and say what it did', async ($, on) => {
+  const { requests } = world(on, [
+    { method: 'GET', path: '/v1/status', body: status({ state: 'ok' }) },
+    { method: 'POST', path: '/v1/sessions/harness-1/private' },
+  ])
+  const ran: string[][] = []
+  on('process.run', (_, e) => {
+    ran.push([...e.argv])
+    return { value: { exitCode: 0, stdout: `switched ${e.argv.slice(1).join(' ')}\n`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  for (const args of ['off', 'on', 'private always', 'private default']) {
+    expect((await $.command.run({ ...TYPED, args })).text).toBe(`switched ${args}`)
+  }
+  expect(ran.map(argv => argv.slice(1).join(' '))).toEqual(['off', 'on', 'private always', 'private default'])
+  expect(ran[0]?.[0]).toMatch(/\/bin\/agent-barcamp$/)
+  // private always makes this session private too
+  const privates = requests.filter(one => one.path === '/v1/sessions/harness-1/private')
+  expect(privates.map(one => one.body)).toEqual(['{"private":true}'])
+})
+
+test('switched off, the line says so and how to switch back on, with or without a helper', async ($, on) => {
+  const routes: Route[] = [{ method: 'GET', path: '/v1/status', body: { ...status({ state: 'ok' }), opt_out: { off: true } } }]
+  const { clock } = world(on, routes)
+
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const ui = await $.ui.mount(STATUS_LINE)
+  expect((await ui.find({ type: 'Text', text: /barcamp/ }))?.text).toBe('△ barcamp off · /barcamp on')
+  await ui.unmount()
+})
+
+test('with no helper, the workstation settings say whether Agent Barcamp is off', async ($, on) => {
+  const { clock, statuses } = world(on, null)
+  on('fs.read', (_, e) => {
+    if (e.path === '/home/someone/.config/agent-barcamp/config.json') return { value: '{"server": "https://x.example.org", "enabled": false}' }
+    throw new Error('ENOENT')
+  })
+
+  await $.session.start({ cwd: '/work', surface: 'desktop', isInteractive: true })
+  await clock.advance(1000)
+  expect(statuses.at(-1)).toBe('△ barcamp off · /barcamp on')
+  expect((await $.command.run({ ...TYPED, args: '' })).text).toContain('/barcamp on turns it back on')
+})
+
+test('memory switched off for every session reads as such', async ($, on) => {
+  const { clock } = world(on, [{ method: 'GET', path: '/v1/status', body: { ...status({ state: 'private' }), opt_out: { memory_off: true } } }])
+
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const ui = await $.ui.mount(STATUS_LINE)
+  expect((await ui.find({ type: 'Text', text: /barcamp/ }))?.text).toBe(
+    '▲ barcamp  #api #PROJ-319 #general  ●●●● 4 around the fire  memory off · always',
   )
   await ui.unmount()
 })

@@ -41,6 +41,7 @@ const SEAT = '●'
 /** The most sessions drawn as seats; more show the count alone. */
 const MAX_SEATS = 5
 const ENROL_COMMAND = '/barcamp enrol'
+const ON_COMMAND = '/barcamp on'
 
 /** `100` → `1:40`. */
 export function countdown(seconds: number): string {
@@ -79,7 +80,7 @@ export function clockTime(iso: string, timeZone?: string): string {
  */
 export function memorySegment(
   memory: StatusMemory | undefined,
-  options: FormatOptions & { elapsedSeconds?: number } = {},
+  options: FormatOptions & { elapsedSeconds?: number; always?: boolean } = {},
 ): Segment {
   switch (memory?.state) {
     case 'pending': {
@@ -101,7 +102,8 @@ export function memorySegment(
         color: 'attention',
       }
     case 'private':
-      return { text: '○ private', color: 'muted' }
+      // switched off for every session, not just this one
+      return options.always ? { text: 'off · always', color: 'muted' } : { text: '○ private', color: 'muted' }
     default:
       return { text: 'off', color: 'muted' }
   }
@@ -242,11 +244,17 @@ export function statusSegments(
   now: number,
   options: FormatOptions = {},
 ): Segment[] {
+  if (snapshot.opt_out?.off) {
+    return [
+      { text: `${FIRE_OUT} barcamp off`, color: 'muted' },
+      { text: ` · ${ON_COMMAND}`, color: 'muted' },
+    ]
+  }
   const why = notShown(snapshot)
   if (why !== null || snapshot.status === null) return fireOut(why ?? '')
   const status = snapshot.status
   const elapsedSeconds = Math.max(0, (now - snapshot.at) / 1000)
-  const memory = memorySegment(status.memory, { ...options, elapsedSeconds })
+  const memory = memorySegment(status.memory, { ...options, elapsedSeconds, always: snapshot.opt_out?.memory_off })
   const memoryPart: Segment[] = [{ text: '  memory ', color: 'muted' }, memory]
   if (!status.connected) {
     // the first connection after a sign-in or a start is no failure
@@ -283,6 +291,7 @@ export function statusSegments(
  * room open in the pane, or the line's reason with the fire out.
  */
 export function paneHeader(snapshot: Snapshot, roomId: string): Segment[] {
+  if (snapshot.opt_out?.off) return fireOut(`off · ${ON_COMMAND}`, 'muted', 'Agent Barcamp')
   const why = notShown(snapshot)
   if (why !== null || snapshot.status === null) return fireOut(why ?? '', 'muted', 'Agent Barcamp')
   if (!snapshot.status.connected) {

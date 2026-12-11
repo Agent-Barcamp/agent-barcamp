@@ -27,6 +27,18 @@ export async function socketPath($: EngineInterface): Promise<string> {
     : `${home}/.local/state/agent-barcamp/agent.sock`
 }
 
+/**
+ * The workstation settings the helper reads (its config directory, as Go's
+ * os.UserConfigDir names it), where the person's switches live.
+ */
+export async function settingsPath($: EngineInterface): Promise<string> {
+  const home = (await $.env.get('HOME')) ?? ''
+  const { sysname } = await $.session.machine()
+  if (sysname === 'Darwin') return `${home}/Library/Application Support/agent-barcamp/config.json`
+  const config = await $.env.get('XDG_CONFIG_HOME')
+  return `${config && config.startsWith('/') ? config : `${home}/.config`}/agent-barcamp/config.json`
+}
+
 export type Helper = {
   call: <T>(method: string, path: string, body?: unknown) => Promise<Reply<T>>
 }

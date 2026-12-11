@@ -31,6 +31,8 @@ commands:
   hook           handle a harness hook: hook <harness> <event>, or hook git prepare-commit-msg <file> [source]
   git            install-hook: add the Agent-Session commit trailer in this repository
   statusline     print the classic Claude Code status line: statusline claude-code
+  off, on        switch Agent Barcamp off or on, on this workstation and for your account
+  private        always: every new session starts private; default: sessions keep memory again
   version        print the version
 `
 
@@ -69,6 +71,17 @@ func run(args []string) int {
 		return runGit(ctx, args[1:])
 	case "statusline":
 		return runStatusline(ctx, args[1:])
+	case "off", "on":
+		return runSwitch(ctx, args[0])
+	case "private":
+		switch {
+		case len(args) == 2 && args[1] == "always":
+			return runSwitch(ctx, agent.SwitchMemoryAlways)
+		case len(args) == 2 && args[1] == "default":
+			return runSwitch(ctx, agent.SwitchMemoryDefault)
+		}
+		fmt.Fprintln(os.Stderr, "usage: agent-barcamp private always|default")
+		return 2
 	case "mcp":
 		if err := mcp.Run(ctx, version); err != nil && !errors.Is(err, context.Canceled) {
 			fmt.Fprintf(os.Stderr, "agent-barcamp mcp: %v\n", err)
@@ -79,6 +92,20 @@ func run(args []string) int {
 		fmt.Fprintf(os.Stderr, "agent-barcamp: unknown command %q\n\n%s", args[0], usage)
 		return 2
 	}
+}
+
+// runSwitch flips one of the person's switches (agent.Switch).
+func runSwitch(ctx context.Context, which string) int {
+	paths, err := agent.DefaultPaths()
+	if err == nil {
+		exe, _ := os.Executable()
+		err = agent.Switch(ctx, which, agent.SwitchOptions{Paths: paths, Exe: exe})
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agent-barcamp: %v\n", err)
+		return 1
+	}
+	return 0
 }
 
 // runServer runs "agent-barcamp server [migrate] [flags]". Every flag falls

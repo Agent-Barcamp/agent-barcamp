@@ -40,6 +40,8 @@ func (a *Agent) Handler() http.Handler {
 		}
 		resp, err := a.RegisterSession(r.Context(), req)
 		switch {
+		case errors.Is(err, errBarcampOff):
+			writeError(w, 503, "barcamp_off", err.Error())
 		case errors.Is(err, errNotEnrolled):
 			writeError(w, 503, "not_enrolled", err.Error())
 		case errors.Is(err, errNotRegistered):
@@ -163,6 +165,17 @@ func (a *Agent) Handler() http.Handler {
 		default:
 			writeJSON(w, 200, st)
 		}
+	})
+	// the opt-out commands changed the switches: read them now
+	mux.HandleFunc("POST /v1/preferences/refresh", func(w http.ResponseWriter, r *http.Request) {
+		if c := a.serverClient(); c != nil {
+			a.refreshPreferences(r.Context(), c)
+		}
+		select {
+		case a.beatNow <- struct{}{}:
+		default:
+		}
+		writeJSON(w, 200, a.Status(""))
 	})
 	mux.HandleFunc("GET /v1/enrol", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, a.EnrolStatus())

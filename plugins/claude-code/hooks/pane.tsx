@@ -29,6 +29,7 @@ import {
   focus,
   heldTurnName,
   HELPER_DOWN,
+  SWITCHED_OFF,
   holdTurn,
   letAgentAnswer,
   openThread,
@@ -122,7 +123,9 @@ export async function drawPane($: EngineInterface, e: RenderInput) {
         </Box>
         {data.notice !== '' && <Text color="warning">{data.notice}</Text>}
       </Box>
-      {current.status === null ? (
+      {current.opt_out?.off ? (
+        <Text dimColor>{SWITCHED_OFF}</Text>
+      ) : current.status === null ? (
         <Text dimColor>{HELPER_DOWN}</Text>
       ) : (
         <Box flexDirection="column" gap={1}>

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Agent-Barcamp/agent-barcamp/internal/agent"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 )
 
@@ -23,9 +24,10 @@ func TestSharedCases(t *testing.T) {
 			TimeZone string `json:"time_zone"`
 			Now      int64  `json:"now"`
 			Snapshot struct {
-				Reason string      `json:"reason"`
-				At     int64       `json:"at"`
-				Status *api.Status `json:"status"`
+				Reason string       `json:"reason"`
+				At     int64        `json:"at"`
+				Status *api.Status  `json:"status"`
+				OptOut agent.OptOut `json:"opt_out"`
 			} `json:"snapshot"`
 			Line        string `json:"line"`
 			HeadColor   string `json:"head_color"`
@@ -45,7 +47,7 @@ func TestSharedCases(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			segs := Segments(Snapshot{Reason: c.Snapshot.Reason, At: time.UnixMilli(c.Snapshot.At), Status: c.Snapshot.Status}, time.UnixMilli(c.Now), Options{Location: loc})
+			segs := Segments(Snapshot{Reason: c.Snapshot.Reason, At: time.UnixMilli(c.Snapshot.At), Status: c.Snapshot.Status, OptOut: c.Snapshot.OptOut}, time.UnixMilli(c.Now), Options{Location: loc})
 			if got := Plain(segs); got != c.Line {
 				t.Errorf("line = %q, want %q", got, c.Line)
 			}

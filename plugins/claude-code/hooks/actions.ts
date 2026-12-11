@@ -3,6 +3,7 @@
 import type { EngineInterface } from 'claude-code'
 
 import type {
+  OptOut,
   ActivityItem,
   EnrolStatus,
   HelperStatus,
@@ -18,7 +19,7 @@ import type {
   Turn,
 } from '../types'
 import { agentPrompt, namedRooms, personName, plain, roomNames, statusSegments } from './format'
-import { enc } from './helper'
+import { enc, settingsPath } from './helper'
 import type { FormatOptions } from './format'
 import type { Reply } from './helper'
 import {
@@ -62,6 +63,10 @@ export const HELPER_DOWN =
   "to start it now, run `agent-barcamp agent` from the plugin's bin folder. Troubleshooting: " +
   'https://github.com/Agent-Barcamp/agent-barcamp/blob/main/docs/plugins.md#troubleshooting'
 
+/** What the person reads while Agent Barcamp is switched off. */
+export const SWITCHED_OFF =
+  'Agent Barcamp is off: sessions join no rooms, get no messages and keep no memory. /barcamp on turns it back on.'
+
 /** Whether a poll since this module loaded found the helper connected. */
 let connectedOnce = false
 
@@ -79,14 +84,14 @@ export async function poll($: EngineInterface): Promise<Snapshot> {
   if (reply.kind === 'ok' && reply.data?.connected) connectedOnce = true
   const next: Snapshot =
     reply.kind === 'ok'
-      ? { reason: 'ok', status: reply.data, at, connectedOnce }
+      ? { reason: 'ok', status: reply.data, at, connectedOnce, opt_out: reply.data?.opt_out }
       : reply.kind === 'absent'
-        ? noHelper()
+        ? { ...noHelper(), opt_out: await localOptOut($) }
         : { reason: 'error', status: null, at }
   const previous = await getSnapshot($)
   // An unchanged absence draws nothing new; a status is stored each time so
   // the countdown restarts from the helper's figure.
-  if (next.reason === 'ok' || next.reason !== previous.reason) {
+  if (next.reason === 'ok' || next.reason !== previous.reason || !!next.opt_out?.off !== !!previous.opt_out?.off) {
     await setSnapshot($, next)
   }
   await syncInbox($, next.status)
@@ -95,6 +100,41 @@ export async function poll($: EngineInterface): Promise<Snapshot> {
   await toastOnce($, next)
   await ensureRegistered($, next.status)
   return next
+}
+
+/**
+ * The workstation's own switches, read from its settings while no helper
+ * runs: switched off, the hooks start none.
+ */
+async function localOptOut($: EngineInterface): Promise<OptOut | undefined> {
+  try {
+    const settings = JSON.parse(await $.fs.read(await settingsPath($))) as { enabled?: unknown; memory?: unknown }
+    return { off: settings.enabled === false, memory_off: settings.memory === 'off' }
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Flips one of the person's switches with the helper binary's own command
+ * (`agent-barcamp off|on|private always|default`), which writes the
+ * workstation settings and the account's preference, and says what it did.
+ */
+export async function flip($: EngineInterface, args: readonly string[]): Promise<string> {
+  let result
+  try {
+    result = await $.process.run([`${$.plugin.root}/bin/agent-barcamp`, ...args])
+  } catch (error) {
+    return `agent-barcamp ${args.join(' ')} did not run: ${String(error)}`
+  }
+  if (result.exitCode !== 0) return result.stderr.trim() || `agent-barcamp ${args.join(' ')} failed.`
+  if (args[0] === 'private' && args[1] === 'always') {
+    // this session too, from its next turn
+    const { helper, harnessSessionId } = await bind($)
+    await helper.call('POST', `/v1/sessions/${enc(harnessSessionId)}/private`, { private: true })
+  }
+  await poll($)
+  return result.stdout.trim()
 }
 
 /**
