@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/textsearch"
 )
 
 // memBodies keeps bodies of at least threshold bytes in a map.
@@ -205,7 +206,7 @@ func TestScanQuarantineRelease(t *testing.T) {
 	if !turn.Quarantined || !slices.Equal(turn.QuarantineRules, []string{"AWS"}) {
 		t.Fatalf("turn %+v", turn)
 	}
-	if hits, _ := s.SearchCandidates(ctx, SearchQuery{Q: "leaked"}, 10); len(hits) != 0 {
+	if hits, _ := s.SearchCandidates(ctx, SearchQuery{TSQuery: tsq("leaked")}, 10); len(hits) != 0 {
 		t.Fatalf("quarantined turn found: %+v", hits)
 	}
 	if err := s.ReleaseTurn(ctx, sess.ID, 1); err != nil {
@@ -214,7 +215,7 @@ func TestScanQuarantineRelease(t *testing.T) {
 	if err := s.ReleaseTurn(ctx, sess.ID, 1); !errors.Is(err, ErrNotQuarantined) {
 		t.Fatalf("second release: %v", err)
 	}
-	if hits, _ := s.SearchCandidates(ctx, SearchQuery{Q: "leaked"}, 10); len(hits) != 1 {
+	if hits, _ := s.SearchCandidates(ctx, SearchQuery{TSQuery: tsq("leaked")}, 10); len(hits) != 1 {
 		t.Fatalf("released turn not found: %+v", hits)
 	}
 	if got := eventTypes(t, s, w); !slices.Equal(got, []string{"turn.quarantined:1", "turn.released:1"}) {
@@ -322,7 +323,7 @@ func TestMemoryRetentionAndPins(t *testing.T) {
 	if _, err := s.pool.Exec(ctx, `UPDATE pins SET until = now() - interval '1 second'`); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PruneMemory(ctx, 365*24*time.Hour); err != nil {
+	if err := s.PruneMemory(ctx, 365*24*time.Hour, 90*24*time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	if log, _ := s.AccessLog(ctx, "alice", time.Time{}, 10); len(log) != 0 {
@@ -359,7 +360,7 @@ func TestSearchCandidatesAndSnippets(t *testing.T) {
 	if _, err := s.pool.Exec(ctx, `INSERT INTO summaries (session_id, person, state, text) VALUES ($1, 'alice', 'done', 'billing work')`, sess.ID); err != nil {
 		t.Fatal(err)
 	}
-	c, err := s.SearchCandidates(ctx, SearchQuery{Q: "billing migration"}, 10)
+	c, err := s.SearchCandidates(ctx, SearchQuery{TSQuery: tsq("billing migration")}, 10)
 	if err != nil || len(c) != 2 {
 		t.Fatalf("candidates %+v %v", c, err)
 	}
@@ -379,17 +380,17 @@ func TestSearchCandidatesAndSnippets(t *testing.T) {
 			t.Fatalf("turn candidate %+v", x)
 		}
 	}
-	if c, _ := s.SearchCandidates(ctx, SearchQuery{Q: "billing -migration"}, 10); len(c) != 1 || c[0].Type != "summary" {
+	if c, _ := s.SearchCandidates(ctx, SearchQuery{TSQuery: tsq("billing -migration")}, 10); len(c) != 1 || c[0].Type != "summary" {
 		t.Fatalf("exclusion %+v", c)
 	}
-	if c, _ := s.SearchCandidates(ctx, SearchQuery{Q: "billing", Repo: "acme/other"}, 10); len(c) != 0 {
+	if c, _ := s.SearchCandidates(ctx, SearchQuery{TSQuery: tsq("billing"), Repo: "acme/other"}, 10); len(c) != 0 {
 		t.Fatalf("repo filter %+v", c)
 	}
-	if c, _ := s.SearchCandidates(ctx, SearchQuery{Q: "billing", Person: "bob"}, 10); len(c) != 0 {
+	if c, _ := s.SearchCandidates(ctx, SearchQuery{TSQuery: tsq("billing"), Person: "bob"}, 10); len(c) != 0 {
 		t.Fatalf("person filter %+v", c)
 	}
 	future := time.Now().Add(time.Hour)
-	if c, _ := s.SearchCandidates(ctx, SearchQuery{Q: "billing", Since: &future}, 10); len(c) != 0 {
+	if c, _ := s.SearchCandidates(ctx, SearchQuery{TSQuery: tsq("billing"), Since: &future}, 10); len(c) != 0 {
 		t.Fatalf("since filter %+v", c)
 	}
 	attrs := []api.Attribute{{Name: "ticket", Value: "PROJ-1", Visibility: api.VisibleToReaders}}
@@ -408,7 +409,7 @@ func TestSearchCandidatesAndSnippets(t *testing.T) {
 		t.Fatalf("other attribute value %+v", c)
 	}
 	hits := []api.SearchHit{c[0].SearchHit, c[1].SearchHit}
-	if err := s.Snippets(ctx, "billing", hits); err != nil {
+	if err := s.Snippets(ctx, textsearch.Parse("billing"), hits); err != nil {
 		t.Fatal(err)
 	}
 	for _, h := range hits {
@@ -447,11 +448,11 @@ func TestSearchCandidatesCursorAndSkip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	all, err := s.SearchCandidates(ctx, SearchQuery{Q: "signing key"}, 100)
+	all, err := s.SearchCandidates(ctx, SearchQuery{TSQuery: tsq("signing key")}, 100)
 	if err != nil || len(all) != 13 {
 		t.Fatalf("all candidates %d %v", len(all), err)
 	}
-	q := SearchQuery{Q: "signing key"}
+	q := SearchQuery{TSQuery: tsq("signing key")}
 	var paged []SearchCandidate
 	for {
 		page, err := s.SearchCandidates(ctx, q, 4)
@@ -473,7 +474,7 @@ func TestSearchCandidatesCursorAndSkip(t *testing.T) {
 		}
 	}
 
-	skipped, err := s.SearchCandidates(ctx, SearchQuery{Q: "signing key", SkipRepos: []string{"secret/vault"},
+	skipped, err := s.SearchCandidates(ctx, SearchQuery{TSQuery: tsq("signing key"), SkipRepos: []string{"secret/vault"},
 		Own: []string{"alice"}}, 100)
 	if err != nil {
 		t.Fatal(err)
@@ -489,3 +490,6 @@ func TestSearchCandidatesCursorAndSkip(t *testing.T) {
 		t.Fatalf("skipped candidates %v", sessions)
 	}
 }
+
+// tsq is the to_tsquery text of a query that must match all its words.
+func tsq(q string) string { return textsearch.Parse(q).TSQuery(false) }

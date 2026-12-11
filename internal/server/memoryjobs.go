@@ -43,6 +43,7 @@ func (s *Server) StartJobs(ctx context.Context) {
 		go s.summaryLoop(ctx)
 	}
 	go s.refreshLoop(ctx)
+	go s.indexLoop(ctx)
 }
 
 // scanLoop re-scans uploaded turns until ctx ends, woken by uploads and
@@ -236,7 +237,7 @@ func (s *Server) maintainMemory(ctx context.Context, now time.Time) []error {
 	} else {
 		s.Metrics.memoryExpired.WithLabelValues("summary").Add(float64(n))
 	}
-	if err := s.Store.PruneMemory(ctx, s.cfg.AccessLogRetention); err != nil {
+	if err := s.Store.PruneMemory(ctx, s.cfg.AccessLogRetention, s.cfg.TurnRetention); err != nil {
 		errs = append(errs, err)
 	}
 	if s.Objects != nil {

@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -19,11 +18,6 @@ var (
 	ErrSessionPrivate = errors.New("session is private")
 	ErrNotQuarantined = errors.New("turn is not quarantined")
 )
-
-// maxIndexText caps the searchable text of one turn, in bytes. PostgreSQL
-// limits a tsvector to 1 MB, and search rarely needs more than the start of
-// a long tool output.
-const maxIndexText = 200_000
 
 // Scan states of a turn.
 const (
@@ -121,20 +115,6 @@ func TurnText(entries []api.TranscriptEntry) string {
 	return b.String()
 }
 
-// indexText returns the searchable prefix of a turn's text, without NUL
-// characters, which PostgreSQL text refuses.
-func indexText(entries []api.TranscriptEntry) string {
-	s := strings.ReplaceAll(TurnText(entries), "\x00", "")
-	if len(s) <= maxIndexText {
-		return s
-	}
-	cut := maxIndexText
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
-}
-
 // sumRedactions adds up the redaction counts of the entries per rule.
 func sumRedactions(entries []api.TranscriptEntry) []api.Redaction {
 	counts := map[string]int{}
@@ -164,7 +144,8 @@ type TurnUpload struct {
 // yet to the stored turn, so that retries are no-ops. It reports whether
 // anything changed. Uploads to a private session fail with
 // ErrSessionPrivate. A body that bodies saves to object storage replaces the
-// previous object, whose key is queued for deletion.
+// previous object, whose key is queued for deletion. The turn's search
+// chunks are rewritten in the same transaction.
 func (s *Store) UpsertTurn(ctx context.Context, up TurnUpload, bodies Bodies) (Turn, bool, error) {
 	var (
 		out     Turn
@@ -174,11 +155,12 @@ func (s *Store) UpsertTurn(ctx context.Context, up TurnUpload, bodies Bodies) (T
 		var (
 			person  string
 			private bool
+			c       chunkContext
 		)
 		// The row lock serializes uploads of a session, which keeps
 		// (session_id, turn_seq) unique across partitions.
-		if err := tx.QueryRow(ctx, `SELECT person, private FROM sessions WHERE id = $1 FOR UPDATE`,
-			up.SessionID).Scan(&person, &private); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT person, private, repo, ticket, branch FROM sessions WHERE id = $1 FOR UPDATE`,
+			up.SessionID).Scan(&person, &private, &c.repo, &c.ticket, &c.branch); err != nil {
 			return notFound(err)
 		}
 		if private {
@@ -235,13 +217,12 @@ func (s *Store) UpsertTurn(ctx context.Context, up TurnUpload, bodies Bodies) (T
 		}
 		if found {
 			out, err = scanTurn(tx.QueryRow(ctx, `UPDATE turns t SET updated_at = now(), entry_keys = $4,
-					redactions = $5, body = $6, body_key = $7, body_size = $8, index_text = $9,
-					scan_state = CASE WHEN t.scan_state = 'hit' THEN 'hit' ELSE $10 END,
+					redactions = $5, body = $6, body_key = $7, body_size = $8, index_text = '', chunked = true,
+					scan_state = CASE WHEN t.scan_state = 'hit' THEN 'hit' ELSE $9 END,
 					scan_lease = NULL, scan_attempts = 0
 				WHERE t.session_id = $1 AND t.turn_seq = $2 AND t.created_at = $3
 				RETURNING `+turnColumns,
-				up.SessionID, up.TurnSeq, createdAt, keys, redactions, inline, nullable(key), len(data),
-				indexText(entries), scanState))
+				up.SessionID, up.TurnSeq, createdAt, keys, redactions, inline, nullable(key), len(data), scanState))
 			if err != nil {
 				return err
 			}
@@ -252,14 +233,17 @@ func (s *Store) UpsertTurn(ctx context.Context, up TurnUpload, bodies Bodies) (T
 			}
 		} else {
 			out, err = scanTurn(tx.QueryRow(ctx, `INSERT INTO turns AS t (session_id, turn_seq, person, created_at,
-					entry_keys, redactions, body, body_key, body_size, index_text, scan_state)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+					entry_keys, redactions, body, body_key, body_size, index_text, chunked, scan_state)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, '', true, $10)
 				RETURNING `+turnColumns,
 				up.SessionID, up.TurnSeq, person, createdAt, keys, redactions, inline, nullable(key), len(data),
-				indexText(entries), scanState))
+				scanState))
 			if err != nil {
 				return err
 			}
+		}
+		if err := writeChunks(ctx, tx, up.SessionID, up.TurnSeq, createdAt, c, entries); err != nil {
+			return err
 		}
 		if err := adoptObject(ctx, tx, key); err != nil {
 			return err
@@ -334,27 +318,34 @@ func (s *Store) deleteTurns(ctx context.Context, tx pgx.Tx, f TurnFilter, delete
 		return out, errors.New("empty turn filter")
 	}
 	rows, err := tx.Query(ctx, `DELETE FROM turns WHERE `+where+`
-		RETURNING id, session_id, turn_seq, person, COALESCE(body_key, '')`, args...)
+		RETURNING id, session_id, turn_seq, created_at, person, COALESCE(body_key, '')`, args...)
 	if err != nil {
 		return out, err
 	}
 	type gone struct {
 		id, session string
 		seq         int64
+		createdAt   time.Time
 		person, key string
 	}
 	deleted, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (gone, error) {
 		var g gone
-		return g, r.Scan(&g.id, &g.session, &g.seq, &g.person, &g.key)
+		return g, r.Scan(&g.id, &g.session, &g.seq, &g.createdAt, &g.person, &g.key)
 	})
 	if err != nil {
 		return out, err
 	}
 	out.Turns = int64(len(deleted))
 	sessions := map[string]string{}
-	var ids, owners []string
+	var (
+		ids, owners, chunkSessions []string
+		chunkSeqs                  []int64
+		chunkTimes                 []time.Time
+	)
 	for _, g := range deleted {
 		ids, owners = append(ids, g.id), append(owners, g.person)
+		chunkSessions, chunkSeqs, chunkTimes = append(chunkSessions, g.session), append(chunkSeqs, g.seq),
+			append(chunkTimes, g.createdAt)
 		sessions[g.session] = g.person
 		if g.key != "" {
 			out.Keys = append(out.Keys, g.key)
@@ -368,6 +359,9 @@ func (s *Store) deleteTurns(ctx context.Context, tx pgx.Tx, f TurnFilter, delete
 		}
 	}
 	if err := queueObjectDeletions(ctx, tx, out.Keys); err != nil {
+		return out, err
+	}
+	if err := deleteChunks(ctx, tx, chunkSessions, chunkSeqs, chunkTimes); err != nil {
 		return out, err
 	}
 	sessionIDs := make([]string, 0, len(sessions))

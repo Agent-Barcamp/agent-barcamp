@@ -89,6 +89,12 @@ func TestSearchEvaluation(t *testing.T) {
 		t.Skip("BARCAMP_SEARCH_EVAL is not set")
 	}
 	r := newCluster(t, 1, nil)[0]
+	// BARCAMP_SEARCH_EVAL=fts leaves the trigram index out.
+	if os.Getenv("BARCAMP_SEARCH_EVAL") != "fts" {
+		if ok, err := r.srv.Store.EnableTrigram(context.Background()); err != nil || !ok {
+			t.Fatalf("trigram index: %v %v", ok, err)
+		}
+	}
 	ids := loadCorpus(t, r, searcheval.Corpus())
 	reader := r.client(t, "dev:eval:acme-devs")
 	var report searcheval.Report
@@ -125,6 +131,15 @@ func TestSearchLoad(t *testing.T) {
 		mu   sync.Mutex
 		done int
 	)
+	// Development sign-in creates each person's workstation on first use,
+	// which parallel first requests race for.
+	signedIn := map[string]bool{}
+	for _, s := range sessions {
+		if !signedIn[s.Person] {
+			signedIn[s.Person] = true
+			r.client(t, "dev:"+s.Person+":acme-devs").must(http.StatusOK, "GET", "/api/v1/rooms", nil, nil)
+		}
+	}
 	work := make(chan int)
 	for range 16 {
 		wg.Add(1)

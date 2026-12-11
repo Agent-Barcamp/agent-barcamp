@@ -17,13 +17,13 @@ func monthStart(t time.Time) time.Time {
 }
 
 // partitionedTables are the tables partitioned by month of created_at.
-var partitionedTables = []string{"messages", "turns"}
+var partitionedTables = []string{"messages", "turns", "turn_chunks"}
 
 func partitionName(table string, month time.Time) string {
 	return fmt.Sprintf("%s_y%04dm%02d", table, month.Year(), int(month.Month()))
 }
 
-var partitionPattern = regexp.MustCompile(`^(messages|turns)_y(\d{4})m(\d{2})$`)
+var partitionPattern = regexp.MustCompile(`^(messages|turns|turn_chunks)_y(\d{4})m(\d{2})$`)
 
 // EnsurePartitions creates the partitions of every partitioned table for
 // the month of now and the following ahead months.

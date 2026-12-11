@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -53,6 +54,10 @@ type Publisher interface {
 type Store struct {
 	pool *pgxpool.Pool
 	pub  Publisher
+	// trigram is set once EnableTrigram found or made the trigram index,
+	// after trigramSchema names the schema of the pg_trgm extension.
+	trigram       atomic.Bool
+	trigramSchema string
 }
 
 // Connect opens a connection pool to PostgreSQL.
