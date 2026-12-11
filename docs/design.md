@@ -171,6 +171,7 @@ Defaults, all configurable:
 | Transcript turns | 90 days |
 | Session summaries | 365 days |
 | Tombstones and the transcript access log | 365 days, never content |
+| The search log (queries and the ids of their hits) | As long as transcript turns |
 | A session pinned by its owner or an administrator, with a reason | Until unpinned, at most 2 years |
 
 Messages and turns are partitioned by month. The server creates upcoming partitions itself, without `pg_partman`, so managed PostgreSQL offerings without the extension work; it deletes expired rows and drops a past month's partition once it is empty. S3 object keys start with the month, so a lifecycle rule expires them. Every item shows its expiry date in the web UI.
@@ -210,6 +211,10 @@ The helper follows entries by key, not byte offset, because Claude Code can repl
 ### Opting out
 
 A session can be made private before its next checkpoint; it is then not captured, and the status line says so. Chat continues.
+
+### Search
+
+Search runs on PostgreSQL alone: turns are indexed as chunks of a few kilobytes with weighted fields (turn context, prose, tool calls, tool output), identifiers such as paths, camelCase words and ticket keys are expanded into their parts at index and query time, a query whose words no item holds together falls back to items holding most of them, and an optional `pg_trgm` index finds fragments of identifiers. Searches and the hits people open afterwards are logged without content to measure search. See [search](./search.md) for the design, the evaluation and the load test.
 
 ## Indicators
 

@@ -123,6 +123,12 @@ func TestSearchLoad(t *testing.T) {
 	}
 	r := newCluster(t, 1, nil)[0]
 	ctx := context.Background()
+	// BARCAMP_SEARCH_LOAD_FTS=1 leaves the trigram index out.
+	if os.Getenv("BARCAMP_SEARCH_LOAD_FTS") == "" {
+		if ok, err := r.srv.Store.EnableTrigram(ctx); err != nil || !ok {
+			t.Fatalf("trigram index: %v %v", ok, err)
+		}
+	}
 	const turnsPerSession = 40
 	sessions := searcheval.Noise(n/turnsPerSession+1, 99)
 	start := time.Now()
@@ -192,14 +198,18 @@ func TestSearchLoad(t *testing.T) {
 	t.Logf("%d searches: p50 %s, p95 %s, max %s", len(lat), lat[len(lat)/2].Round(time.Millisecond),
 		lat[len(lat)*95/100].Round(time.Millisecond), lat[len(lat)-1].Round(time.Millisecond))
 	var rows []string
-	for _, table := range []string{"turns"} {
+	for _, table := range []string{"turns", "turn_chunks"} {
 		var size string
-		if err := r.pool.QueryRow(ctx, `SELECT pg_size_pretty(sum(pg_total_relation_size(c.oid))) FROM pg_inherits i
+		if err := r.pool.QueryRow(ctx, `SELECT COALESCE(pg_size_pretty(sum(pg_total_relation_size(c.oid))), 'none') || ' in ' || count(*) || ' partitions' FROM pg_inherits i
 			JOIN pg_class c ON c.oid = i.inhrelid JOIN pg_class p ON p.oid = i.inhparent WHERE p.relname = $1
 			AND p.relnamespace = to_regnamespace(current_schema())::oid`, table).Scan(&size); err != nil {
 			t.Fatal(err)
 		}
 		rows = append(rows, table+" "+size)
 	}
-	t.Logf("sizes: %s", strings.Join(rows, ", "))
+	var chunks int
+	if err := r.pool.QueryRow(ctx, `SELECT count(*) FROM turn_chunks`).Scan(&chunks); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("sizes: %s; %d chunks", strings.Join(rows, ", "), chunks)
 }

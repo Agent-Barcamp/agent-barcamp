@@ -125,7 +125,7 @@ Session memory works with PostgreSQL alone. Object storage, the server-side re-s
 
 ### Object storage
 
-Turn bodies of at least `--s3-threshold` bytes go to an S3-compatible bucket (AWS S3, MinIO, Ceph, a cloud provider's object storage). The searchable text, capped at 200 KB per turn, stays in PostgreSQL, so search never reads the bucket. Object keys start with the month the turn was created in (`2026-12/<session>/<turn>-<random>.json`).
+Turn bodies of at least `--s3-threshold` bytes go to an S3-compatible bucket (AWS S3, MinIO, Ceph, a cloud provider's object storage). The search chunks (at most 512 KB of a turn's text) stay in PostgreSQL, so search never reads the bucket. Object keys start with the month the turn was created in (`2026-12/<session>/<turn>-<random>.json`).
 
 Create the bucket without object lock or versioning, because owners must be able to delete. The server deletes objects together with their rows: on deletion, on retention expiry and for uploads whose row never committed. A queue in the database retries failed deletions, so you need no lifecycle rule. If you want one as a backstop against orphans, make it expire objects after more than the longest possible pin (two years) plus the turn retention, for example:
 
@@ -154,6 +154,12 @@ TruffleHog is AGPL-3.0 licensed. Agent Barcamp does not vendor or link it; you p
 
 - **Helm chart**: with `memory.scanner.enabled`, an init container copies TruffleHog's static binary from its official image into a shared `emptyDir`, and the server runs it from there.
 - **Your own image**: copy the binary into a derived image, for example `COPY --from=trufflesecurity/trufflehog:<version> /usr/bin/trufflehog /scanner/trufflehog` on top of the server image.
+
+### Search
+
+Search needs no configuration. With `--search-trigram` (default on), the server uses the `pg_trgm` extension to find fragments of identifiers and hash prefixes: it creates the extension if PostgreSQL allows it (on managed offerings `pg_trgm` is usually a trusted extension the database owner may create) and its index on the search chunks. Without the extension, search works without that index and the server logs so once. Create the extension yourself, or turn the flag off, if the server's database user should not create extensions.
+
+Upgrading to chunked search does not block startup: the migration only adds tables and columns, and a background job on every replica indexes older turns, messages and summaries, newest first, a hundred at a time, resuming where it stopped after a restart. Until a turn is chunked, search finds it through its old index. `barcamp_search_backlog_indexed_total` counts its progress.
 
 ### Summaries
 

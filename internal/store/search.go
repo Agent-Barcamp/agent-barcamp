@@ -86,13 +86,14 @@ type SearchCandidate struct {
 const searchColumns = `type, key, id, session_id, room_id, kind, room_key, direct_person, repo, ticket, harness,
 	person, display, turn_seq, at`
 
-// sessionFilters are the filters on a session's items, with t as the
-// alias of the table that holds the item's person and created_at.
-func sessionFilters(t string, q SearchQuery) string {
+// sessionFilters are the filters on a session's items, with p as the
+// alias of the table that holds the item's person and t of the one that
+// holds its created_at.
+func sessionFilters(p, t string, q SearchQuery) string {
 	f := `(@repo = '' OR s.repo = @repo) AND (@ticket = '' OR s.ticket = @ticket)
-		AND (@person = '' OR T.person = @person) AND (@harness = '' OR s.harness = @harness)
-		AND NOT (s.repo = ANY(@skip) AND T.person <> ALL(@own))`
-	return strings.ReplaceAll(f, "T.", t+".") + timeFilters(t, q)
+		AND (@person = '' OR P.person = @person) AND (@harness = '' OR s.harness = @harness)
+		AND NOT (s.repo = ANY(@skip) AND P.person <> ALL(@own))`
+	return strings.ReplaceAll(f, "P.", p+".") + timeFilters(t, q)
 }
 
 // timeFilters bound created_at only when asked, so that the planner
@@ -108,21 +109,23 @@ func timeFilters(t string, q SearchQuery) string {
 	return f
 }
 
-// chunkLeg selects chunks of turns that are not quarantined, newest
-// first, at most searchCap; match is the condition on c, extra the columns
-// besides searchColumns.
+// chunkLeg selects the searchCap newest matching chunks, then drops those
+// of quarantined turns; match is the condition on c, extra the columns
+// besides searchColumns. Turns are joined only to the capped chunks:
+// joined before, the planner misjudges how many rows the join keeps.
 func chunkLeg(q SearchQuery, match, extra string) string {
 	return `SELECT 'turn' AS type,
 			c.session_id::text || '/' || c.turn_seq || '/' || c.part ||
 				CASE WHEN c.part_byte > 0 THEN '@' || c.part_byte ELSE '' END AS key,
 			t.id::text AS id, c.session_id::text AS session_id, '' AS room_id, '' AS kind, '' AS room_key,
-			'' AS direct_person, s.repo, s.ticket, s.harness, t.person, s.display_name AS display, c.turn_seq,
+			'' AS direct_person, c.repo, c.ticket, c.harness, c.person, c.display, c.turn_seq,
 			c.created_at AS at, ` + extra + `
-		FROM turn_chunks c
+		FROM (SELECT c.*, s.repo, s.ticket, s.harness, s.person, s.display_name AS display
+			FROM turn_chunks c JOIN sessions s ON s.id = c.session_id
+			WHERE ` + match + ` AND ` + sessionFilters("s", "c", q) + `
+			ORDER BY c.created_at DESC LIMIT @cap) c
 		JOIN turns t ON t.session_id = c.session_id AND t.turn_seq = c.turn_seq AND t.created_at = c.created_at
-		JOIN sessions s ON s.id = c.session_id
-		WHERE ` + match + ` AND t.scan_state <> 'hit' AND ` + sessionFilters("t", q) + timeFilters("c", q) + `
-		ORDER BY c.created_at DESC LIMIT @cap`
+		WHERE t.scan_state <> 'hit'`
 }
 
 // ftsLegs select the full-text matches of each kind, newest first, at
@@ -135,30 +138,30 @@ func ftsLegs(q SearchQuery) string {
 			COALESCE(s.harness, '') AS harness, m.author_person AS person, m.author_display AS display,
 			0::bigint AS turn_seq, m.created_at AS at, m.body_tsv || COALESCE(m.terms_tsv, ''::tsvector) AS tsv,
 			2 AS weights
-		FROM messages m CROSS JOIN q
+		FROM messages m
 		JOIN rooms r ON r.id = m.room_id
 		LEFT JOIN sessions s ON s.id = m.author_session
-		WHERE (m.body_tsv || COALESCE(m.terms_tsv, ''::tsvector)) @@ q.q AND m.retracted_at IS NULL
+		WHERE (m.body_tsv || COALESCE(m.terms_tsv, ''::tsvector)) @@ to_tsquery('simple', @tsquery) AND m.retracted_at IS NULL
 			AND (@repo = '' OR (r.kind = 'repo' AND r.key = @repo) OR s.repo = @repo)
 			AND (@ticket = '' OR (r.kind = 'task' AND r.key = @ticket) OR s.ticket = @ticket)
 			AND (@person = '' OR m.author_person = @person) AND (@harness = '' OR s.harness = @harness)
 			AND NOT (r.kind = 'repo' AND r.key = ANY(@skip))` + timeFilters("m", q) + `
 		ORDER BY m.created_at DESC LIMIT @cap)
 	UNION ALL
-	(` + chunkLeg(q, `c.tsv @@ (SELECT q FROM q)`, `c.tsv, 1 AS weights`) + `)
+	(` + chunkLeg(q, `c.tsv @@ to_tsquery('simple', @tsquery)`, `c.tsv, 1 AS weights`) + `)
 	UNION ALL
 	(SELECT 'turn', t.id::text, t.id::text, t.session_id::text, '', '', '', '', s.repo, s.ticket, s.harness,
 			t.person, s.display_name, t.turn_seq, t.created_at, t.tsv, 3
-		FROM turns t CROSS JOIN q
+		FROM turns t
 		JOIN sessions s ON s.id = t.session_id
-		WHERE NOT t.chunked AND t.tsv @@ q.q AND t.scan_state <> 'hit' AND ` + sessionFilters("t", q) + `
+		WHERE NOT t.chunked AND t.tsv @@ to_tsquery('simple', @tsquery) AND t.scan_state <> 'hit' AND ` + sessionFilters("t", "t", q) + `
 		ORDER BY t.created_at DESC LIMIT @cap)
 	UNION ALL
 	(SELECT 'summary', m.session_id::text, m.session_id::text, m.session_id::text, '', '', '', '', s.repo, s.ticket,
 			s.harness, m.person, s.display_name, 0, m.created_at, m.tsv || COALESCE(m.terms_tsv, ''::tsvector), 2
-		FROM summaries m CROSS JOIN q
+		FROM summaries m
 		JOIN sessions s ON s.id = m.session_id
-		WHERE m.state = 'done' AND (m.tsv || COALESCE(m.terms_tsv, ''::tsvector)) @@ q.q AND ` + sessionFilters("m", q) + `
+		WHERE m.state = 'done' AND (m.tsv || COALESCE(m.terms_tsv, ''::tsvector)) @@ to_tsquery('simple', @tsquery) AND ` + sessionFilters("m", "m", q) + `
 		ORDER BY m.created_at DESC LIMIT @cap)`
 }
 
