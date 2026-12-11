@@ -3,7 +3,10 @@
 // them. Changing a type here changes the protocol: keep fields additive.
 package api
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // Harness names the agent runtime a session runs in.
 type Harness string
@@ -209,6 +212,36 @@ type TranscriptEntry struct {
 	Role       string      `json:"role"`
 	Content    string      `json:"content"`
 	Redactions []Redaction `json:"redactions,omitempty"`
+	// Subagent names the subagent whose transcript the entry was merged
+	// from, empty for the session's own entries.
+	Subagent string `json:"subagent,omitempty"`
+}
+
+// subagentMarker starts the content of a subagent entry in the turn text,
+// and in entries stored before TranscriptEntry.Subagent existed.
+const subagentMarker = "[subagent "
+
+// SubagentText returns the entry's content as the turn text shows it: a
+// subagent entry's content follows a "[subagent <id>] " marker.
+func (e TranscriptEntry) SubagentText() string {
+	if e.Subagent == "" {
+		return e.Content
+	}
+	return subagentMarker + e.Subagent + "] " + e.Content
+}
+
+// SplitSubagent returns the subagent that wrote the entry and its content
+// without a marker, also for entries stored with the marker in the content.
+func (e TranscriptEntry) SplitSubagent() (subagent, content string) {
+	if e.Subagent != "" {
+		return e.Subagent, e.Content
+	}
+	if rest, ok := strings.CutPrefix(e.Content, subagentMarker); ok {
+		if id, content, ok := strings.Cut(rest, "] "); ok && id != "" && !strings.ContainsAny(id, " \n") {
+			return id, content
+		}
+	}
+	return "", e.Content
 }
 
 // Redaction records that a span was replaced, never what it contained.
@@ -260,6 +293,24 @@ type Turn struct {
 	CreatedAt       time.Time `json:"created_at"`
 	UpdatedAt       time.Time `json:"updated_at"`
 	ExpiresAt       time.Time `json:"expires_at"`
+}
+
+// Covers reports whether at falls within the turn, from its earliest entry
+// to its latest; entries without a time are ignored.
+func (t Turn) Covers(at time.Time) bool {
+	var first, last time.Time
+	for _, e := range t.Entries {
+		if e.At.IsZero() {
+			continue
+		}
+		if first.IsZero() || e.At.Before(first) {
+			first = e.At
+		}
+		if e.At.After(last) {
+			last = e.At
+		}
+	}
+	return !first.IsZero() && !at.Before(first) && !at.After(last)
 }
 
 // Summary is the generated summary of an ended session.

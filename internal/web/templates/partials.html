@@ -4,7 +4,7 @@
   <header>
     <span class="kind" title="Message kind">{{.Kind}}</span>
     <span class="author">{{if .Author.DisplayName}}{{.Author.DisplayName}}{{else}}{{.Author.Person}}{{end}}</span>
-    {{if .Author.SessionID}}<a class="agent" href="/sessions/{{.Author.SessionID}}">agent session {{short .Author.SessionID}}</a>{{end}}
+    {{if .Author.SessionID}}<a class="agent" href="{{.TurnLink}}" title="The session's turn this was posted in">agent session {{short .Author.SessionID}}</a>{{end}}
     <time datetime="{{iso .CreatedAt}}">{{when .CreatedAt}}</time>
     <span class="expiry">expires <time datetime="{{iso .ExpiresAt}}">{{date .ExpiresAt}}</time></span>
   </header>

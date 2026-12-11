@@ -471,7 +471,7 @@ func (a *Agent) redactTurn(prior []api.TranscriptEntry, entries []capture.Entry)
 	for j, e := range entries {
 		i := len(prior) + j
 		result = append(result, api.TranscriptEntry{
-			Key: e.Key, At: e.At, Role: e.Role, Content: out[i], Redactions: mergeRedactions(nil, counts[i]),
+			Key: e.Key, At: e.At, Role: e.Role, Content: out[i], Redactions: mergeRedactions(nil, counts[i]), Subagent: e.Subagent,
 		})
 	}
 	return result
@@ -499,7 +499,7 @@ func mergeRedactions(have []api.Redaction, add map[string]int) []api.Redaction {
 // preview is the first line of the turn's prompt, redacted like the rest.
 func preview(entries []api.TranscriptEntry) string {
 	for _, e := range entries {
-		if e.Role != "user" {
+		if e.Role != "user" || e.Subagent != "" {
 			continue
 		}
 		line, _, _ := strings.Cut(strings.TrimSpace(e.Content), "\n")

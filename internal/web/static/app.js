@@ -6,3 +6,9 @@ document.addEventListener("submit", function (event) {
     event.preventDefault();
   }
 });
+
+// Brings the turn a message link points at into view.
+var target = document.querySelector("[data-target]");
+if (target) {
+  target.scrollIntoView();
+}

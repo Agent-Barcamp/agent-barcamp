@@ -1,0 +1,502 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/Agent-Barcamp/agent-barcamp/internal/agent"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/transcript"
+)
+
+// Limits that keep barcamp_search and barcamp_session answers small
+// enough for an agent's context.
+const (
+	// maxResultBytes caps one answer, framing included.
+	maxResultBytes = 16 << 10
+	// maxSnippet is the longest search snippet in runes.
+	maxSnippet = 300
+	// defaultHits and maxHits are barcamp_search's default and largest limit.
+	defaultHits, maxHits = 10, 50
+	// indexPage is the most turns one turn index lists.
+	indexPage = 50
+	// maxTurns is the most turns whose content one answer shows.
+	maxTurns = 5
+	// maxPartBytes caps a prompt, text or thinking part; maxOutputBytes a
+	// tool output.
+	maxPartBytes   = 4 << 10
+	maxOutputBytes = 1 << 10
+)
+
+// optionalRead runs a helper GET whose 403 and 404 mean "not readable".
+func optionalRead(err error) (bool, error) {
+	var le *agent.LocalError
+	if errors.As(err, &le) && (le.Status == http.StatusNotFound || le.Status == http.StatusForbidden) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// roomNames maps the ids of the rooms the caller may read to kind:key.
+func (s *server) roomNames(ctx context.Context) map[string]string {
+	var rooms []api.Room
+	names := map[string]string{}
+	if s.o.Helper.Do(ctx, http.MethodGet, "/v1/rooms", nil, &rooms) == nil {
+		for _, r := range rooms {
+			names[r.ID] = string(r.Kind) + ":" + r.Key
+		}
+	}
+	return names
+}
+
+func nameOr(names map[string]string, id string) string {
+	if n, ok := names[id]; ok {
+		return n
+	}
+	return id
+}
+
+// fitting marshals as many of rows as fit into maxResultBytes after prefix
+// and reports how many did.
+func fitting[T any](prefix string, rows []T) (string, int, error) {
+	for n := len(rows); ; n-- {
+		data, err := json.MarshalIndent(rows[:n], "", "  ")
+		if err != nil {
+			return "", 0, err
+		}
+		if text := prefix + string(data); len(text) <= maxResultBytes || n == 0 {
+			return text, n, nil
+		}
+	}
+}
+
+// SearchInput is barcamp_search's input.
+type SearchInput struct {
+	Query   string `json:"query" jsonschema:"words, \"quoted phrases\", or, and -excluded words"`
+	Repo    string `json:"repo,omitempty" jsonschema:"only items of this repository (group/project)"`
+	Ticket  string `json:"ticket,omitempty" jsonschema:"only items of this ticket, such as PROJ-123"`
+	Person  string `json:"person,omitempty" jsonschema:"only items this person wrote"`
+	Harness string `json:"harness,omitempty" jsonschema:"only items of sessions of this harness: claude-code or codex"`
+	Since   string `json:"since,omitempty" jsonschema:"only items created at or after this RFC 3339 time"`
+	Until   string `json:"until,omitempty" jsonschema:"only items created before this RFC 3339 time"`
+	Limit   int    `json:"limit,omitempty" jsonschema:"at most this many hits (default 10, at most 50)"`
+}
+
+type searchRow struct {
+	Type    string    `json:"type"`
+	ID      string    `json:"id"`
+	Session string    `json:"session,omitempty"`
+	Room    string    `json:"room,omitempty"`
+	TurnSeq int64     `json:"turn_seq,omitempty"`
+	At      time.Time `json:"at"`
+	Author  string    `json:"author"`
+	Repo    string    `json:"repo,omitempty"`
+	Snippet string    `json:"snippet"`
+}
+
+const searchHint = "To read more, open a hit with barcamp_session: a message hit by message (its id), a turn or summary hit by session, " +
+	"which lists the session's turns; then from_turn=<turn_seq> with turns=1 shows that turn.\n"
+
+func (s *server) search(ctx context.Context, _ *mcp.CallToolRequest, in SearchInput) (*mcp.CallToolResult, any, error) {
+	if strings.TrimSpace(in.Query) == "" {
+		return nil, nil, errors.New("query is empty")
+	}
+	limit := in.Limit
+	if limit == 0 {
+		limit = defaultHits
+	}
+	if limit < 1 || limit > maxHits {
+		return nil, nil, fmt.Errorf("limit must be between 1 and %d", maxHits)
+	}
+	q := url.Values{"q": {in.Query}, "limit": {strconv.Itoa(limit)}}
+	for k, v := range map[string]string{"repo": in.Repo, "ticket": in.Ticket, "person": in.Person, "harness": in.Harness, "since": in.Since, "until": in.Until} {
+		if v == "" {
+			continue
+		}
+		if k == "since" || k == "until" {
+			if _, err := time.Parse(time.RFC3339, v); err != nil {
+				return nil, nil, fmt.Errorf("%s must be an RFC 3339 time such as 2026-12-01T00:00:00Z", k)
+			}
+		}
+		q.Set(k, v)
+	}
+	var hits []api.SearchHit
+	if err := s.o.Helper.Do(ctx, http.MethodGet, "/v1/search?"+q.Encode(), nil, &hits); err != nil {
+		return nil, nil, err
+	}
+	names := map[string]string{}
+	if len(hits) > 0 {
+		names = s.roomNames(ctx)
+	}
+	rows := make([]searchRow, 0, len(hits))
+	for _, h := range hits {
+		row := searchRow{Type: h.Type, ID: h.ID, Session: h.SessionID, TurnSeq: h.TurnSeq, At: h.At, Author: h.Owner.DisplayName, Repo: h.Repo, Snippet: snippet(h.Snippet)}
+		if row.Author == "" {
+			row.Author = h.Owner.Person
+		}
+		if h.RoomID != "" {
+			row.Room = nameOr(names, h.RoomID)
+		}
+		rows = append(rows, row)
+	}
+	prefix := searchHint + untrusted
+	text, n, err := fitting(prefix, rows)
+	if err != nil {
+		return nil, nil, err
+	}
+	if n < len(rows) {
+		if text, _, err = fitting(fmt.Sprintf("%d more hits did not fit; narrow the search or lower the limit.\n", len(rows)-n)+prefix, rows[:n]); err != nil {
+			return nil, nil, err
+		}
+	}
+	return textResult(text), nil, nil
+}
+
+// snippet puts a search snippet on one line and cuts it to maxSnippet runes
+// around its first match.
+func snippet(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	r := []rune(s)
+	if len(r) <= maxSnippet {
+		return s
+	}
+	match := 0
+	if i := strings.Index(s, "**"); i > 0 {
+		match = utf8.RuneCountInString(s[:i])
+	}
+	// room for an ellipsis on both sides
+	width := maxSnippet - 2
+	start := max(0, min(match-width/3, len(r)-width))
+	end := min(len(r), start+width)
+	out := string(r[start:end])
+	if start > 0 {
+		out = "…" + out
+	}
+	if end < len(r) {
+		out += "…"
+	}
+	return out
+}
+
+// SessionInput is barcamp_session's input; an answer's "next" holds the
+// input of the call that returns the rest.
+type SessionInput struct {
+	Session           string `json:"session,omitempty" jsonschema:"session id or web UI link; set session or message"`
+	Message           string `json:"message,omitempty" jsonschema:"message id or web UI link: looks up the session that wrote it and the turn it was posted in"`
+	FromTurn          int64  `json:"from_turn,omitempty" jsonschema:"first turn listed, or shown with turns (default 1, or the message's turn)"`
+	Turns             int    `json:"turns,omitempty" jsonschema:"show the content of this many turns from from_turn (at most 5); without it only the turn index is listed"`
+	Offset            int    `json:"offset,omitempty" jsonschema:"with turns: skip this many parts of the first turn, to continue a cut answer"`
+	PartOffset        int    `json:"part_offset,omitempty" jsonschema:"with turns: start the first shown part at this byte, to read the rest of a cut part"`
+	IncludeToolOutput bool   `json:"include_tool_output,omitempty" jsonschema:"with turns: also show tool outputs, each cut to 1 KiB"`
+	IncludeSubagents  bool   `json:"include_subagents,omitempty" jsonschema:"with turns: show the parts of subagents instead of one line per subagent"`
+}
+
+// args writes the input as the arguments of a call.
+func (in *SessionInput) args() string {
+	s := fmt.Sprintf("session=%s, from_turn=%d", in.Session, in.FromTurn)
+	if in.Turns > 0 {
+		s += fmt.Sprintf(", turns=%d", in.Turns)
+	}
+	if in.Offset > 0 {
+		s += fmt.Sprintf(", offset=%d", in.Offset)
+	}
+	if in.IncludeToolOutput {
+		s += ", include_tool_output=true"
+	}
+	if in.IncludeSubagents {
+		s += ", include_subagents=true"
+	}
+	return s
+}
+
+type messageRef struct {
+	ID        string    `json:"id"`
+	Room      string    `json:"room"`
+	CreatedAt time.Time `json:"created_at"`
+	// Turn is the session's turn the message was posted in, when one of
+	// the uploaded turns covers its time.
+	Turn int64 `json:"turn,omitempty"`
+}
+
+type partView struct {
+	// N is the part's position in its turn, the offset of a call that
+	// starts with it.
+	N    int    `json:"n"`
+	Kind string `json:"kind"`
+	// Subagent names the subagent of the part, or of a "subagent" line
+	// that stands for all its parts in the turn.
+	Subagent string `json:"subagent,omitempty"`
+	Text     string `json:"text"`
+	// FromByte is where Text starts in the part, CutBytes how much of it
+	// follows Text and is not shown.
+	FromByte int `json:"from_byte,omitempty"`
+	CutBytes int `json:"cut_bytes,omitempty"`
+}
+
+type turnView struct {
+	TurnSeq            int64      `json:"turn_seq"`
+	Parts              []partView `json:"parts"`
+	OmittedToolOutputs int        `json:"omitted_tool_outputs,omitempty"`
+}
+
+type sessionResult struct {
+	Session    api.Session          `json:"session"`
+	Message    *messageRef          `json:"message,omitempty"`
+	Summary    string               `json:"summary,omitempty"`
+	Transcript bool                 `json:"transcript_readable"`
+	Index      []transcript.Outline `json:"turn_index,omitempty"`
+	Turns      []turnView           `json:"turns,omitempty"`
+	Next       *SessionInput        `json:"next,omitempty"`
+	Notes      []string             `json:"notes,omitempty"`
+}
+
+func (r *sessionResult) text() (string, error) {
+	data, err := json.MarshalIndent(r, "", "  ")
+	return untrusted + string(data), err
+}
+
+// fits reports whether the answer is within maxResultBytes.
+func (r *sessionResult) fits() bool {
+	text, err := r.text()
+	return err == nil && len(text) <= maxResultBytes
+}
+
+func (s *server) lookupSession(ctx context.Context, _ *mcp.CallToolRequest, in SessionInput) (*mcp.CallToolResult, any, error) {
+	if err := s.sessionLinks(ctx, &in); err != nil {
+		return nil, nil, err
+	}
+	if (in.Session == "") == (in.Message == "") {
+		return nil, nil, errors.New("set exactly one of session and message")
+	}
+	if in.Turns < 0 || in.Turns > maxTurns {
+		return nil, nil, fmt.Errorf("turns must be between 0 and %d", maxTurns)
+	}
+	if in.Turns == 0 && (in.Offset != 0 || in.PartOffset != 0 || in.IncludeToolOutput || in.IncludeSubagents) {
+		return nil, nil, errors.New("offset, part_offset, include_tool_output and include_subagents need turns")
+	}
+	if in.Offset < 0 || in.PartOffset < 0 || in.FromTurn < 0 {
+		return nil, nil, errors.New("from_turn, offset and part_offset must not be negative")
+	}
+	var res sessionResult
+	id := in.Session
+	if in.Message != "" {
+		ref, sessionID, err := s.lookupMessage(ctx, in.Message)
+		if err != nil {
+			return nil, nil, err
+		}
+		res.Message, id = ref, sessionID
+	}
+	base := "/v1/sessions/" + url.PathEscape(id)
+	if err := s.o.Helper.Do(ctx, http.MethodGet, base, nil, &res.Session); err != nil {
+		return nil, nil, err
+	}
+	var sum api.Summary
+	ok, err := optionalRead(s.o.Helper.Do(ctx, http.MethodGet, base+"/summary", nil, &sum))
+	if err != nil {
+		return nil, nil, err
+	}
+	if ok {
+		res.Summary, _ = transcript.Cut(sum.Text, maxPartBytes)
+	}
+	from := in.FromTurn
+	if from == 0 {
+		from = 1
+		if res.Message != nil && res.Message.Turn > 0 {
+			from = res.Message.Turn
+		}
+	}
+	limit := indexPage
+	if in.Turns > 0 {
+		limit = in.Turns
+	}
+	var turns []api.Turn
+	q := url.Values{"from": {strconv.FormatInt(from, 10)}, "limit": {strconv.Itoa(limit + 1)}}
+	if res.Transcript, err = optionalRead(s.o.Helper.Do(ctx, http.MethodGet, base+"/turns?"+q.Encode(), nil, &turns)); err != nil {
+		return nil, nil, err
+	}
+	if res.Transcript {
+		if in.Turns == 0 {
+			res.index(turns)
+		} else {
+			res.content(turns, in)
+		}
+	}
+	text, err := res.text()
+	if err != nil {
+		return nil, nil, err
+	}
+	return textResult(text), nil, nil
+}
+
+// lookupMessage finds a message's room, author session and the turn it was
+// posted in.
+func (s *server) lookupMessage(ctx context.Context, id string) (*messageRef, string, error) {
+	var m api.Message
+	if err := s.o.Helper.Do(ctx, http.MethodGet, "/v1/messages/"+url.PathEscape(id), nil, &m); err != nil {
+		return nil, "", err
+	}
+	if m.Author.SessionID == "" {
+		return nil, "", fmt.Errorf("message %s was not written by an agent session but by %s", id, m.Author.Person)
+	}
+	ref := &messageRef{ID: m.ID, Room: nameOr(s.roomNames(ctx), m.RoomID), CreatedAt: m.CreatedAt}
+	var turns []api.Turn
+	q := url.Values{"at": {m.CreatedAt.Format(time.RFC3339Nano)}, "limit": {"1"}}
+	ok, err := optionalRead(s.o.Helper.Do(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(m.Author.SessionID)+"/turns?"+q.Encode(), nil, &turns))
+	if err != nil {
+		return nil, "", err
+	}
+	if ok && len(turns) > 0 {
+		ref.Turn = turns[0].TurnSeq
+	}
+	return ref, m.Author.SessionID, nil
+}
+
+// index lists the turns as outlines, as many as fit.
+func (r *sessionResult) index(turns []api.Turn) {
+	r.Notes = append(r.Notes, "Turn content is not shown. To read turns, call barcamp_session again with from_turn=<turn_seq> and turns=1 to 5.")
+	shown := 0
+	for _, t := range turns[:min(len(turns), indexPage)] {
+		r.Index = append(r.Index, transcript.OutlineOf(t))
+		if !r.fits() {
+			r.Index = r.Index[:len(r.Index)-1]
+			break
+		}
+		shown++
+	}
+	if shown < len(turns) {
+		r.Next = &SessionInput{Session: r.Session.ID, FromTurn: turns[shown].TurnSeq}
+		r.Notes = append(r.Notes, fmt.Sprintf("The index stops before turn %d: call barcamp_session with %s for the next turns.", turns[shown].TurnSeq, r.Next.args()))
+	}
+}
+
+// leftOut counts what an answer's content left out.
+type leftOut struct {
+	toolOutputs, subagents int
+	cut                    bool
+}
+
+// content shows the parts of up to in.Turns turns: prompts and text cut to
+// maxPartBytes, tool calls as one line, a subagent as one line and tool
+// outputs omitted unless asked for, until the answer is full; Next then
+// continues where it stopped.
+func (r *sessionResult) content(turns []api.Turn, in SessionInput) {
+	shown := turns[:min(len(turns), in.Turns)]
+	var left leftOut
+	for i, t := range shown {
+		r.Turns = append(r.Turns, turnView{TurnSeq: t.TurnSeq, Parts: []partView{}})
+		v := &r.Turns[len(r.Turns)-1]
+		subagents := map[string]transcript.Subagent{}
+		for _, sa := range transcript.SubagentsOf(t.Entries) {
+			subagents[sa.ID] = sa
+		}
+		lined := map[string]bool{}
+		for n, p := range transcript.Parts(t.Entries) {
+			partOffset := 0
+			if i == 0 {
+				if n < in.Offset {
+					// shown before: only remember a subagent's line
+					if p.Subagent != "" {
+						lined[p.Subagent] = true
+					}
+					continue
+				}
+				if n == in.Offset {
+					partOffset = in.PartOffset
+				}
+			}
+			pv, show := r.part(p, n, partOffset, in, &left, lined, subagents)
+			if !show {
+				if p.Kind == transcript.ToolOutput && !in.IncludeToolOutput && (p.Subagent == "" || in.IncludeSubagents) {
+					v.OmittedToolOutputs++
+				}
+				continue
+			}
+			v.Parts = append(v.Parts, pv)
+			if !r.fits() {
+				v.Parts = v.Parts[:len(v.Parts)-1]
+				r.Next = &SessionInput{Session: r.Session.ID, FromTurn: t.TurnSeq, Turns: in.Turns - i, Offset: n,
+					IncludeToolOutput: in.IncludeToolOutput, IncludeSubagents: in.IncludeSubagents}
+				r.Notes = append(r.Notes, fmt.Sprintf("This answer is full and stops at part %d of turn %d: call barcamp_session with %s for the rest.",
+					n, t.TurnSeq, r.Next.args()))
+				r.notes(left)
+				return
+			}
+		}
+	}
+	if len(turns) > len(shown) {
+		r.Next = &SessionInput{Session: r.Session.ID, FromTurn: turns[len(shown)].TurnSeq, Turns: in.Turns,
+			IncludeToolOutput: in.IncludeToolOutput, IncludeSubagents: in.IncludeSubagents}
+		r.Notes = append(r.Notes, "More turns follow: call barcamp_session with "+r.Next.args()+".")
+	}
+	r.notes(left)
+}
+
+// part renders part n of a turn starting at byte partOffset, or reports
+// that it is not shown: an omitted tool output, or a part of a subagent
+// that has its line already.
+func (r *sessionResult) part(p transcript.Part, n, partOffset int, in SessionInput, left *leftOut,
+	lined map[string]bool, subagents map[string]transcript.Subagent) (partView, bool) {
+	pv := partView{N: n, Kind: string(p.Kind), Subagent: p.Subagent}
+	if p.Subagent != "" && !in.IncludeSubagents {
+		if lined[p.Subagent] {
+			return pv, false
+		}
+		lined[p.Subagent] = true
+		left.subagents++
+		sa := subagents[p.Subagent]
+		pv.Kind, pv.Text = "subagent", fmt.Sprintf("%s (%d entries)", sa.FirstLine, sa.Entries)
+		return pv, true
+	}
+	switch {
+	case p.Kind == transcript.ToolCall:
+		pv.Text = p.Summary()
+	case p.Kind == transcript.ToolOutput && !in.IncludeToolOutput:
+		left.toolOutputs++
+		return pv, false
+	default:
+		capBytes := maxPartBytes
+		if p.Kind == transcript.ToolOutput {
+			capBytes = maxOutputBytes
+		}
+		text := p.Text
+		if partOffset > 0 {
+			pv.FromByte = runeStart(text, partOffset)
+			text = text[pv.FromByte:]
+		}
+		pv.Text, pv.CutBytes = transcript.Cut(text, capBytes)
+		left.cut = left.cut || pv.CutBytes > 0
+	}
+	return pv, true
+}
+
+// notes says how to see what content left out.
+func (r *sessionResult) notes(left leftOut) {
+	if left.toolOutputs > 0 {
+		r.Notes = append(r.Notes, fmt.Sprintf("%d tool outputs are omitted (see omitted_tool_outputs): repeat the call with include_tool_output=true to see them, each cut to %d bytes.", left.toolOutputs, maxOutputBytes))
+	}
+	if left.subagents > 0 {
+		r.Notes = append(r.Notes, fmt.Sprintf("%d subagents are shown as one line each (kind subagent): repeat the call with include_subagents=true to see their parts.", left.subagents))
+	}
+	if left.cut {
+		r.Notes = append(r.Notes, "Parts with cut_bytes are cut: the rest of part n of turn t comes with from_turn=t, offset=n, turns=1, part_offset=from_byte plus the bytes of its text.")
+	}
+}
+
+// runeStart returns the byte offset of the character at or before i in s.
+func runeStart(s string, i int) int {
+	i = min(i, len(s))
+	for i > 0 && i < len(s) && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return i
+}

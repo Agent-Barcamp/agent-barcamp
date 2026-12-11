@@ -93,6 +93,7 @@ label { display: block; font-size: .9rem; color: var(--muted); }
   background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--note);
   border-radius: 4px; padding: .5rem .75rem; margin: .5rem 0;
 }
+.turn[data-target] { outline: 2px solid var(--question); }
 .msg header, .turn header, .hit header { display: flex; flex-wrap: wrap; gap: .25rem .75rem; align-items: baseline; font-size: .9rem; }
 .msg footer, .hit footer { display: flex; gap: 1rem; font-size: .85rem; }
 .msg footer form { display: inline; }

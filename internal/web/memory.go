@@ -68,6 +68,8 @@ type sessionPage struct {
 	// administrator) may delete, pin and purge.
 	Owner  bool
 	Manage bool
+	// Target is the turn the page was opened at (?at=), 0 for none.
+	Target int64
 }
 
 // optional runs an API call whose 403 and 404 mean "nothing to show".
@@ -93,6 +95,14 @@ func (w *Web) handleSession(rw http.ResponseWriter, r *http.Request, v *viewer) 
 	if p.Transcript, err = optional(c.do(ctx, "GET", base+"/turns", nil, nil, &p.Turns)); err != nil {
 		w.fail(rw, r, v, err)
 		return
+	}
+	if at, err := time.Parse(time.RFC3339Nano, r.URL.Query().Get("at")); err == nil {
+		for _, t := range p.Turns {
+			if t.Covers(at) {
+				p.Target = t.TurnSeq
+				break
+			}
+		}
 	}
 	if p.Transcript {
 		var s api.Summary

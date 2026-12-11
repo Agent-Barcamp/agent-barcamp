@@ -56,7 +56,7 @@
 <section aria-labelledby="turns-h">
   <h2 id="turns-h">Turns</h2>
   {{range $d.Turns}}
-  <article class="turn{{if .Quarantined}} quarantined{{end}}" id="turn-{{.TurnSeq}}">
+  <article class="turn{{if .Quarantined}} quarantined{{end}}" id="turn-{{.TurnSeq}}"{{if eq .TurnSeq $d.Target}} data-target aria-current="true"{{end}}>
     <header>
       <span class="kind">turn {{.TurnSeq}}</span>
       <time datetime="{{iso .CreatedAt}}">{{when .CreatedAt}}</time>

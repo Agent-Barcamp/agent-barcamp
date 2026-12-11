@@ -279,8 +279,44 @@ func (s *Server) pinOf(ctx context.Context, sessionID string) (*api.Pin, error) 
 	return &p, err
 }
 
+// turnPage selects the turns of one GET .../turns: from a turn sequence
+// number or from the turn running at a time, at most limit turns (0: all).
+type turnPage struct {
+	from  int64
+	at    *time.Time
+	limit int
+}
+
+// queryTurnPage parses from, at and limit; it answers the request itself
+// when it returns false.
+func queryTurnPage(w http.ResponseWriter, r *http.Request) (turnPage, bool) {
+	p := turnPage{from: 1}
+	if v := r.URL.Query().Get("from"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 1 {
+			writeError(w, http.StatusBadRequest, "bad_request", "from must be a positive turn_seq")
+			return p, false
+		}
+		p.from = n
+	}
+	var ok bool
+	if p.at, ok = queryTime(w, r, "at"); !ok {
+		return p, false
+	}
+	if p.at != nil && r.URL.Query().Has("from") {
+		writeError(w, http.StatusBadRequest, "bad_request", "set at most one of from and at")
+		return p, false
+	}
+	p.limit, ok = queryLimit(w, r, 0, maxEntries)
+	return p, ok
+}
+
 func (s *Server) handleListTurns(w http.ResponseWriter, r *http.Request, id auth.Identity) {
 	sess, ok := s.readableTranscript(w, r, id)
+	if !ok {
+		return
+	}
+	page, ok := queryTurnPage(w, r)
 	if !ok {
 		return
 	}
@@ -298,8 +334,11 @@ func (s *Server) handleListTurns(w http.ResponseWriter, r *http.Request, id auth
 	owner := id.Owns(sess.Owner.Person)
 	out := []api.Turn{}
 	for _, t := range stored {
-		if t.Quarantined && !owner {
+		if (t.Quarantined && !owner) || t.TurnSeq < page.from {
 			continue
+		}
+		if page.limit > 0 && len(out) == page.limit {
+			break
 		}
 		entries, err := t.Entries(ctx, bodies{s})
 		if err != nil {
@@ -310,6 +349,9 @@ func (s *Server) handleListTurns(w http.ResponseWriter, r *http.Request, id auth
 		turn.Owner.DisplayName = sess.Owner.DisplayName
 		turn.Entries = entries
 		turn.ExpiresAt = pinUntil(t.CreatedAt, s.cfg.TurnRetention, pin)
+		if page.at != nil && len(out) == 0 && !turn.Covers(*page.at) {
+			continue
+		}
 		out = append(out, turn)
 	}
 	if !owner && len(out) > 0 {

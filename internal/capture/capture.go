@@ -33,6 +33,8 @@ type Entry struct {
 	Start bool
 	// End marks the harness's own record that a turn finished.
 	End bool
+	// Subagent names the subagent whose transcript the record is from.
+	Subagent string
 }
 
 // Options tune how records become text.
