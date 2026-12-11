@@ -76,10 +76,10 @@ func TestFold(t *testing.T) {
 
 func TestLocate(t *testing.T) {
 	turn := api.Turn{Entries: []api.TranscriptEntry{{Key: "a", Content: "first\nexport X=sk-123 now"}}}
-	if got := locate(turn, finding{EntryKey: "a", Line: 2, Start: 9, End: 15}); got != "sk-123" {
+	if got := locate(turn, finding{EntryKey: "a", Line: 2, Start: 15, End: 21}); got != "sk-123" {
 		t.Errorf("located %q", got)
 	}
-	for _, f := range []finding{{EntryKey: "b", Line: 1, End: 1}, {EntryKey: "a", Line: 3, End: 1}, {EntryKey: "a", Line: 1, Start: 2, End: 99}} {
+	for _, f := range []finding{{EntryKey: "b", End: 1}, {EntryKey: "a"}, {EntryKey: "a", Start: 2, End: 99}} {
 		if got := locate(turn, f); got != "" {
 			t.Errorf("%+v located %q", f, got)
 		}

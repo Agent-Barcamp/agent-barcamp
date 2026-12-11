@@ -154,22 +154,13 @@ type secretMark struct {
 	Text string
 }
 
-// locate finds the text a finding points at: line Line (from 1) of the
-// entry EntryKey, bytes Start to End.
+// locate finds the text a finding points at: bytes Start to End of the
+// content of the entry EntryKey.
 func locate(t api.Turn, f finding) string {
 	for _, e := range t.Entries {
-		if e.Key != f.EntryKey {
-			continue
+		if e.Key == f.EntryKey && f.Start >= 0 && f.Start < f.End && f.End <= len(e.Content) {
+			return e.Content[f.Start:f.End]
 		}
-		lines := strings.Split(e.Content, "\n")
-		if f.Line < 1 || f.Line > len(lines) {
-			return ""
-		}
-		l := lines[f.Line-1]
-		if f.Start < 0 || f.End > len(l) || f.Start >= f.End {
-			return ""
-		}
-		return l[f.Start:f.End]
 	}
 	return ""
 }

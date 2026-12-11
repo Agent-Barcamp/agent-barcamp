@@ -144,7 +144,7 @@ func TestHeldPartReview(t *testing.T) {
 				rewrite(next, func(_ *http.Request, v any) any {
 					for _, it := range v.(map[string]any)["items"].([]any) {
 						if m := it.(map[string]any); m["type"] == api.InboxHeldTurn {
-							m["findings"] = []map[string]any{{"rule": "generic-api-key", "entry_key": "k2", "line": 2, "start": 9, "end": 23, "hint": "sk-l…"}}
+							m["findings"] = []map[string]any{{"rule": "generic-api-key", "entry_key": "k2", "line": 2, "start": 19, "end": 33, "hint": "sk-l…"}}
 						}
 					}
 					return v
@@ -157,7 +157,7 @@ func TestHeldPartReview(t *testing.T) {
 					for _, turn := range v.([]any) {
 						m := turn.(map[string]any)
 						if m["quarantined"] == true {
-							m["findings"] = []map[string]any{{"rule": "generic-api-key", "entry_key": "k2", "line": 2, "start": 9, "end": 23, "hint": "sk-l…"}}
+							m["findings"] = []map[string]any{{"rule": "generic-api-key", "entry_key": "k2", "line": 2, "start": 19, "end": 33, "hint": "sk-l…"}}
 						}
 					}
 					return v
