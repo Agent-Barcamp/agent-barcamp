@@ -212,7 +212,7 @@ func TestStatuslineTreeText(t *testing.T) {
 	if !strings.Contains(string(data), `"color":"red"`) {
 		t.Fatalf("failed memory not red: %s", data)
 	}
-	if !strings.Contains(string(data), `{"type":"text","props":{"color":"#e8833a","weight":"bold"},"children":["▲ barcamp"]}`) {
+	if !strings.Contains(string(data), `{"type":"text","props":{"color":"`+statusline.EmberHex+`","weight":"bold"},"children":["▲ barcamp"]}`) {
 		t.Fatalf("brand not ember and bold: %s", data)
 	}
 }

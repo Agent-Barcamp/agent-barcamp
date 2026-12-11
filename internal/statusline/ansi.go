@@ -29,8 +29,12 @@ func ColorModeFrom(getenv func(string) string) ColorMode {
 	return Color256
 }
 
-// The ember is the one fixed colour, in 24 bits and as its nearest xterm
-// 256-colour entry: dark enough for 3:1 on white and on a dark background.
+// EmberHex is the ember, the one fixed colour of every line, for renderers
+// that take a colour by name: dark enough for 3:1 on white and on a dark
+// background.
+const EmberHex = "#d06b28"
+
+// ember is EmberHex in 24 bits and as its nearest xterm 256-colour entry.
 var ember = struct {
 	r, g, b uint8
 	xterm   int
