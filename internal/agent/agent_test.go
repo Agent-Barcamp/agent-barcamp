@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -551,7 +552,18 @@ func TestHeartbeatAndProcessExit(t *testing.T) {
 	srv := fake.New(t)
 	h := startHelper(t, srv, func(c *Config) { c.HeartbeatInterval = 30 * time.Millisecond })
 	live := h.register(t, api.HelperRegisterRequest{Harness: api.HarnessClaudeCode, HarnessSessionID: "live", PID: os.Getpid()})
-	gone := h.register(t, api.HelperRegisterRequest{Harness: api.HarnessClaudeCode, HarnessSessionID: "gone", PID: 1 << 22})
+	// the process lives until the session is registered: a heartbeat must not
+	// end the session while its registration is still running
+	proc := exec.Command("sleep", "60")
+	if err := proc.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = proc.Process.Kill(); _ = proc.Wait() })
+	gone := h.register(t, api.HelperRegisterRequest{Harness: api.HarnessClaudeCode, HarnessSessionID: "gone", PID: proc.Process.Pid})
+	if err := proc.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = proc.Wait()
 	eventually(t, "heartbeats", func() bool { return srv.Updates(live.Session.ID) >= 2 })
 	eventually(t, "the dead session ended", func() bool {
 		s, _ := srv.Session(gone.Session.ID)
