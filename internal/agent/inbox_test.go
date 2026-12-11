@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"os"
 	"testing"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
@@ -85,4 +86,49 @@ func TestForYouIgnoresOtherPeople(t *testing.T) {
 	mine := srv.AddSession("alice", api.HarnessCodex, "acme/api")
 	srv.Quarantine(mine.ID, 4)
 	eventually(t, "the held turn for you", func() bool { return h.status(t, "unknown").ForYou == 1 })
+}
+
+// A held turn of any of the person's sessions, on this workstation or
+// another, is released or deleted by its server session id: the inbox names
+// no harness session, and the band offered only a dead end for them.
+func TestHeldTurnsOfAnySessionAreReleasedOrDeleted(t *testing.T) {
+	srv := fake.New(t)
+	h := startHelper(t, srv, nil)
+	elsewhere := srv.AddSession("alice", api.HarnessCodex, "acme/api")
+	srv.Quarantine(elsewhere.ID, 4)
+	ctx := context.Background()
+	here := h.register(t, api.HelperRegisterRequest{Harness: api.HarnessCodex, HarnessSessionID: "c-1", PID: os.Getpid()}).Session
+	srv.Quarantine(here.ID, 5)
+	if err := h.local.Do(ctx, "POST", "/v1/sessions/"+elsewhere.ID+"/turns/4/release", nil, nil); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if err := h.local.Do(ctx, "POST", "/v1/sessions/"+elsewhere.ID+"/turns/4/release", nil, nil); err == nil {
+		t.Fatal("a turn released twice")
+	}
+	if err := h.local.Do(ctx, "DELETE", "/v1/sessions/"+here.ID+"/turns/5", nil, nil); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if got := srv.TurnDeletes(); len(got) != 1 || got[0].SessionID != here.ID || got[0].TurnSeq != 5 {
+		t.Fatalf("deletes = %+v", got)
+	}
+}
+
+// The status counts the held turns among for_you, so that status lines show
+// questions apart from turns to review, as the inbox changes.
+func TestStatusCountsHeldTurnsApart(t *testing.T) {
+	srv := fake.New(t)
+	h := startHelper(t, srv, nil)
+	eventually(t, "the event stream", func() bool { return srv.Connects() > 0 })
+	mine := srv.AddSession("alice", api.HarnessCodex, "acme/api")
+	bob := srv.AddSession("bob", api.HarnessCodex, "acme/api")
+	srv.Quarantine(mine.ID, 4)
+	eventually(t, "one held turn", func() bool { st := h.status(t, "unknown"); return st.ForYou == 1 && st.HeldTurns == 1 })
+	general := ""
+	for _, r := range srv.Rooms() {
+		if r.Kind == api.RoomGeneral {
+			general = r.ID
+		}
+	}
+	srv.Post(bob.Owner, api.PostMessageRequest{SessionID: bob.ID, RoomID: general, Kind: api.KindQuestion, Body: "Alice, done?", Mentions: []string{"alice"}})
+	eventually(t, "a question and a held turn", func() bool { st := h.status(t, "unknown"); return st.ForYou == 2 && st.HeldTurns == 1 })
 }

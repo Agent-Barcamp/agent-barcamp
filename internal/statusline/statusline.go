@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Agent-Barcamp/agent-barcamp/internal/agent"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 )
 
@@ -47,6 +48,9 @@ type Snapshot struct {
 	// At is when the status was read; a pending turn counts down from it.
 	At     time.Time
 	Status *api.Status
+	// OptOut is what the person switched off, from the helper or, without
+	// one, the workstation's settings.
+	OptOut agent.OptOut
 }
 
 // Options adjust the line to where it is drawn.
@@ -56,6 +60,9 @@ type Options struct {
 	// EnrolCommand is how the person signs the workstation in;
 	// EnrolCommandFor gives it per harness.
 	EnrolCommand string
+	// OnCommand is how the person switches Agent Barcamp back on;
+	// OnCommandFor gives it per harness.
+	OnCommand string
 }
 
 // The glyphs the line shares with the pane and the web UI.
@@ -66,6 +73,20 @@ const (
 	// maxSeats is the most sessions drawn as seats; more show the count alone.
 	maxSeats = 5
 )
+
+// OnCommandFor is what a person of harness h types to switch Agent
+// Barcamp back on.
+func OnCommandFor(h api.Harness) string {
+	if h == api.HarnessCodex {
+		return "agent-barcamp on"
+	}
+	return "/barcamp on"
+}
+
+// OptionsFor are the options of harness h's line: its own commands.
+func OptionsFor(h api.Harness) Options {
+	return Options{EnrolCommand: EnrolCommandFor(h), OnCommand: OnCommandFor(h)}
+}
 
 // EnrolCommandFor is what a person of harness h types to sign in.
 func EnrolCommandFor(h api.Harness) string {
@@ -80,18 +101,20 @@ func countdown(seconds float64) string {
 	return fmt.Sprintf("%d:%02d", total/60, total%60)
 }
 
-// Memory renders the memory part; elapsed counts a pending turn down.
-func Memory(m api.MemoryStatus, elapsed time.Duration, loc *time.Location) Segment {
+// Memory renders the memory part; elapsed counts a pending turn down;
+// always says that memory is switched off for every session.
+func Memory(m api.MemoryStatus, elapsed time.Duration, loc *time.Location, always bool) Segment {
 	switch m.State {
 	case api.MemoryPending:
-		return Segment{Text: fmt.Sprintf("↑ turn %s in %s", turnOrUnknown(m.PendingTurn), countdown(float64(m.UploadInSeconds)-elapsed.Seconds())), Color: Muted}
+		return Segment{Text: "↑ uploads in " + countdown(float64(m.UploadInSeconds)-elapsed.Seconds()), Color: Muted}
 	case api.MemoryUploading:
 		return Segment{Text: "↑ uploading", Color: Muted}
 	case api.MemoryOK:
 		if m.LastUpload != nil {
 			return Segment{Text: "✓ " + m.LastUpload.In(loc).Format("15:04"), Color: OK}
 		}
-		return Segment{Text: "✓", Color: OK}
+		// nothing uploaded yet: a tick would read as something was
+		return Segment{Text: "on", Color: Muted}
 	case api.MemoryFailed:
 		return Segment{Text: fmt.Sprintf("⚠ %d queued", m.Queued), Color: Error}
 	case api.MemoryQuarantined:
@@ -99,18 +122,14 @@ func Memory(m api.MemoryStatus, elapsed time.Duration, loc *time.Location) Segme
 		if len(m.QuarantinedTurns) > 0 {
 			turn = fmt.Sprint(m.QuarantinedTurns[0])
 		}
-		return Segment{Text: "⚠ review turn " + turn, Color: Attention}
+		return Segment{Text: "⚠ review part " + turn, Color: Attention}
 	case api.MemoryPrivate:
+		if always {
+			return Segment{Text: "off · always", Color: Muted}
+		}
 		return Segment{Text: "○ private", Color: Muted}
 	}
 	return Segment{Text: "off", Color: Muted}
-}
-
-func turnOrUnknown(n int64) string {
-	if n == 0 {
-		return "?"
-	}
-	return fmt.Sprint(n)
 }
 
 // aroundTheFire says how many sessions share the rooms, this one included.
@@ -132,8 +151,15 @@ func seats(online int) string {
 
 // roomNames are the rooms as the line shows them: a repository by the last
 // part of its path unless another joined repository ends the same, the
-// other rooms by their key.
-func roomNames(rooms []api.StatusRoom) []string {
+// other rooms by their key. Direct rooms stay out: their key names two
+// principals, and what waits in them shows as "for you".
+func roomNames(all []api.StatusRoom) []string {
+	rooms := make([]api.StatusRoom, 0, len(all))
+	for _, r := range all {
+		if r.Kind != api.RoomDirect {
+			rooms = append(rooms, r)
+		}
+	}
 	short := func(r api.StatusRoom) string {
 		if r.Kind != api.RoomRepo {
 			return r.Key
@@ -170,9 +196,16 @@ func Segments(s Snapshot, now time.Time, o Options) []Segment {
 	out := func(why string, c Color) []Segment {
 		return []Segment{{Text: fireOut + " barcamp", Color: c}, {Text: "  " + why, Color: c}}
 	}
+	if s.OptOut.Off {
+		on := o.OnCommand
+		if on == "" {
+			on = OnCommandFor(api.HarnessClaudeCode)
+		}
+		return []Segment{{Text: fireOut + " barcamp off", Color: Muted}, {Text: " · " + on, Color: Muted}}
+	}
 	if s.Reason == ReasonAbsent || s.Status == nil {
 		if s.Reason == ReasonAbsent {
-			return out("helper not running", Muted)
+			return out("helper not running · start a new session", Muted)
 		}
 		return out("helper not answering", Muted)
 	}
@@ -184,7 +217,7 @@ func Segments(s Snapshot, now time.Time, o Options) []Segment {
 		return out("signing in", Muted)
 	}
 	elapsed := max(now.Sub(s.At), 0)
-	memory := []Segment{{Text: "  memory ", Color: Muted}, Memory(st.Memory, elapsed, loc)}
+	memory := []Segment{{Text: "  memory ", Color: Muted}, Memory(st.Memory, elapsed, loc, s.OptOut.MemoryOff)}
 	if !st.Connected {
 		return append(out("disconnected, retrying", Error), memory...)
 	}
@@ -198,9 +231,19 @@ func Segments(s Snapshot, now time.Time, o Options) []Segment {
 		line = append(line, Segment{Text: " "}, Segment{Text: "#", Color: Muted}, Segment{Text: name})
 	}
 	line = append(line, Segment{Text: "  "})
-	// what waits for the person takes the place of who is around the fire
+	// what waits for the person takes the place of who is around the fire:
+	// questions apart from held turns
+	held := min(max(st.HeldTurns, 0), st.ForYou)
+	if questions := st.ForYou - held; questions > 0 {
+		line = append(line, Segment{Text: fmt.Sprintf("? %d for you", questions), Color: Question})
+		if held > 0 {
+			line = append(line, Segment{Text: "  "})
+		}
+	}
+	if held > 0 {
+		line = append(line, Segment{Text: fmt.Sprintf("⚠ %d to review", held), Color: Attention})
+	}
 	if st.ForYou > 0 {
-		line = append(line, Segment{Text: fmt.Sprintf("? %d for you", st.ForYou), Color: Question})
 		return append(line, memory...)
 	}
 	if drawn := seats(st.Online); drawn != "" {

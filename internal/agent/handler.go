@@ -40,6 +40,8 @@ func (a *Agent) Handler() http.Handler {
 		}
 		resp, err := a.RegisterSession(r.Context(), req)
 		switch {
+		case errors.Is(err, errBarcampOff):
+			writeError(w, 503, "barcamp_off", err.Error())
 		case errors.Is(err, errNotEnrolled):
 			writeError(w, 503, "not_enrolled", err.Error())
 		case errors.Is(err, errNotRegistered):
@@ -150,6 +152,8 @@ func (a *Agent) Handler() http.Handler {
 		switch {
 		case errors.Is(err, errBadServerURL):
 			writeError(w, 400, "bad_request", err.Error())
+		case errors.Is(err, errNoServer):
+			writeError(w, 400, "no_server", err.Error())
 		case errors.Is(err, errEnrolRunning):
 			writeError(w, 409, "enrolling", err.Error())
 		case errors.As(err, &elsewhere):
@@ -161,6 +165,17 @@ func (a *Agent) Handler() http.Handler {
 		default:
 			writeJSON(w, 200, st)
 		}
+	})
+	// the opt-out commands changed the switches: read them now
+	mux.HandleFunc("POST /v1/preferences/refresh", func(w http.ResponseWriter, r *http.Request) {
+		if c := a.serverClient(); c != nil {
+			a.refreshPreferences(r.Context(), c)
+		}
+		select {
+		case a.beatNow <- struct{}{}:
+		default:
+		}
+		writeJSON(w, 200, a.Status(""))
 	})
 	mux.HandleFunc("GET /v1/enrol", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, a.EnrolStatus())
@@ -243,6 +258,9 @@ func (a *Agent) Handler() http.Handler {
 		"GET /v1/sessions/{id}",
 		"GET /v1/sessions/{id}/turns",
 		"GET /v1/sessions/{id}/summary",
+		// held turns of any of the person's sessions, by server session id
+		"POST /v1/sessions/{id}/turns/{seq}/release",
+		"DELETE /v1/sessions/{id}/turns/{seq}",
 		"POST /v1/rooms/join",
 		"POST /v1/rooms/{id}/leave",
 	} {
@@ -252,6 +270,7 @@ func (a *Agent) Handler() http.Handler {
 	for _, route := range []string{
 		"GET /v1/inbox",
 		"POST /v1/inbox/{id}/dismiss",
+		"POST /v1/inbox/{id}/restore",
 		"GET /v1/activity",
 	} {
 		mux.HandleFunc(route, func(w http.ResponseWriter, r *http.Request) {

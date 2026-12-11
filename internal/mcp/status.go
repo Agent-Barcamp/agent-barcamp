@@ -21,7 +21,7 @@ func (s *server) statusTool(ctx context.Context, _ *mcp.CallToolRequest, _ struc
 		me.Harness = api.HarnessCodex
 	}
 	snap := statusline.Read(ctx, s.o.Helper, me.HarnessSessionID)
-	segments := statusline.Segments(snap, time.Now(), statusline.Options{EnrolCommand: statusline.EnrolCommandFor(me.Harness)})
+	segments := statusline.Segments(snap, time.Now(), statusline.OptionsFor(me.Harness))
 	return textResult(statusline.Plain(segments)), nil, nil
 }
 
@@ -49,7 +49,7 @@ func (s *server) statusline(ctx context.Context, req *mcp.ReadResourceRequest) (
 	// a failed read would stop Codex's reader until the person reselects the
 	// provider, so an absent helper is rendered, not returned as an error
 	status := statusline.Read(ctx, s.o.Helper, snap.Thread.ID)
-	codex := statusline.Options{EnrolCommand: statusline.EnrolCommandFor(api.HarnessCodex)}
+	codex := statusline.OptionsFor(api.HarnessCodex)
 	tree := StatuslineTree(statusline.Segments(status, time.Now(), codex), snap.Thread.Model.DisplayName, snap.Thread.Workspace.Cwd)
 	data, err := json.Marshal(tree)
 	if err != nil {
@@ -65,9 +65,9 @@ type node struct {
 }
 
 // treeColors are Codex's colours for the roles: the theme's own for
-// states, so they follow it, and the brand's ember as it is.
+// states, so they follow it, and the ember every line shares.
 var treeColors = map[statusline.Color]string{
-	statusline.Brand: "#e8833a", statusline.OK: "green", statusline.Error: "red",
+	statusline.Brand: statusline.EmberHex, statusline.OK: "green", statusline.Error: "red",
 	statusline.Attention: "yellow", statusline.Question: "blue", statusline.Muted: "status-metadata",
 }
 

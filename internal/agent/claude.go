@@ -23,8 +23,10 @@ import (
 // by the user, under peerToken with the same procStart. Claude Code also
 // exports the socket and a token to every process it starts, the
 // SessionStart hook included, as CLAUDE_CODE_MESSAGING_SOCKET and
-// CLAUDE_CODE_MESSAGING_TOKEN; the hook hands those to the helper as a
-// fallback for when the registry cannot be read.
+// CLAUDE_CODE_MESSAGING_TOKEN. Those are the variables of the session that
+// started the process, which is another session when a hook runs for a
+// nested or test session, so the hook hands them on only when the registry
+// names that socket for the hook's own session (ClaudeInboxOf).
 
 // ClaudeHome returns CLAUDE_CONFIG_DIR, else ~/.claude.
 func ClaudeHome() string {
@@ -95,6 +97,25 @@ func findClaudeEntry(home, sessionID string, pid int) (claudeEntry, bool) {
 	return claudeEntry{}, false
 }
 
+// ClaudeInboxOf reports whether the registry names socket as the inbox of
+// the running session sessionID.
+func ClaudeInboxOf(home, sessionID, socket string) bool {
+	e, ok := findClaudeEntry(home, sessionID, 0)
+	return ok && socket != "" && e.Socket == socket
+}
+
+// claudeSocketOwner returns the running session whose registry entry names
+// socket as its inbox, "" when none does.
+func claudeSocketOwner(home, socket string) string {
+	matches, _ := filepath.Glob(filepath.Join(home, "sessions", "*.json"))
+	for _, m := range matches {
+		if e, ok := readClaudeEntry(m); ok && e.Socket == socket && PIDAlive(e.PID) {
+			return e.SessionID
+		}
+	}
+	return ""
+}
+
 // ClaudeSessionPID returns the Claude Code process among pids (a hook's
 // ancestors) whose registry entry is sessionID's; 0 when none is.
 func ClaudeSessionPID(home, sessionID string, pids []int) int {
@@ -159,7 +180,8 @@ func (d *ClaudeDeliverer) home() string {
 var errNoInbox = errors.New("the session's inbox socket is unknown")
 
 // inbox returns the socket and token to use: the registry's, which follow a
-// resumed session, else what the SessionStart hook passed.
+// resumed session, else what the SessionStart hook passed, unless the
+// registry names that socket for another session.
 func (d *ClaudeDeliverer) inbox(s *Session) (socket, token string, err error) {
 	if e, ok := findClaudeEntry(d.home(), s.HarnessSessionID, s.PID); ok && e.Socket != "" {
 		if e.PeerProtocol != 0 && e.PeerProtocol != knownPeerProtocol {
@@ -172,6 +194,9 @@ func (d *ClaudeDeliverer) inbox(s *Session) (socket, token string, err error) {
 		return e.Socket, token, nil
 	}
 	if s.InboxSocket == "" {
+		return "", "", errNoInbox
+	}
+	if owner := claudeSocketOwner(d.home(), s.InboxSocket); owner != "" && owner != s.HarnessSessionID {
 		return "", "", errNoInbox
 	}
 	return s.InboxSocket, s.InboxToken, nil

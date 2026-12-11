@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/client/fake"
 )
 
 func writeFile(t *testing.T, path, content string) {
@@ -54,6 +56,20 @@ func TestClaudeRegistryInbox(t *testing.T) {
 	}
 	if _, _, err := d.inbox(&Session{HarnessSessionID: "s-3"}); err != errNoInbox {
 		t.Fatalf("no inbox = %v", err)
+	}
+	// a stored socket that the registry names for another session is that
+	// session's inbox (a state kept from an older helper): never written to
+	leaked := &Session{HarnessSessionID: "s-4", InboxSocket: "/run/cc/" + p + ".sock", InboxToken: "hook-token"}
+	if socket, _, err := d.inbox(leaked); err != errNoInbox {
+		t.Fatalf("another session's inbox = %q %v", socket, err)
+	}
+	if got := ClaudeInboxOf(home, "s-1", "/run/cc/"+p+".sock"); !got {
+		t.Fatal("the registry's own socket of s-1 is refused")
+	}
+	for _, tc := range [][2]string{{"s-2", "/run/cc/" + p + ".sock"}, {"s-1", "/from/hook.sock"}} {
+		if ClaudeInboxOf(home, tc[0], tc[1]) {
+			t.Fatalf("%s's inbox %s accepted", tc[0], tc[1])
+		}
 	}
 
 	// an unknown wire version is not guessed at
@@ -160,10 +176,24 @@ func TestFraming(t *testing.T) {
 	if strings.Count(text, "peer message>>>") != 1 {
 		t.Errorf("the body can close the frame:\n%s", text)
 	}
-	if !strings.Contains(text, `session "sess-9"`) {
+	if !strings.Contains(text, `mentions ["sess-9"]`) {
 		t.Errorf("a session's question does not name the session to answer:\n%s", text)
 	}
 	if r := FrameRetraction("m/1", Source{Person: "Bob"}); !strings.HasPrefix(r, "[barcamp:retract:m_1] ▲ barcamp · ") || !strings.Contains(r, "Bob (a person)") || !strings.Contains(r, "Disregard its content") {
 		t.Errorf("retraction = %s", r)
+	}
+}
+
+// A Claude Code session registered without a pid (by the mod, after the
+// person signed in) takes its process from Claude Code's registry, so it
+// ends with its process and the MCP server finds it by its ancestors.
+func TestClaudeSessionWithoutPIDTakesTheRegistrys(t *testing.T) {
+	h := startHelper(t, fake.New(t), nil)
+	pid := strconv.Itoa(os.Getpid())
+	writeFile(t, filepath.Join(h.dir, "claude", "sessions", pid+".json"), `{"pid":`+pid+`,"sessionId":"c-9","peerProtocol":1,"messagingSocketPath":"/run/cc/9.sock"}`)
+	h.register(t, api.HelperRegisterRequest{Harness: api.HarnessClaudeCode, HarnessSessionID: "c-9"})
+	var hs api.HelperSession
+	if err := h.local.Do(context.Background(), "GET", "/v1/sessions/resolve?pids="+pid, nil, &hs); err != nil || hs.HarnessSessionID != "c-9" {
+		t.Fatalf("resolve by pid = %+v, %v", hs, err)
 	}
 }

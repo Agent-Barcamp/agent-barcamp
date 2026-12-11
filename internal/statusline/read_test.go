@@ -36,14 +36,14 @@ func TestClaudeCodeCommand(t *testing.T) {
 	if h.path != "/v1/status?harness_session_id=s-1" {
 		t.Fatalf("asked %s", h.path)
 	}
-	if got := out.String(); !strings.Contains(got, "#\x1b[0mapi  ") || !strings.Contains(got, "●● 2 around the fire") || !strings.Contains(got, "\x1b[1;38;2;232;131;58m▲ barcamp") || !strings.HasSuffix(got, "\n") {
+	if got := out.String(); !strings.Contains(got, "#\x1b[0mapi  ") || !strings.Contains(got, "●● 2 around the fire") || !strings.Contains(got, "\x1b[1;38;2;208;107;40m▲ barcamp") || !strings.HasSuffix(got, "\n") {
 		t.Fatalf("line = %q", got)
 	}
 
 	out.Reset()
 	absent := agent.Dial(filepath.Join(t.TempDir(), "none.sock"))
 	_ = ClaudeCode(context.Background(), absent, strings.NewReader(`{}`), &out, env(map[string]string{"NO_COLOR": "1"}))
-	if out.String() != "△ barcamp  helper not running\n" {
+	if out.String() != "△ barcamp  helper not running · start a new session\n" {
 		t.Fatalf("absent line = %q", out.String())
 	}
 

@@ -138,6 +138,36 @@ type sourceInput struct {
 	Getenv    func(string) string
 }
 
+// transcriptFacts picks what transcript-derived attributes may show of a
+// session's turns, oldest first. Every session in the session's rooms sees
+// these values, so nothing comes from a turn that is held (by the person or
+// for review after the server's scan), a prompt only from a turn the server
+// took, and the harness's title, which repeats what the prompts said, only
+// while no turn is held and one was taken.
+func transcriptFacts(title string, turns []*memTurn) (string, string, [][]string) {
+	var lastPrompt string
+	var paths [][]string
+	held, uploaded := false, false
+	for i := len(turns) - 1; i >= 0; i-- {
+		t := turns[i]
+		if t.State == api.TurnHeld || t.State == api.TurnQuarantined {
+			held = true
+			continue
+		}
+		if t.State == api.TurnUploaded {
+			uploaded = true
+			if lastPrompt == "" {
+				lastPrompt = t.Preview
+			}
+		}
+		paths = append(paths, t.Paths)
+	}
+	if held || !uploaded {
+		title = ""
+	}
+	return title, lastPrompt, paths
+}
+
 // slowCache keeps the values of sources that run commands, per attribute.
 type slowCache struct {
 	mu     sync.Mutex
@@ -438,14 +468,7 @@ func (a *Agent) describe(ctx context.Context, c *client.Client, hsid, cwd string
 		in.Private = s.Private
 	}
 	if ms, ok := a.mem.sessions[hsid]; ok && !in.Private {
-		in.Title = ms.Cursor.SessionTitle()
-		for i := len(ms.Turns) - 1; i >= 0; i-- {
-			t := ms.Turns[i]
-			if in.LastPrompt == "" {
-				in.LastPrompt = t.Preview
-			}
-			in.TurnPaths = append(in.TurnPaths, t.Paths)
-		}
+		in.Title, in.LastPrompt, in.TurnPaths = transcriptFacts(ms.Cursor.SessionTitle(), ms.Turns)
 	}
 	cache, ok := a.slow[hsid]
 	if !ok {

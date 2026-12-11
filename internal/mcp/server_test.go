@@ -176,7 +176,7 @@ func TestStatuslineResource(t *testing.T) {
 		t.Fatalf("contents = %+v", res.Contents)
 	}
 	text := res.Contents[0].Text
-	for _, want := range []string{`"type":"row"`, `"general"`, `memory `, `"✓"`, `gpt-x · api`, `"preserveWhitespace":true`} {
+	for _, want := range []string{`"type":"row"`, `"general"`, `memory `, `"on"`, `gpt-x · api`, `"preserveWhitespace":true`} {
 		if !strings.Contains(text, want) {
 			t.Errorf("tree lacks %s: %s", want, text)
 		}
@@ -212,7 +212,7 @@ func TestStatuslineTreeText(t *testing.T) {
 	if !strings.Contains(string(data), `"color":"red"`) {
 		t.Fatalf("failed memory not red: %s", data)
 	}
-	if !strings.Contains(string(data), `{"type":"text","props":{"color":"#e8833a","weight":"bold"},"children":["▲ barcamp"]}`) {
+	if !strings.Contains(string(data), `{"type":"text","props":{"color":"`+statusline.EmberHex+`","weight":"bold"},"children":["▲ barcamp"]}`) {
 		t.Fatalf("brand not ember and bold: %s", data)
 	}
 }

@@ -689,6 +689,20 @@ func (a *Agent) finishUpload(ctx context.Context, c *client.Client, j uploadJob,
 		t = ms.turn(j.seq)
 	}
 	deleteAfter := t == nil || t.Deleted
+	if err != nil && client.CodeOf(err) == "memory_off" && t != nil {
+		// the person switched memory off for their account: the server keeps
+		// nothing of this session, so nothing more is captured or kept here
+		a.log.Printf("session %s: memory is off for the account; the session is private", j.hsid)
+		ms.Turns = dropTurn(ms.Turns, t.Seq)
+		if s, ok := a.st.Sessions[j.hsid]; ok {
+			s.Private = true
+			a.syncMemLocked(s)
+			a.persistLocked()
+		}
+		a.persistMemLocked(ms)
+		a.mu.Unlock()
+		return
+	}
 	if err != nil {
 		a.log.Printf("uploading turn %d of %s: %v", j.seq, j.serverID, err)
 		if client.StatusOf(err) == http.StatusNotImplemented {

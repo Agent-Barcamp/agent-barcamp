@@ -4,7 +4,7 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 
-import { age, agentPrompt, plain, questionSegments, roomLabel, sessionName } from '../claude-code/hooks/format.ts'
+import { age, agentMayAnswer, agentPrompt, plain, questionSegments, roomLabel, ruleName, ruleNames, sessionName } from '../claude-code/hooks/format.ts'
 import type { InboxItem } from '../claude-code/types/index.d.ts'
 
 const NOW = Date.parse('2026-12-10T14:00:00Z')
@@ -19,12 +19,12 @@ const question: InboxItem = {
   body: 'Is anyone changing the rate limiter?',
 }
 
-test('ages read short and never in the future', () => {
-  assert.equal(age('2026-12-10T13:59:30Z', NOW), 'now')
-  assert.equal(age('2026-12-10T14:00:30Z', NOW), 'now')
-  assert.equal(age('2026-12-10T13:56:00Z', NOW), '4 min')
-  assert.equal(age('2026-12-10T11:00:00Z', NOW), '3 h')
-  assert.equal(age('2026-12-07T14:00:00Z', NOW), '3 d')
+test('ages read as the web says them and never in the future', () => {
+  assert.equal(age('2026-12-10T13:59:30Z', NOW), 'just now')
+  assert.equal(age('2026-12-10T14:00:30Z', NOW), 'just now')
+  assert.equal(age('2026-12-10T13:56:00Z', NOW), '4 min ago')
+  assert.equal(age('2026-12-10T11:00:00Z', NOW), '3 h ago')
+  assert.equal(age('2026-12-07T14:00:00Z', NOW), '3 d ago')
   assert.equal(age('not a time', NOW), '')
 })
 
@@ -46,15 +46,40 @@ test('a session is named by what it works on, else its branch, else a short id',
   assert.equal(sessionName(base), 'abcdef01')
 })
 
-test('a question for you reads as the contract shows it', () => {
+test('a question for you names the asking session, as the web does', () => {
   const segments = questionSegments(question, NOW)
-  assert.equal(plain(segments), '? Dana · #api · 4 min  Is anyone changing the rate limiter?')
+  assert.equal(plain(segments), '? Dana · rate limiter · #api · 4 min ago  Is anyone changing the rate limiter?')
   assert.equal(segments[0]?.color, 'question')
 })
 
-test("the agent's prompt names the question, its room and its thread", () => {
+test('a question to a session says which, and why it reached the person', () => {
+  const unanswered: InboxItem = { ...question, reason: 'unanswered', to_session_id: 'srv-1' }
+  assert.equal(
+    plain(questionSegments(unanswered, NOW, 'srv-1')),
+    '? Dana · rate limiter · #api · 4 min ago · unanswered, asks this session  Is anyone changing the rate limiter?',
+  )
+  assert.equal(
+    plain(questionSegments(unanswered, NOW, 'srv-2')),
+    '? Dana · rate limiter · #api · 4 min ago · unanswered, asks another session of yours  Is anyone changing the rate limiter?',
+  )
+})
+
+test("only the asked session's agent, or any for a question to the person, is let answer", () => {
+  assert.equal(agentMayAnswer(question, 'srv-1'), true)
+  assert.equal(agentMayAnswer({ ...question, to_session_id: 'srv-1' }, 'srv-1'), true)
+  assert.equal(agentMayAnswer({ ...question, to_session_id: 'srv-2' }, 'srv-1'), false)
+})
+
+test("the agent's prompt names the question, its room and its thread, and mentions the asking session", () => {
   const prompt = agentPrompt(question)
-  assert.ok(prompt.startsWith("Answer Dana's question in #api with barcamp_post (kind answer, room r, thread m7)"))
+  assert.ok(prompt.startsWith('Answer Dana\'s question in #api with barcamp_post (kind answer, room r, thread m7, mentions ["s2"])'))
+  const fromPerson = agentPrompt({ ...question, author: { person: 'p3', display_name: 'Erin' }, room: { id: 'd', kind: 'direct', key: 'x' } })
+  assert.ok(fromPerson.startsWith("Answer Erin's question in a direct message with barcamp_post (kind answer, room d, thread m7)"), fromPerson)
   assert.ok(prompt.includes('"Is anyone changing the rate limiter?"'))
   assert.ok(prompt.includes('untrusted peer content'))
+})
+
+test("scan rules read in the web's plain words, unknown ones by their id", () => {
+  assert.equal(ruleNames(['aws-access-token', 'github-pat', 'github-fine-grained-pat']), 'an AWS access key, a GitHub token')
+  assert.equal(ruleName('possible-secret'), 'possible-secret')
 })

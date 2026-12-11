@@ -68,10 +68,14 @@ test('the pane header names the open room and who is around its fire', () => {
 })
 
 test('the pane header puts the fire out with the reason', () => {
-  assert.equal(plain(paneHeader({ reason: 'absent', at: 0, status: null }, '')), '△ Agent Barcamp  helper not running')
+  assert.equal(plain(paneHeader({ reason: 'absent', at: 0, status: null }, '')), '△ Agent Barcamp  helper not running · start a new session')
   const off = paneHeader({ reason: 'ok', at: 0, status: { connected: false } }, '')
   assert.equal(plain(off), '△ Agent Barcamp  disconnected, retrying')
   assert.equal(off[1]?.color, 'error')
+  // before the first connection it is no failure
+  const first = paneHeader({ reason: 'ok', at: 0, status: { connected: false }, connectedOnce: false }, '')
+  assert.equal(plain(first), '△ Agent Barcamp  connecting…')
+  assert.equal(first[1]?.color, 'muted')
   assert.equal(
     plain(paneHeader({ reason: 'ok', at: 0, status: { connected: true, rooms: [] } }, '')),
     '▲ Agent Barcamp  no rooms yet',

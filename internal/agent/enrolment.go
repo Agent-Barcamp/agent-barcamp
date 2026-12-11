@@ -26,7 +26,29 @@ type enrolment struct {
 var (
 	errBadServerURL = errors.New("the server URL must be https, or http on localhost")
 	errEnrolRunning = errors.New("a sign-in is already under way")
+	errNoServer     = errors.New("no Agent Barcamp server is configured on this workstation: name its server URL")
 )
+
+// enrolServer is the server a sign-in goes to: the one named, else the
+// configured one, else the one the workstation is enrolled with.
+func (a *Agent) enrolServer(named string) (string, error) {
+	if strings.TrimSpace(named) != "" {
+		return named, nil
+	}
+	if a.cfg.Server != "" {
+		return a.cfg.Server, nil
+	}
+	if s := DefaultServer(a.cfg.Paths.Config, os.Getenv); s != "" {
+		return s, nil
+	}
+	a.serverClient()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.cred != nil {
+		return a.cred.Server, nil
+	}
+	return "", errNoServer
+}
 
 // enrolledElsewhereError refuses a sign-in with another server than the one
 // the workstation is enrolled with.
@@ -62,7 +84,11 @@ func serverURL(raw string) (string, error) {
 // reports whether a sign-in started; without one the workstation is
 // already enrolled with that server.
 func (a *Agent) StartEnrol(req api.HelperEnrolRequest) (api.EnrolStatus, bool, error) {
-	server, err := serverURL(req.Server)
+	named, err := a.enrolServer(req.Server)
+	if err != nil {
+		return api.EnrolStatus{}, false, err
+	}
+	server, err := serverURL(named)
 	if err != nil {
 		return api.EnrolStatus{}, false, err
 	}

@@ -29,20 +29,25 @@ func ColorModeFrom(getenv func(string) string) ColorMode {
 	return Color256
 }
 
-// shade is a role's terminal colour: 24-bit and its nearest entry of the
-// xterm 256-colour palette.
-type shade struct {
+// EmberHex is the ember, the one fixed colour of every line, for renderers
+// that take a colour by name: dark enough for 3:1 on white and on a dark
+// background.
+const EmberHex = "#d06b28"
+
+// ember is EmberHex in 24 bits and as its nearest xterm 256-colour entry.
+var ember = struct {
 	r, g, b uint8
 	xterm   int
-}
+}{0xD0, 0x6B, 0x28, 166}
 
-var shades = map[Color]shade{
-	Brand:     {0xE8, 0x83, 0x3A, 173},
-	OK:        {0x4C, 0xC3, 0x8A, 72},
-	Error:     {0xE5, 0x65, 0x5D, 167},
-	Attention: {0xE0, 0xB3, 0x41, 179},
-	Question:  {0x6C, 0x8F, 0xF0, 69},
-	Muted:     {0x8A, 0x93, 0xA6, 103},
+// states are the terminal's own sixteen colours (SGR codes), so its theme
+// keeps them readable on light and dark backgrounds alike.
+var states = map[Color]string{
+	OK:        "32",
+	Error:     "31",
+	Attention: "33",
+	Question:  "34",
+	Muted:     "90",
 }
 
 // ANSI joins the segments with terminal colours in mode.
@@ -54,12 +59,13 @@ func ANSI(segments []Segment, mode ColorMode) string {
 			if s.Bold {
 				codes = append(codes, "1")
 			}
-			if c, ok := shades[s.Color]; ok {
-				if mode == TrueColor {
-					codes = append(codes, fmt.Sprintf("38;2;%d;%d;%d", c.r, c.g, c.b))
-				} else {
-					codes = append(codes, fmt.Sprintf("38;5;%d", c.xterm))
-				}
+			switch {
+			case s.Color == Brand && mode == TrueColor:
+				codes = append(codes, fmt.Sprintf("38;2;%d;%d;%d", ember.r, ember.g, ember.b))
+			case s.Color == Brand:
+				codes = append(codes, fmt.Sprintf("38;5;%d", ember.xterm))
+			case states[s.Color] != "":
+				codes = append(codes, states[s.Color])
 			}
 		}
 		if len(codes) == 0 {

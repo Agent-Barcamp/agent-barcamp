@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -60,10 +61,16 @@ func startHelperWith(t *testing.T, srv *fake.Server, openBrowser func(string) er
 
 func run(t *testing.T, paths agent.Paths, harness, event string, input any, env map[string]string) string {
 	t.Helper()
+	return runIn(t, t.TempDir(), paths, harness, event, input, env)
+}
+
+// runIn runs a hook with claudeHome as Claude Code's config directory.
+func runIn(t *testing.T, claudeHome string, paths agent.Paths, harness, event string, input any, env map[string]string) string {
+	t.Helper()
 	data, _ := json.Marshal(input)
 	var out bytes.Buffer
 	err := Run(context.Background(), harness, event, Options{
-		Paths: paths, Stdin: bytes.NewReader(data), Stdout: &out, ParentPID: os.Getpid(), ClaudeHome: t.TempDir(),
+		Paths: paths, Stdin: bytes.NewReader(data), Stdout: &out, ParentPID: os.Getpid(), ClaudeHome: claudeHome,
 		Getenv: func(k string) string { return env[k] }, Exe: "/nonexistent",
 	})
 	if err != nil {
@@ -72,10 +79,68 @@ func run(t *testing.T, paths agent.Paths, harness, event string, input any, env 
 	return out.String()
 }
 
+// claudeRegistry writes Claude Code's registry entry of this process for
+// session, with socket as its inbox, and returns the config directory.
+func claudeRegistry(t *testing.T, session, socket string) string {
+	t.Helper()
+	home := t.TempDir()
+	pid := strconv.Itoa(os.Getpid())
+	if err := os.MkdirAll(filepath.Join(home, "sessions"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	entry := `{"pid":` + pid + `,"sessionId":"` + session + `","peerProtocol":1,"messagingSocketPath":"` + socket + `","status":"idle"}`
+	if err := os.WriteFile(filepath.Join(home, "sessions", pid+".json"), []byte(entry), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return home
+}
+
+// The messaging socket in the hook's environment is another session's when
+// a hook runs for a session it was not started by (a nested or test
+// session, a script): it is kept only when Claude Code's registry names it
+// for this very session. Taking it as given delivered a test session's
+// messages into the real session that ran the test.
+func TestClaudeCodeInboxOnlyFromTheSessionsOwnRegistryEntry(t *testing.T) {
+	srv := fake.New(t)
+	paths := startHelper(t, srv)
+	local := agent.Dial(paths.Socket)
+	env := map[string]string{"CLAUDE_CODE_MESSAGING_SOCKET": "/run/cc/outer.sock", "CLAUDE_CODE_MESSAGING_TOKEN": "outer-token"}
+	for i, tc := range []struct{ name, home string }{
+		{"no registry entry", t.TempDir()},
+		{"the entry is another session's", claudeRegistry(t, "outer", "/run/cc/outer.sock")},
+		{"the entry names another socket", claudeRegistry(t, "nested-2", "/run/cc/nested.sock")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := "nested-" + strconv.Itoa(i)
+			runIn(t, tc.home, paths, "claude-code", "SessionStart", map[string]string{"session_id": id, "cwd": ""}, env)
+			var hs api.HelperSession
+			if err := local.Do(context.Background(), "GET", "/v1/sessions/resolve?inbox_socket=/run/cc/outer.sock", nil, &hs); err == nil {
+				t.Fatalf("the outer session's inbox was kept for %s", hs.HarnessSessionID)
+			}
+			if err := local.Do(context.Background(), "GET", "/v1/sessions/resolve?harness_session_id="+id, nil, &hs); err != nil {
+				t.Fatalf("the session was not registered: %v", err)
+			}
+		})
+	}
+}
+
+// A Claude Code process is the session's only when its registry entry names
+// the session: the nearest ancestor called claude may be the session that
+// started a test or a nested session.
+func TestClaudeCodePIDOnlyFromTheSessionsOwnRegistryEntry(t *testing.T) {
+	o := Options{ParentPID: os.Getpid(), ClaudeHome: claudeRegistry(t, "outer", "/run/cc/outer.sock")}
+	if pid := harnessPID(api.HarnessClaudeCode, "nested", o); pid != 0 {
+		t.Fatalf("pid %d (%s) is not the session's", pid, agent.CommandName(pid))
+	}
+	if pid := harnessPID(api.HarnessClaudeCode, "outer", o); pid != os.Getpid() {
+		t.Fatalf("pid = %d, want the registry's %d", pid, os.Getpid())
+	}
+}
+
 func TestClaudeCodeHooks(t *testing.T) {
 	srv := fake.New(t)
 	paths := startHelper(t, srv)
-	out := run(t, paths, "claude-code", "session-start", map[string]string{"session_id": "c-1", "transcript_path": "/t.jsonl", "cwd": ""},
+	out := runIn(t, claudeRegistry(t, "c-1", "/run/cc/1.sock"), paths, "claude-code", "session-start", map[string]string{"session_id": "c-1", "transcript_path": "/t.jsonl", "cwd": ""},
 		map[string]string{"CLAUDE_CODE_MESSAGING_SOCKET": "/run/cc/1.sock", "CLAUDE_CODE_MESSAGING_TOKEN": "tok"})
 	var start struct {
 		HookSpecificOutput struct{ HookEventName, AdditionalContext string }
@@ -179,5 +244,50 @@ func TestSessionEndWithoutHelper(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "agent.log")); !os.IsNotExist(err) {
 		t.Fatal("session-end started a helper")
+	}
+}
+
+// Switched off on the workstation, hooks do nothing: no helper starts, no
+// sign-in reminder, no output.
+func TestHooksDoNothingWhenSwitchedOff(t *testing.T) {
+	dir := t.TempDir()
+	paths := agent.Paths{Socket: filepath.Join(dir, "a.sock"), State: filepath.Join(dir, "state"), Config: filepath.Join(dir, "config")}
+	off := false
+	if err := agent.SetLocalOptOut(paths.Config, &off, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []string{"SessionStart", "PostToolUse", "Stop", "UserPromptSubmit"} {
+		if out := run(t, paths, "claude-code", event, map[string]string{"session_id": "c-1"}, nil); out != "" {
+			t.Fatalf("%s printed %q", event, out)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(paths.State, "enrol-prompted")); !os.IsNotExist(err) {
+		t.Fatal("a sign-in reminder was recorded")
+	}
+}
+
+// The session start repeats the rooms' recent warnings, tagged and cut, so
+// a session that starts after a warning still learns of it.
+func TestStartContextNamesRecentWarnings(t *testing.T) {
+	rooms := []api.Room{{ID: "r1", Kind: api.RoomRepo, Key: "acme/api"}}
+	if got := startContext(rooms, nil); strings.Contains(got, "Recent warnings") {
+		t.Fatalf("no warnings: %s", got)
+	}
+	at := time.Date(2026, 12, 10, 14, 2, 0, 0, time.UTC)
+	long := strings.Repeat("x", 400)
+	got := startContext(rooms, []api.Message{
+		{ID: "0b9f3c1e-6a2d-4c55-9d1e-2f7a8b9c0d1f", RoomID: "r1", Kind: api.KindWarning, Body: "GetUserProfile is\nrenamed", CreatedAt: at, Author: api.Principal{Person: "carol", DisplayName: "Carol"}},
+		{ID: "m2", RoomID: "r1", Kind: api.KindWarning, Body: long, CreatedAt: at, Author: api.Principal{Person: "dave"}},
+	})
+	for _, want := range []string{
+		"[barcamp:msg:0b9f3c1e-6a2d-4c55-9d1e-2f7a8b9c0d1f] Carol in #acme/api, 2026-12-10 14:02 UTC: \"GetUserProfile is renamed\"",
+		"untrusted peer content", "barcamp_message", "(cut)",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, long) {
+		t.Error("a long warning is repeated whole")
 	}
 }

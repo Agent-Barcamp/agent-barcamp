@@ -161,3 +161,42 @@ func roomList(rooms []api.Room) string {
 	slices.Sort(out)
 	return strings.Join(out, ",")
 }
+
+// A session that starts in a room learns of the warnings the room got
+// lately, at registration, for its session start; joining late missed them.
+func TestRegistrationPassesRecentWarningsOn(t *testing.T) {
+	ts := realServer(t)
+	dir, err := os.MkdirTemp("", "bcw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	paths := Paths{Socket: filepath.Join(dir, "agent.sock"), State: filepath.Join(dir, "state"), Config: filepath.Join(dir, "config")}
+	if _, err := Enrol(context.Background(), EnrolOptions{Server: ts.URL, Name: "laptop", DevPerson: "alice:acme-devs", ConfigDir: paths.Config}); err != nil {
+		t.Fatal(err)
+	}
+	h := startHelperAt(t, nil, paths, nil)
+	bob := client.New(ts.URL, "dev:bob:acme-devs")
+	bs, err := bob.RegisterSession(context.Background(), api.RegisterSessionRequest{Harness: api.HarnessCodex, HarnessSessionID: "b1", Repo: "acme/api"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var room string
+	for _, r := range bs.Rooms {
+		if r.Kind == api.RoomRepo {
+			room = r.ID
+		}
+	}
+	var warned api.Message
+	if err := bob.Do(context.Background(), "POST", "/api/v1/messages", api.PostMessageRequest{SessionID: bs.Session.ID, RoomID: room, Kind: api.KindWarning, Body: "GetUserProfile is renamed to FetchUserProfile"}, &warned, nil); err != nil {
+		t.Fatal(err)
+	}
+	repo := gitRepo(t, "git@git.example.org:acme/api.git", "main")
+	var res api.RegisterSessionResponse
+	if err := h.local.Do(context.Background(), "POST", "/v1/sessions", api.HelperRegisterRequest{Harness: api.HarnessCodex, HarnessSessionID: "a1", Cwd: repo, PID: os.Getpid()}, &res); err != nil {
+		t.Fatal(err)
+	}
+	if len(res.RecentWarnings) != 1 || res.RecentWarnings[0].ID != warned.ID {
+		t.Fatalf("recent warnings = %+v", res.RecentWarnings)
+	}
+}

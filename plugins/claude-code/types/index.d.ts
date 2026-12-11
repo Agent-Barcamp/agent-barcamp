@@ -46,7 +46,17 @@ export type HelperStatus = {
   enrolment?: EnrolStatus
   /** What waits for the person (`GET /v1/inbox`); absent from older helpers. */
   for_you?: number
+  /** The held turns among `for_you`; absent from older helpers. */
+  held_turns?: number
+  /** What the person switched off; absent from older helpers. */
+  opt_out?: OptOut
 }
+
+/**
+ * What the person switched off, on this workstation or for their account:
+ * Agent Barcamp as a whole (`off`), or memory for every new session.
+ */
+export type OptOut = { off?: boolean; memory_off?: boolean }
 
 /** What the last poll of the helper found. */
 export type Snapshot = {
@@ -55,6 +65,14 @@ export type Snapshot = {
   status: HelperStatus | null
   /** When it was read, in `$.clock.now()` milliseconds. */
   at: number
+  /**
+   * Whether the helper was connected at any poll since this session's mod
+   * loaded: until it was, a disconnected status is a first connection, not a
+   * failure. Absent (other renderers) reads as a failure.
+   */
+  connectedOnce?: boolean
+  /** What the person switched off: the helper's, or the workstation settings' while no helper runs. */
+  opt_out?: OptOut
 }
 
 export type Principal = {
@@ -120,13 +138,23 @@ export type SearchHit = {
 export type InboxRoom = { id: string; kind: RoomKind; key: string }
 
 /**
+ * Why an inbox item waits for the person: a question asks them (`asked_you`),
+ * asked one of their sessions and found no answer in ten minutes
+ * (`unanswered`), or a turn is held for review (`held`). Absent from older
+ * servers.
+ */
+export type InboxReason = 'asked_you' | 'unanswered' | 'asked_session' | 'held'
+
+/**
  * One thing that waits for the person (`GET /v1/inbox`): a question that asks
  * them or one of their sessions, or a held turn of one of their sessions. A
- * question can be dismissed; a held turn leaves once released or deleted.
+ * question can be dismissed and restored; a held turn leaves once released
+ * or deleted. A held turn's `author` is its session.
  */
 export type InboxItem = {
   id: string
   type: 'question' | 'held_turn'
+  reason?: InboxReason
   created_at: string
   room?: InboxRoom
   thread_id?: string
@@ -157,8 +185,11 @@ export type ActivityItem = {
 /** A section of the pane, which `/barcamp <section>` scrolls to. */
 export type Section = 'for-you' | 'fire' | 'activity' | 'rooms' | 'memory' | 'search'
 
-/** The thread the pane shows in place of its room's conversation. */
-export type ThreadView = { id: string; room: InboxRoom }
+/**
+ * The thread the pane shows in place of its room's conversation;
+ * `isQuestion` when its root is a question, which a reply then answers.
+ */
+export type ThreadView = { id: string; room: InboxRoom; isQuestion?: boolean }
 
 /** What waits for the person, as the band and the pane last read it. */
 export type InboxState = {
@@ -168,6 +199,9 @@ export type InboxState = {
   /** When they were read, in `$.clock.now()` milliseconds. */
   at: number
 }
+
+/** A question the person dismissed, and until when the band offers to undo it. */
+export type DismissedItem = { item: InboxItem; until: number }
 
 /** One session around the fire and the joined rooms it sits in, by name. */
 export type Seat = { session: Session; rooms: string[] }
@@ -200,6 +234,8 @@ declare module 'claude-code' {
       pane: Shaped<PaneData>
       /** The memory state the last toast was raised for, so a failure toasts once. */
       toasted: string
+      /** The question dismissed last, which the band offers to bring back for a while. */
+      dismissed: Shaped<DismissedItem | null>
     }
   }
 }

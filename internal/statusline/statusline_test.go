@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Agent-Barcamp/agent-barcamp/internal/agent"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 )
 
@@ -23,9 +24,10 @@ func TestSharedCases(t *testing.T) {
 			TimeZone string `json:"time_zone"`
 			Now      int64  `json:"now"`
 			Snapshot struct {
-				Reason string      `json:"reason"`
-				At     int64       `json:"at"`
-				Status *api.Status `json:"status"`
+				Reason string       `json:"reason"`
+				At     int64        `json:"at"`
+				Status *api.Status  `json:"status"`
+				OptOut agent.OptOut `json:"opt_out"`
 			} `json:"snapshot"`
 			Line        string `json:"line"`
 			HeadColor   string `json:"head_color"`
@@ -45,7 +47,7 @@ func TestSharedCases(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			segs := Segments(Snapshot{Reason: c.Snapshot.Reason, At: time.UnixMilli(c.Snapshot.At), Status: c.Snapshot.Status}, time.UnixMilli(c.Now), Options{Location: loc})
+			segs := Segments(Snapshot{Reason: c.Snapshot.Reason, At: time.UnixMilli(c.Snapshot.At), Status: c.Snapshot.Status, OptOut: c.Snapshot.OptOut}, time.UnixMilli(c.Now), Options{Location: loc})
 			if got := Plain(segs); got != c.Line {
 				t.Errorf("line = %q, want %q", got, c.Line)
 			}
@@ -72,14 +74,17 @@ func forYouColor(segments []Segment) Color {
 	return ""
 }
 
+// The states take the terminal's own sixteen colours, which its theme
+// keeps readable on light and dark backgrounds; fixed colours fell to
+// about 2:1 on white. Only the ember is fixed, dark enough for 3:1 on both.
 func TestANSI(t *testing.T) {
 	segs := []Segment{{Text: "a"}, {Text: "b", Color: Brand, Bold: true}, {Text: "c", Color: Muted}, {Text: "d", Color: Question}}
 	for _, c := range []struct {
 		mode ColorMode
 		want string
 	}{
-		{TrueColor, "a\x1b[1;38;2;232;131;58mb\x1b[0m\x1b[38;2;138;147;166mc\x1b[0m\x1b[38;2;108;143;240md\x1b[0m"},
-		{Color256, "a\x1b[1;38;5;173mb\x1b[0m\x1b[38;5;103mc\x1b[0m\x1b[38;5;69md\x1b[0m"},
+		{TrueColor, "a\x1b[1;38;2;208;107;40mb\x1b[0m\x1b[90mc\x1b[0m\x1b[34md\x1b[0m"},
+		{Color256, "a\x1b[1;38;5;166mb\x1b[0m\x1b[90mc\x1b[0m\x1b[34md\x1b[0m"},
 		{NoColor, "abcd"},
 	} {
 		if got := ANSI(segs, c.mode); got != c.want {
@@ -114,5 +119,20 @@ func TestEnrolCommandPerHarness(t *testing.T) {
 	}
 	if got := EnrolCommandFor(api.HarnessClaudeCode); got != "/barcamp enrol" {
 		t.Errorf("claude code enrol = %q", got)
+	}
+}
+
+// Each harness's line names its own commands: a Codex person switches
+// Agent Barcamp back on in a terminal, not with a slash command.
+func TestOptionsForEachHarness(t *testing.T) {
+	off := Snapshot{Reason: ReasonOK, Status: &api.Status{Connected: true}, OptOut: agent.OptOut{Off: true}}
+	if got := Plain(Segments(off, time.Now(), OptionsFor(api.HarnessCodex))); got != "△ barcamp off · agent-barcamp on" {
+		t.Errorf("codex = %q", got)
+	}
+	if got := Plain(Segments(off, time.Now(), OptionsFor(api.HarnessClaudeCode))); got != "△ barcamp off · /barcamp on" {
+		t.Errorf("claude code = %q", got)
+	}
+	if o := OptionsFor(api.HarnessCodex); o.EnrolCommand != "agent-barcamp enrol" {
+		t.Errorf("codex enrol = %q", o.EnrolCommand)
 	}
 }
