@@ -92,8 +92,8 @@ An Ask names whom it asks: the people and sessions it reaches. */}}
     {{if or .Ask.People .Ask.Sessions}}
     <p class="meta">An Ask reaches only whom you tick: a person sees it under Now, a session gets it at once.</p>
     <div class="askee-list">
-    {{range .Ask.People}}<label><input type="checkbox" name="mention" value="{{.}}"> {{.}}</label>{{end}}
-    {{range .Ask.Sessions}}<label><input type="checkbox" name="mention" value="{{.SessionID}}"> {{.SessionName}} <span class="meta">({{.Person}}'s session)</span></label>{{end}}
+    {{range .Ask.People}}<label><input type="checkbox" name="mention" value="{{.Person}}"> {{.Name}}</label>{{end}}
+    {{range .Ask.Sessions}}<label><input type="checkbox" name="mention" value="{{.SessionID}}"> {{.SessionName}} <span class="meta">({{if .Mine}}your session{{else}}{{.Name}}'s session{{end}})</span></label>{{end}}
     </div>
     {{else}}
     <p class="meta">Nobody is here to ask right now. A note stays in the room for whoever comes.</p>

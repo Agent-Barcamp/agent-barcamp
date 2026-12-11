@@ -94,12 +94,23 @@ type participant struct {
 	SessionID   string `json:"session_id"`
 	SessionName string `json:"session_name"`
 	Person      string `json:"person"`
+	DisplayName string `json:"display_name,omitempty"`
+	// Mine is set for the viewer's own sessions.
+	Mine bool `json:"-"`
+}
+
+// Name names the participant's person.
+func (p participant) Name() string {
+	if p.DisplayName != "" {
+		return p.DisplayName
+	}
+	return p.Person
 }
 
 // addressees are whom a question from the composer can ask: the people
 // with a session in the room, and their sessions.
 type addressees struct {
-	People   []string
+	People   []participant
 	Sessions []participant
 }
 
@@ -110,13 +121,17 @@ func (w *Web) participants(ctx context.Context, v *viewer, roomID string, presen
 	if err := w.api(v).do(ctx, "GET", "/api/v1/rooms/"+url.PathEscape(roomID)+"/participants", nil, nil, &list); err != nil {
 		list = nil
 		for _, p := range presence {
-			list = append(list, participant{SessionID: p.Session.ID, SessionName: p.Session.SessionName, Person: p.Session.Owner.Person})
+			list = append(list, participant{SessionID: p.Session.ID, SessionName: p.Session.SessionName,
+				Person: p.Session.Owner.Person, DisplayName: p.Session.Owner.DisplayName})
 		}
 	}
 	var a addressees
+	seen := map[string]bool{}
 	for _, p := range list {
-		if p.Person != "" && !v.ID.Owns(p.Person) && !slices.Contains(a.People, p.Person) {
-			a.People = append(a.People, p.Person)
+		p.Mine = v.ID.Owns(p.Person)
+		if p.Person != "" && !p.Mine && !seen[p.Person] {
+			seen[p.Person] = true
+			a.People = append(a.People, p)
 		}
 		a.Sessions = append(a.Sessions, p)
 	}
