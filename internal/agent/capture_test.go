@@ -455,10 +455,15 @@ func TestLeftoversCapturedAtStart(t *testing.T) {
 	h.tr.prompt("turn 2 while the helper was down")
 	h.tr.end()
 	startHelperAt(t, srv, h.paths, func(c *Config) { c.HoldWindow = time.Millisecond })
-	eventually(t, "the leftover", func() bool { return len(srv.Uploads()) == 2 })
-	if u := srv.Uploads()[1]; u.TurnSeq != 2 {
-		t.Fatalf("leftover = %+v", u)
-	}
+	// turn 1 may upload again (its final capture replaces a checkpoint), so look for turn 2 rather than an index
+	eventually(t, "the leftover", func() bool {
+		for _, u := range srv.Uploads() {
+			if u.TurnSeq == 2 {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 func TestCaptureCodexRollout(t *testing.T) {
