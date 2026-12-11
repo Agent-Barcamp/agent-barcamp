@@ -93,7 +93,9 @@ func (p *Postgres) Ready() <-chan struct{} { return p.ready }
 
 // Run implements Fanout. It holds one connection that listens, and
 // reconnects with backoff. After a reconnect it signals subscribers with 0,
-// because announcements may have been missed meanwhile.
+// because announcements may have been missed meanwhile. The connection is
+// taken from the pool, and closing the pool waits for it, so end ctx and
+// wait for Run to return before closing the pool.
 func (p *Postgres) Run(ctx context.Context) error {
 	backoff := 100 * time.Millisecond
 	first := true
