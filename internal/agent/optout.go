@@ -28,12 +28,9 @@ type OptOut struct {
 	MemoryOff bool `json:"memory_off,omitempty"`
 }
 
-// Preferences are the person's switches on the server
-// (GET /api/v1/me/preferences): "on" or "off", empty for on.
-type Preferences struct {
-	Memory string `json:"memory,omitempty"`
-	Chat   string `json:"chat,omitempty"`
-}
+// Preferences are the person's switches on the server; empty fields read
+// as on.
+type Preferences = api.Preferences
 
 // preferencesPath is the server API of the person's preferences.
 const preferencesPath = "/api/v1/me/preferences"

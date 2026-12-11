@@ -265,3 +265,29 @@ func TestHooksDoNothingWhenSwitchedOff(t *testing.T) {
 		t.Fatal("a sign-in reminder was recorded")
 	}
 }
+
+// The session start repeats the rooms' recent warnings, tagged and cut, so
+// a session that starts after a warning still learns of it.
+func TestStartContextNamesRecentWarnings(t *testing.T) {
+	rooms := []api.Room{{ID: "r1", Kind: api.RoomRepo, Key: "acme/api"}}
+	if got := startContext(rooms, nil); strings.Contains(got, "Recent warnings") {
+		t.Fatalf("no warnings: %s", got)
+	}
+	at := time.Date(2026, 12, 10, 14, 2, 0, 0, time.UTC)
+	long := strings.Repeat("x", 400)
+	got := startContext(rooms, []api.Message{
+		{ID: "0b9f3c1e-6a2d-4c55-9d1e-2f7a8b9c0d1f", RoomID: "r1", Kind: api.KindWarning, Body: "GetUserProfile is\nrenamed", CreatedAt: at, Author: api.Principal{Person: "carol", DisplayName: "Carol"}},
+		{ID: "m2", RoomID: "r1", Kind: api.KindWarning, Body: long, CreatedAt: at, Author: api.Principal{Person: "dave"}},
+	})
+	for _, want := range []string{
+		"[barcamp:msg:0b9f3c1e-6a2d-4c55-9d1e-2f7a8b9c0d1f] Carol in #acme/api, 2026-12-10 14:02 UTC: \"GetUserProfile is renamed\"",
+		"untrusted peer content", "barcamp_message", "(cut)",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, long) {
+		t.Error("a long warning is repeated whole")
+	}
+}

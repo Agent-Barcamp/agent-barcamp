@@ -551,10 +551,16 @@ func (a *Agent) registerWithServer(ctx context.Context, hsid, cwd string) (api.R
 	for _, r := range resp.Rooms {
 		a.rooms[r.ID] = r
 	}
+	if resp.Preferences != nil {
+		a.prefs = *resp.Preferences
+	}
 	a.persistLocked()
 	a.syncMemLocked(s)
 	a.kick()
-	return registerResponseLocked(s), nil
+	out := registerResponseLocked(s)
+	// for the session start: what the rooms were warned about lately
+	out.RecentWarnings, out.Preferences = resp.RecentWarnings, resp.Preferences
+	return out, nil
 }
 
 // sessionByServerIDLocked finds a session by its server id.
@@ -1263,6 +1269,10 @@ func (a *Agent) Status(hsid string) HelperStatus {
 	st := a.status(hsid)
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.prefs != (Preferences{}) {
+		p := a.prefs
+		st.Preferences = &p
+	}
 	return HelperStatus{Status: st, OptOut: a.optOutLocked()}
 }
 
