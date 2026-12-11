@@ -356,3 +356,35 @@ func roomRefs(refs []api.RoomRef) string {
 	}
 	return strings.Join(out, ",")
 }
+
+// The session's name reached every room member with a prompt the server's
+// scan then held for review (a key in it). Transcript-derived values come
+// only from turns the server took and never from a held turn.
+func TestTranscriptFactsLeaveHeldTurnsOut(t *testing.T) {
+	turn := func(state, preview, path string) *memTurn {
+		return &memTurn{State: state, Preview: preview, Paths: []string{path}}
+	}
+	for _, tc := range []struct {
+		name                string
+		turns               []*memTurn
+		title, prompt, path string
+	}{
+		{"newest turn held for review", []*memTurn{turn(api.TurnUploaded, "fix the login", "a.go"), turn(api.TurnQuarantined, "use the key AKIAFAKE", "b.go")}, "", "fix the login", "a.go"},
+		{"newest turn held by the person", []*memTurn{turn(api.TurnUploaded, "fix the login", "a.go"), turn(api.TurnHeld, "private plan", "b.go")}, "", "fix the login", "a.go"},
+		{"newest turn not uploaded yet", []*memTurn{turn(api.TurnUploaded, "fix the login", "a.go"), turn(api.TurnPending, "use the key AKIAFAKE", "b.go")}, "Login form", "fix the login", "b.go"},
+		{"nothing uploaded yet", []*memTurn{turn(api.TurnPending, "use the key AKIAFAKE", "b.go")}, "", "", "b.go"},
+		{"all uploaded", []*memTurn{turn(api.TurnUploaded, "first", "a.go"), turn(api.TurnUploaded, "second", "b.go")}, "Login form", "second", "b.go"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			title, prompt, paths := transcriptFacts("Login form", tc.turns)
+			if title != tc.title || prompt != tc.prompt || len(paths) == 0 || paths[0][0] != tc.path {
+				t.Fatalf("title %q prompt %q paths %v", title, prompt, paths)
+			}
+			for _, p := range paths {
+				if p[0] == "b.go" && tc.path != "b.go" {
+					t.Fatalf("paths of a held turn: %v", paths)
+				}
+			}
+		})
+	}
+}
