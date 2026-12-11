@@ -402,10 +402,10 @@ func TestSearchCandidatesAndSnippets(t *testing.T) {
 		t.Fatal(err)
 	}
 	ticket := func(v string) []api.AttributeFilter { return []api.AttributeFilter{{Name: "ticket", Value: v}} }
-	if c, _ := s.SearchCandidates(ctx, SearchQuery{Q: "billing", Attributes: ticket("PROJ-1")}, 10); len(c) != 3 {
+	if c, _ := s.SearchCandidates(ctx, SearchQuery{TSQuery: tsq("billing"), Attributes: ticket("PROJ-1")}, 10); len(c) != 3 {
 		t.Fatalf("attribute filter %+v", c)
 	}
-	if c, _ := s.SearchCandidates(ctx, SearchQuery{Q: "billing", Attributes: ticket("PROJ-2")}, 10); len(c) != 0 {
+	if c, _ := s.SearchCandidates(ctx, SearchQuery{TSQuery: tsq("billing"), Attributes: ticket("PROJ-2")}, 10); len(c) != 0 {
 		t.Fatalf("other attribute value %+v", c)
 	}
 	hits := []api.SearchHit{c[0].SearchHit, c[1].SearchHit}

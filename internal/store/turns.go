@@ -159,8 +159,8 @@ func (s *Store) UpsertTurn(ctx context.Context, up TurnUpload, bodies Bodies) (T
 		)
 		// The row lock serializes uploads of a session, which keeps
 		// (session_id, turn_seq) unique across partitions.
-		if err := tx.QueryRow(ctx, `SELECT person, private, repo, ticket, branch FROM sessions WHERE id = $1 FOR UPDATE`,
-			up.SessionID).Scan(&person, &private, &c.repo, &c.ticket, &c.branch); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT person, private, repo, attributes FROM sessions WHERE id = $1 FOR UPDATE`,
+			up.SessionID).Scan(&person, &private, &c.repo, &c.attributes); err != nil {
 			return notFound(err)
 		}
 		if private {

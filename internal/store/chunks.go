@@ -16,15 +16,27 @@ import (
 // maxIdents caps the identifiers of a chunk kept for the trigram index.
 const maxIdents = 4 << 10
 
-// chunkContext is what a turn's chunks are indexed with besides their text.
+// chunkContext is what a turn's chunks are indexed with besides their text:
+// its session's repository and attributes.
 type chunkContext struct {
-	repo, ticket, branch string
+	repo       string
+	attributes []api.Attribute
+}
+
+// fields returns the repository and the values of the attributes everyone
+// who reads the session sees; values only its owner sees are left out, as
+// search shows hits to every reader.
+func (c chunkContext) fields() []string {
+	out := []string{c.repo}
+	for _, a := range api.ReaderAttributes(c.attributes) {
+		out = append(out, a.Value)
+	}
+	return out
 }
 
 func sessionContext(ctx context.Context, q querier, sessionID string) (chunkContext, error) {
 	var c chunkContext
-	err := q.QueryRow(ctx, `SELECT repo, ticket, branch FROM sessions WHERE id = $1`, sessionID).
-		Scan(&c.repo, &c.ticket, &c.branch)
+	err := q.QueryRow(ctx, `SELECT repo, attributes FROM sessions WHERE id = $1`, sessionID).Scan(&c.repo, &c.attributes)
 	return c, notFound(err)
 }
 
@@ -40,10 +52,10 @@ func withTerms(s string) string {
 	return s
 }
 
-// contextTerms are the terms of a summary: its session's repository,
-// ticket and branch with their expansion, then the expansion of its text.
+// contextTerms are the terms of a summary: its session's context with its
+// expansion, then the expansion of its text.
 func contextTerms(c chunkContext, text string) string {
-	return withTerms(textsearch.Header(c.repo, c.ticket, c.branch, "", nil)) + "\n" + textsearch.Terms(clean(text))
+	return withTerms(textsearch.Header(c.fields(), "", nil)) + "\n" + textsearch.Terms(clean(text))
 }
 
 // writeChunks replaces the chunks of a turn with those of its entries.
@@ -73,7 +85,7 @@ func writeChunks(ctx context.Context, tx pgx.Tx, sessionID string, turnSeq int64
 		partIdx, partByte = append(partIdx, ch.Part), append(partByte, ch.Byte)
 		body = append(body, clean(ch.Body))
 		idents = append(idents, textsearch.Identifiers(clean(ch.Prose+"\n"+ch.Calls+"\n"+ch.Output), maxIdents))
-		header = append(header, withTerms(textsearch.Header(c.repo, c.ticket, c.branch, prompt, ch.Tools)))
+		header = append(header, withTerms(textsearch.Header(c.fields(), prompt, ch.Tools)))
 		prose, calls, toolOutput = append(prose, withTerms(ch.Prose)), append(calls, withTerms(ch.Calls)),
 			append(toolOutput, withTerms(ch.Output))
 	}
@@ -117,10 +129,10 @@ func (s *Store) IndexBacklog(ctx context.Context, bodies Bodies, limit int) (int
 		done++
 	}
 	for _, table := range []struct{ sql, update string }{
-		{`SELECT id::text, body, '', '', '' FROM messages WHERE terms_tsv IS NULL ORDER BY created_at DESC LIMIT $1`,
+		{`SELECT id::text, body, '', '[]'::jsonb FROM messages WHERE terms_tsv IS NULL ORDER BY created_at DESC LIMIT $1`,
 			`UPDATE messages m SET terms_tsv = to_tsvector('simple', u.terms)
 				FROM unnest($1::uuid[], $2::text[]) AS u(id, terms) WHERE m.id = u.id`},
-		{`SELECT m.session_id::text, m.text, s.repo, s.ticket, s.branch FROM summaries m JOIN sessions s ON s.id = m.session_id
+		{`SELECT m.session_id::text, m.text, s.repo, s.attributes FROM summaries m JOIN sessions s ON s.id = m.session_id
 			WHERE m.state = 'done' AND m.terms_tsv IS NULL LIMIT $1`,
 			`UPDATE summaries m SET terms_tsv = to_tsvector('simple', u.terms)
 				FROM unnest($1::uuid[], $2::text[]) AS u(id, terms) WHERE m.session_id = u.id`},
@@ -137,7 +149,7 @@ func (s *Store) IndexBacklog(ctx context.Context, bodies Bodies, limit int) (int
 			id, text   string
 			c          chunkContext
 		)
-		if _, err := pgx.ForEachRow(rows, []any{&id, &text, &c.repo, &c.ticket, &c.branch}, func() error {
+		if _, err := pgx.ForEachRow(rows, []any{&id, &text, &c.repo, &c.attributes}, func() error {
 			ids, terms = append(ids, id), append(terms, contextTerms(c, text))
 			return nil
 		}); err != nil {

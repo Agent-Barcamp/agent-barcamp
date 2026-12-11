@@ -53,7 +53,8 @@ type SearchQuery struct {
 	// in chunks, when it is enabled (textsearch.Query.Fragments).
 	Fragments []string
 	Repo      string
-	Ticket    string
+	// Attributes filter by the writing session (attributeMatch).
+	Attributes []api.AttributeFilter
 	Person    string
 	Harness   string
 	Since     *time.Time
@@ -83,14 +84,14 @@ type SearchCandidate struct {
 }
 
 // searchColumns are the columns every leg of a search returns.
-const searchColumns = `type, key, id, session_id, room_id, kind, room_key, direct_person, repo, ticket, harness,
+const searchColumns = `type, key, id, session_id, room_id, kind, room_key, direct_person, repo, harness,
 	person, display, turn_seq, at`
 
 // sessionFilters are the filters on a session's items, with p as the
 // alias of the table that holds the item's person and t of the one that
 // holds its created_at.
 func sessionFilters(p, t string, q SearchQuery) string {
-	f := `(@repo = '' OR s.repo = @repo) AND (@ticket = '' OR s.ticket = @ticket)
+	f := `(@repo = '' OR s.repo = @repo) AND ` + attributeMatch("s", "@attributes", "@own") + `
 		AND (@person = '' OR P.person = @person) AND (@harness = '' OR s.harness = @harness)
 		AND NOT (s.repo = ANY(@skip) AND P.person <> ALL(@own))`
 	return strings.ReplaceAll(f, "P.", p+".") + timeFilters(t, q)
@@ -118,9 +119,9 @@ func chunkLeg(q SearchQuery, match, extra string) string {
 			c.session_id::text || '/' || c.turn_seq || '/' || c.part ||
 				CASE WHEN c.part_byte > 0 THEN '@' || c.part_byte ELSE '' END AS key,
 			t.id::text AS id, c.session_id::text AS session_id, '' AS room_id, '' AS kind, '' AS room_key,
-			'' AS direct_person, c.repo, c.ticket, c.harness, c.person, c.display, c.turn_seq,
+			'' AS direct_person, c.repo, c.harness, c.person, c.display, c.turn_seq,
 			c.created_at AS at, ` + extra + `
-		FROM (SELECT c.*, s.repo, s.ticket, s.harness, s.person, s.display_name AS display
+		FROM (SELECT c.*, s.repo, s.harness, s.person, s.display_name AS display
 			FROM turn_chunks c JOIN sessions s ON s.id = c.session_id
 			WHERE ` + match + ` AND ` + sessionFilters("s", "c", q) + `
 			ORDER BY c.created_at DESC LIMIT @cap) c
@@ -134,7 +135,6 @@ func ftsLegs(q SearchQuery) string {
 	return `(SELECT 'message' AS type, m.id::text AS key, m.id::text AS id,
 			COALESCE(m.author_session::text, '') AS session_id, r.id::text AS room_id, r.kind, r.key AS room_key,
 			r.direct_person, COALESCE(NULLIF(s.repo, ''), CASE WHEN r.kind = 'repo' THEN r.key ELSE '' END) AS repo,
-			COALESCE(NULLIF(s.ticket, ''), CASE WHEN r.kind = 'task' THEN r.key ELSE '' END) AS ticket,
 			COALESCE(s.harness, '') AS harness, m.author_person AS person, m.author_display AS display,
 			0::bigint AS turn_seq, m.created_at AS at, m.body_tsv || COALESCE(m.terms_tsv, ''::tsvector) AS tsv,
 			2 AS weights
@@ -143,21 +143,21 @@ func ftsLegs(q SearchQuery) string {
 		LEFT JOIN sessions s ON s.id = m.author_session
 		WHERE (m.body_tsv || COALESCE(m.terms_tsv, ''::tsvector)) @@ to_tsquery('simple', @tsquery) AND m.retracted_at IS NULL
 			AND (@repo = '' OR (r.kind = 'repo' AND r.key = @repo) OR s.repo = @repo)
-			AND (@ticket = '' OR (r.kind = 'task' AND r.key = @ticket) OR s.ticket = @ticket)
+			AND (@attributes::jsonb = '[]' OR (s.id IS NOT NULL AND ` + attributeMatch("s", "@attributes", "@own") + `))
 			AND (@person = '' OR m.author_person = @person) AND (@harness = '' OR s.harness = @harness)
 			AND NOT (r.kind = 'repo' AND r.key = ANY(@skip))` + timeFilters("m", q) + `
 		ORDER BY m.created_at DESC LIMIT @cap)
 	UNION ALL
 	(` + chunkLeg(q, `c.tsv @@ to_tsquery('simple', @tsquery)`, `c.tsv, 1 AS weights`) + `)
 	UNION ALL
-	(SELECT 'turn', t.id::text, t.id::text, t.session_id::text, '', '', '', '', s.repo, s.ticket, s.harness,
+	(SELECT 'turn', t.id::text, t.id::text, t.session_id::text, '', '', '', '', s.repo, s.harness,
 			t.person, s.display_name, t.turn_seq, t.created_at, t.tsv, 3
 		FROM turns t
 		JOIN sessions s ON s.id = t.session_id
 		WHERE NOT t.chunked AND t.tsv @@ to_tsquery('simple', @tsquery) AND t.scan_state <> 'hit' AND ` + sessionFilters("t", "t", q) + `
 		ORDER BY t.created_at DESC LIMIT @cap)
 	UNION ALL
-	(SELECT 'summary', m.session_id::text, m.session_id::text, m.session_id::text, '', '', '', '', s.repo, s.ticket,
+	(SELECT 'summary', m.session_id::text, m.session_id::text, m.session_id::text, '', '', '', '', s.repo,
 			s.harness, m.person, s.display_name, 0, m.created_at, m.tsv || COALESCE(m.terms_tsv, ''::tsvector), 2
 		FROM summaries m
 		JOIN sessions s ON s.id = m.session_id
@@ -231,7 +231,7 @@ func (s *Store) SearchCandidates(ctx context.Context, q SearchQuery, limit int) 
 	if s.trigram.Load() && len(q.Fragments) > 0 {
 		trigramSchema = s.trigramSchema
 	}
-	args := pgx.NamedArgs{"tsquery": q.TSQuery, "clauses": nonNil(q.Clauses), "repo": q.Repo, "ticket": q.Ticket, "person": q.Person,
+	args := pgx.NamedArgs{"tsquery": q.TSQuery, "clauses": nonNil(q.Clauses), "repo": q.Repo, "attributes": attributeFilters(q.Attributes), "person": q.Person,
 		"harness": q.Harness, "skip": nonNil(q.SkipRepos), "own": nonNil(q.Own), "cap": searchCap, "limit": limit,
 		"after_score": nil, "after_at": nil, "after_key": ""}
 	if q.Since != nil {
@@ -260,7 +260,7 @@ func (s *Store) SearchCandidates(ctx context.Context, q SearchQuery, limit int) 
 			kind string
 		)
 		err := r.Scan(&c.Type, &c.Key, &c.ID, &c.SessionID, &c.RoomID, &kind, &c.Room.Key, &c.Room.DirectPerson,
-			&c.Repo, &c.Ticket, &c.Harness, &c.Owner.Person, &c.Owner.DisplayName, &c.TurnSeq, &c.At, &c.Rank)
+			&c.Repo, &c.Harness, &c.Owner.Person, &c.Owner.DisplayName, &c.TurnSeq, &c.At, &c.Rank)
 		c.Room.ID, c.Room.Kind = c.RoomID, api.RoomKind(kind)
 		c.Owner.SessionID = c.SessionID
 		if c.Type == "turn" && c.Key != c.ID {

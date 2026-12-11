@@ -39,8 +39,9 @@ func TestSearchChunks(t *testing.T) {
 	s, _ := newStore(t)
 	ctx := context.Background()
 	w := mustWorkstation(t, s, "alice", "a")
-	sess, err := s.RegisterSession(ctx, w, api.RegisterSessionRequest{Harness: api.HarnessClaudeCode,
-		HarnessSessionID: "h", Repo: "acme/api", Branch: "feat/PROJ-1234-x", Ticket: "PROJ-1234"})
+	sess, err := s.RegisterSession(ctx, w, NewSession{Harness: api.HarnessClaudeCode, HarnessSessionID: "h", Repo: "acme/api",
+		Attributes: []api.Attribute{{Name: "ticket", Label: "Ticket", Value: "PROJ-1234", Visibility: api.VisibleToReaders},
+			{Name: "host", Label: "Host", Value: "ownersbox", Visibility: api.VisibleToOwner}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,6 +55,18 @@ func TestSearchChunks(t *testing.T) {
 	for _, q := range []string{"searchIndex", "1234", "PROJ-1234", "searchIndex.go", "needle"} {
 		if c := search(t, s, q); len(c) == 0 || c[0].Type != "turn" || c[0].TurnSeq != 3 || c[0].Chunk == "" {
 			t.Errorf("%q: %+v", q, c)
+		}
+	}
+	// a value only the owner sees is not indexed for every reader
+	if c := search(t, s, "ownersbox"); len(c) != 0 {
+		t.Fatalf("owner-only attribute indexed: %+v", c)
+	}
+	// attribute filters apply to chunks
+	for filter, want := range map[string]int{"PROJ-1234": 1, "PROJ-9": 0} {
+		c, err := s.SearchCandidates(ctx, SearchQuery{TSQuery: tsq("needle"), Own: []string{"alice"},
+			Attributes: []api.AttributeFilter{{Name: "ticket", Value: filter}}}, 10)
+		if err != nil || len(c) != want {
+			t.Fatalf("filter %s: %+v %v", filter, c, err)
 		}
 	}
 	c := search(t, s, "needle")
@@ -133,7 +146,7 @@ func TestChunksFollowTurns(t *testing.T) {
 
 	// a private session stores nothing, chunks included
 	private := true
-	if _, err := s.UpdateSession(ctx, sess.ID, api.UpdateSessionRequest{Private: &private}); err != nil {
+	if _, err := s.UpdateSession(ctx, sess.ID, SessionUpdate{Private: &private}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.UpsertTurn(ctx, TurnUpload{SessionID: sess.ID, TurnSeq: 3,

@@ -203,11 +203,11 @@ func Chunks(parts []transcript.Part) []Chunk {
 }
 
 // Header is the context indexed with every chunk of a turn: the session's
-// repository, ticket and branch, the first line of the turn's prompt and
-// the tools the chunk calls.
-func Header(repo, ticket, branch, prompt string, tools []string) string {
+// context (its repository and attribute values), the first line of the
+// turn's prompt and the tools the chunk calls.
+func Header(context []string, prompt string, tools []string) string {
 	var fields []string
-	if s := strings.Join(strings.Fields(repo+" "+ticket+" "+branch), " "); s != "" {
+	if s := strings.Join(strings.Fields(strings.Join(context, " ")), " "); s != "" {
 		fields = append(fields, s)
 	}
 	if line := transcript.FirstLine(prompt, 200); line != "" {

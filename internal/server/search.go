@@ -42,9 +42,12 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, id auth.Id
 	}
 	query := store.SearchQuery{
 		TSQuery: parsed.TSQuery(false), Fragments: parsed.Fragments(), Repo: strings.Trim(q.Get("repo"), "/"),
-		Ticket: q.Get("ticket"), Person: q.Get("person"), Harness: q.Get("harness"),
+		Person: q.Get("person"), Harness: q.Get("harness"),
 	}
 	var ok bool
+	if query.Attributes, ok = attributeParams(w, r); !ok {
+		return
+	}
 	if query.Since, ok = queryTime(w, r, "since"); !ok {
 		return
 	}
@@ -185,8 +188,8 @@ func (s *Server) mayReadHit(rd *reader, c store.SearchCandidate, rooms, sessions
 func (s *Server) logSearch(ctx context.Context, id auth.Identity, q map[string][]string, text string, relaxed bool,
 	hits []api.SearchHit, elapsed time.Duration) {
 	entry := store.SearchLog{Person: id.Person, Query: text, Relaxed: relaxed, Latency: elapsed, Filters: map[string]string{}}
-	for _, k := range []string{"repo", "ticket", "person", "harness", "since", "until", "limit"} {
-		if v := firstValue(q[k]); v != "" {
+	for _, k := range []string{"repo", "attribute", "person", "harness", "since", "until", "limit"} {
+		if v := strings.Join(q[k], ","); v != "" {
 			entry.Filters[k] = v
 		}
 	}

@@ -109,11 +109,11 @@ func TestChunksCapTurn(t *testing.T) {
 }
 
 func TestHeader(t *testing.T) {
-	got := Header("acme/api", "PROJ-7", "feat/PROJ-7-x", "fix the upload\nsecond line", []string{"Read", "Edit"})
+	got := Header([]string{"acme/api", "PROJ-7", "feat/PROJ-7-x"}, "fix the upload\nsecond line", []string{"Read", "Edit"})
 	if got != "acme/api PROJ-7 feat/PROJ-7-x | fix the upload | Read Edit" {
 		t.Fatalf("header %q", got)
 	}
-	if got := Header("", "", "", "", nil); got != "" {
+	if got := Header(nil, "", nil); got != "" {
 		t.Fatalf("empty header %q", got)
 	}
 }
