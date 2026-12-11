@@ -1,4 +1,5 @@
-{{/* Peer content is untrusted: bodies are plain text in <pre>, never HTML. */}}
+{{/* Peer content is untrusted: bodies are Markdown, rendered and sanitized
+by markdown (markdown.go), never raw HTML. */}}
 {{define "message"}}
 <article class="msg kind-{{.Kind}}" id="m-{{.ID}}">
   <header>
@@ -8,7 +9,7 @@
     <time datetime="{{iso .CreatedAt}}">{{when .CreatedAt}}</time>
     <span class="expiry">expires <time datetime="{{iso .ExpiresAt}}">{{date .ExpiresAt}}</time></span>
   </header>
-  <pre class="body">{{.Body}}</pre>
+  <div class="body md">{{markdown .Body}}</div>
   <footer>
     <a href="/rooms/{{.RoomID}}/threads/{{.Thread}}">{{if .ThreadID}}in thread{{else}}reply{{end}}</a>
     {{if .CanDelete}}

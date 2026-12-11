@@ -17,7 +17,7 @@
 {{with $d.Summary}}
 <section aria-labelledby="summary-h">
   <h2 id="summary-h">Summary</h2>
-  <pre class="body">{{.Text}}</pre>
+  <div class="body md">{{markdown .Text}}</div>
   <p class="meta">{{with .Model}}Written by {{.}} · {{end}}<span class="expiry">expires <time datetime="{{iso .ExpiresAt}}">{{date .ExpiresAt}}</time></span></p>
 </section>
 {{end}}
@@ -117,11 +117,13 @@
 {{end}}
 {{end}}
 
-{{/* One part of a turn. Text is plain text in <pre>, never HTML. */}}
+{{/* One part of a turn. Prompts and text are Markdown, rendered and
+sanitized by markdown (markdown.go); tool calls and outputs are plain text
+in <pre>, never HTML. */}}
 {{define "part"}}
-{{if eq .Kind "prompt"}}<div class="part part-prompt"><span class="role">Prompt</span><pre class="body">{{.Text}}</pre></div>
-{{else if eq .Kind "text"}}<div class="part part-text"><pre class="body">{{.Text}}</pre></div>
-{{else if eq .Kind "thinking"}}<details class="part part-thinking"><summary>Thinking</summary><pre class="body">{{.Text}}</pre></details>
+{{if eq .Kind "prompt"}}<div class="part part-prompt"><span class="role">Prompt</span><div class="body md">{{markdown .Text}}</div></div>
+{{else if eq .Kind "text"}}<div class="part part-text"><div class="body md">{{markdown .Text}}</div></div>
+{{else if eq .Kind "thinking"}}<details class="part part-thinking"><summary>Thinking</summary><div class="body md">{{markdown .Text}}</div></details>
 {{else if eq .Kind "tool_call"}}<details class="part chip"><summary><code>{{.Summary}}</code></summary><pre class="body">{{.Text}}</pre></details>
 {{else if eq .Kind "tool_output"}}<details class="part part-output"><summary>Output · {{lines .Text}} lines</summary><pre class="body">{{preview .Text}}</pre>{{with rest .Text}}<details class="show-all"><summary>Show all ({{len .}} more bytes)</summary><pre class="body">{{.}}</pre></details>{{end}}</details>
 {{else}}<p class="part part-system meta">{{.Text}}</p>{{end}}
