@@ -52,6 +52,10 @@ type memTurn struct {
 	// Paths are the files the turn's tool calls edited, relative to the
 	// session's directory, for recent_paths attributes.
 	Paths []string `json:"paths,omitempty"`
+	// Repos are the repositories the turn touched, never nil for a turn
+	// captured since turns carry them; a turn queued before has none and
+	// is uploaded without, to get its session's repository.
+	Repos []string `json:"repos"`
 	// Rev counts content changes, so an upload that raced a capture is
 	// sent again.
 	Rev int64 `json:"rev"`
@@ -270,9 +274,9 @@ func (a *Agent) capture(hsid string, mode captureMode) error {
 		return errMemoryOff
 	}
 	harness, path, private := ms.Harness, ms.Transcript, ms.Private
-	var cwd string
+	var cwd, workDir string
 	if s, ok := a.st.Sessions[hsid]; ok {
-		cwd = s.Cwd
+		cwd, workDir = s.Cwd, s.workDir()
 	}
 	cur := ms.Cursor.Clone()
 	a.mu.Unlock()
@@ -334,6 +338,7 @@ func (a *Agent) capture(hsid string, mode captureMode) error {
 		}
 		redacted[i] = a.redactTurn(p, seg.Entries)
 	}
+	repos, lastDir := a.segmentRepos(segments, workDir)
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -382,6 +387,7 @@ func (a *Agent) capture(hsid string, mode captureMode) error {
 			}
 			t.Preview = preview(t.Entries)
 			t.Paths = appendNew(t.Paths, editedPaths(cwd, seg.Entries)...)
+			t.Repos = api.UnionRepos(t.Repos, repos[i])
 		}
 		last := i == len(segments)-1
 		t.Open = !(seg.Closed || (last && mode == captureFinal))
@@ -407,7 +413,66 @@ func (a *Agent) capture(hsid string, mode captureMode) error {
 	ms.LastCapture = now
 	a.persistMemLocked(ms)
 	a.kickMem()
+	a.noteWorkLocked(hsid, lastDir, repos)
 	return nil
+}
+
+// segmentRepos returns the repositories each segment's records touched:
+// those of their working directories and of the paths their tool calls
+// name. A segment whose records name no directory works in dir, the
+// directory the session worked in before. It also returns the working
+// directory recorded last, or "".
+func (a *Agent) segmentRepos(segments []capture.Segment, dir string) ([][]string, string) {
+	settings, err := loadSettings(a.cfg.Paths.Config)
+	a.noteConfigProblem(err)
+	out := make([][]string, len(segments))
+	workDir := ""
+	for i, seg := range segments {
+		var paths []string
+		for _, p := range slices.Concat(seg.Cwds, seg.Touched) {
+			if !filepath.IsAbs(p) && !strings.HasPrefix(p, "~") && dir != "" {
+				p = filepath.Join(dir, p)
+			}
+			paths = append(paths, p)
+		}
+		if n := len(seg.Cwds); n > 0 {
+			workDir, dir = seg.Cwds[n-1], seg.Cwds[n-1]
+		}
+		if len(paths) == 0 && dir != "" {
+			paths = []string{dir}
+		}
+		out[i] = a.repos.resolve(context.Background(), settings.Repository, paths)
+	}
+	return out, workDir
+}
+
+// noteWorkLocked records where a session works now and which
+// repositories its turns touched; the next heartbeat, which it brings
+// forward, tells the server and joins their rooms.
+func (a *Agent) noteWorkLocked(hsid, workDir string, repos [][]string) {
+	s, ok := a.st.Sessions[hsid]
+	if !ok {
+		return
+	}
+	changed := false
+	if workDir != "" && workDir != s.WorkDir {
+		s.WorkDir, changed = workDir, true
+	}
+	for _, rs := range repos {
+		for _, r := range rs {
+			if !slices.Contains(s.Touched, r) {
+				s.Touched, changed = append(s.Touched, r), true
+			}
+		}
+	}
+	if !changed {
+		return
+	}
+	a.persistLocked()
+	select {
+	case a.beatNow <- struct{}{}:
+	default:
+	}
 }
 
 // changedPrefix reports whether redacting a turn together with new records
@@ -627,6 +692,7 @@ type uploadJob struct {
 	rev      int64
 	replace  bool
 	entries  []api.TranscriptEntry
+	repos    []string
 }
 
 func (a *Agent) uploadReady(ctx context.Context) {
@@ -655,7 +721,8 @@ func (a *Agent) uploadReady(ctx context.Context) {
 			if t.Replace {
 				t.OwnDeletes++
 			}
-			jobs = append(jobs, uploadJob{hsid, t.ServerID, t.Seq, t.Rev, t.Replace, append([]api.TranscriptEntry(nil), t.Entries...)})
+			jobs = append(jobs, uploadJob{hsid, t.ServerID, t.Seq, t.Rev, t.Replace, append([]api.TranscriptEntry(nil), t.Entries...),
+				slices.Clone(t.Repos)})
 		}
 		if changed {
 			a.persistMemLocked(ms)
@@ -670,7 +737,8 @@ func (a *Agent) uploadReady(ctx context.Context) {
 			err = c.Do(uctx, http.MethodDelete, turnPath(j.serverID, j.seq), nil, nil, nil)
 		}
 		if err == nil {
-			err = c.Do(uctx, http.MethodPut, turnPath(j.serverID, j.seq), api.UploadTurnRequest{TurnSeq: j.seq, Entries: j.entries}, nil, nil)
+			err = c.Do(uctx, http.MethodPut, turnPath(j.serverID, j.seq),
+				api.UploadTurnRequest{TurnSeq: j.seq, Entries: j.entries, Repos: j.repos}, nil, nil)
 		}
 		cancel()
 		a.finishUpload(ctx, c, j, err)

@@ -334,17 +334,17 @@ func TestAutoJoinRooms(t *testing.T) {
 	c := sessionConfig{repositoryRoom: true, generalRoom: true, rules: []api.RoomRule{
 		{Kind: api.RoomTask, Attribute: "ticket"}, {Kind: api.RoomRepo, Attribute: "component"}, {Kind: api.RoomTask, Attribute: "missing"},
 	}}
-	got := c.autoJoin("acme/api", attrs)
+	got := c.autoJoin("acme/api", attrs, []string{"acme/api", "acme/docs"})
 	want := []api.RoomRef{{Kind: api.RoomRepo, Key: "acme/api"}, {Kind: api.RoomTask, Key: "PROJ-7"},
-		{Kind: api.RoomRepo, Key: "acme/shared"}, {Kind: api.RoomGeneral}}
+		{Kind: api.RoomRepo, Key: "acme/shared"}, {Kind: api.RoomGeneral}, {Kind: api.RoomRepo, Key: "acme/docs"}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("rooms %+v", got)
 	}
 	c.repositoryRoom, c.generalRoom = false, false
-	if got := c.autoJoin("acme/api", nil); len(got) != 0 {
+	if got := c.autoJoin("acme/api", nil, []string{"acme/docs"}); len(got) != 0 {
 		t.Fatalf("switched off %+v", got)
 	}
-	if got := c.autoJoin("", attrs); strings.Contains(roomRefs(got), "repo:acme/api") {
+	if got := c.autoJoin("", attrs, nil); strings.Contains(roomRefs(got), "repo:acme/api") {
 		t.Fatalf("no repository %+v", got)
 	}
 }

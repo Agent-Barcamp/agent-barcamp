@@ -3,9 +3,13 @@ package agent
 import (
 	"context"
 	"net/url"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -36,18 +40,128 @@ func resolveWork(ctx context.Context, cwd string, repo repositorySettings) workC
 	}
 	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
-	remote := ""
-	if repo.Remote != "" {
-		remote = git(ctx, cwd, "remote", "get-url", repo.Remote)
-	} else if remote = git(ctx, cwd, "remote", "get-url", "origin"); remote == "" {
-		if remotes := strings.Fields(git(ctx, cwd, "remote")); len(remotes) > 0 {
-			remote = git(ctx, cwd, "remote", "get-url", remotes[0])
-		}
-	}
 	return workContext{
-		Repo: repo.rewrite(RepoPath(remote)),
+		Repo: repoOf(ctx, cwd, repo),
 		// empty on a detached HEAD
 		Branch: git(ctx, cwd, "symbolic-ref", "--short", "-q", "HEAD"),
+	}
+}
+
+// repoOf reads the repository path of dir from its Git remote: the
+// configured remote, else origin, else the first one, normalised and
+// rewritten as configured. It is "" outside a repository and for a
+// repository without remotes.
+func repoOf(ctx context.Context, dir string, repo repositorySettings) string {
+	remote := ""
+	if repo.Remote != "" {
+		remote = git(ctx, dir, "remote", "get-url", repo.Remote)
+	} else if remote = git(ctx, dir, "remote", "get-url", "origin"); remote == "" {
+		if remotes := strings.Fields(git(ctx, dir, "remote")); len(remotes) > 0 {
+			remote = git(ctx, dir, "remote", "get-url", remotes[0])
+		}
+	}
+	return repo.rewrite(RepoPath(remote))
+}
+
+// repoCacheTTL is how long a repoResolver keeps an answer, so that a
+// directory that became a repository, or changed its remote, is seen.
+const repoCacheTTL = 5 * time.Minute
+
+// repoCacheMax bounds the answers a repoResolver keeps.
+const repoCacheMax = 4096
+
+// repoResolver finds the repositories of paths the transcript names. It
+// asks Git once per directory for the top level of its working tree and
+// once per working tree for the remote, and keeps both answers for
+// repoCacheTTL.
+type repoResolver struct {
+	mu       sync.Mutex
+	settings repositorySettings
+	// tops maps directories, and repos working trees, to answers.
+	tops, repos map[string]cachedAnswer
+}
+
+type cachedAnswer struct {
+	value string
+	at    time.Time
+}
+
+// lookup returns the answer m keeps for key, or fills it in.
+func (c *repoResolver) lookup(m map[string]cachedAnswer, key string, fill func() string) string {
+	c.mu.Lock()
+	if v, ok := m[key]; ok && time.Since(v.at) < repoCacheTTL {
+		c.mu.Unlock()
+		return v.value
+	}
+	c.mu.Unlock()
+	value := fill()
+	c.mu.Lock()
+	if len(m) >= repoCacheMax {
+		clear(m)
+	}
+	m[key] = cachedAnswer{value, time.Now()}
+	c.mu.Unlock()
+	return value
+}
+
+// resolve returns the repositories of paths, sorted and each once, never
+// nil. A path is a file or a directory; one that does not exist (any
+// more) counts as its nearest existing parent directory. Paths from the
+// home directory (~/) are expanded.
+func (c *repoResolver) resolve(ctx context.Context, settings repositorySettings, paths []string) []string {
+	c.mu.Lock()
+	if c.tops == nil || c.settings != settings {
+		c.settings, c.tops, c.repos = settings, map[string]cachedAnswer{}, map[string]cachedAnswer{}
+	}
+	tops, repos := c.tops, c.repos
+	c.mu.Unlock()
+	out := []string{}
+	for _, p := range paths {
+		dir := existingDir(p)
+		if dir == "" {
+			continue
+		}
+		top := c.lookup(tops, dir, func() string {
+			gctx, cancel := context.WithTimeout(ctx, gitTimeout)
+			defer cancel()
+			return git(gctx, dir, "rev-parse", "--show-toplevel")
+		})
+		if top == "" {
+			continue
+		}
+		repo := c.lookup(repos, top, func() string {
+			gctx, cancel := context.WithTimeout(ctx, gitTimeout)
+			defer cancel()
+			return repoOf(gctx, top, settings)
+		})
+		if repo != "" && !slices.Contains(out, repo) {
+			out = append(out, repo)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// existingDir returns the directory a path names, or the nearest existing
+// directory above it; "" for a relative path.
+func existingDir(p string) string {
+	if strings.HasPrefix(p, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		p = filepath.Join(home, p[2:])
+	}
+	if !filepath.IsAbs(p) {
+		return ""
+	}
+	for p = filepath.Clean(p); ; p = filepath.Dir(p) {
+		if fi, err := os.Stat(p); err == nil && fi.IsDir() {
+			return p
+		}
+		if p == filepath.Dir(p) {
+			return ""
+		}
 	}
 }
 

@@ -367,15 +367,18 @@ func TestOperatorsReadTranscriptsOnlyByRepository(t *testing.T) {
 	noRepo := alice.register("h2", "", "main").Session
 	alice.must(http.StatusNoContent, "PUT", turnPath(inRepo.ID, 1), turnBody(1, te("a", "rotated the payroll keys")), nil)
 	alice.must(http.StatusNoContent, "PUT", turnPath(noRepo.ID, 1), turnBody(1, te("a", "payroll scratch notes")), nil)
-	if _, err := r.pool.Exec(context.Background(), `INSERT INTO summaries (session_id, person, state, text)
-		VALUES ($1, 'alice', 'done', 'payroll summary')`, inRepo.ID); err != nil {
+	if _, err := r.pool.Exec(context.Background(), `INSERT INTO summaries (session_id, person, state, text, repos)
+		VALUES ($1, 'alice', 'done', 'payroll summary', '{acme/api}')`, inRepo.ID); err != nil {
 		t.Fatal(err)
 	}
 
 	ops := r.client(t, "dev:ops-person:ops")
-	ops.must(http.StatusNotFound, "GET", turnsPath(inRepo.ID), nil, nil)
-	ops.must(http.StatusNotFound, "GET", "/api/v1/sessions/"+inRepo.ID+"/summary", nil, nil)
 	var turns []api.Turn
+	ops.must(http.StatusOK, "GET", turnsPath(inRepo.ID), nil, fresh(&turns))
+	if len(turns) != 0 {
+		t.Fatalf("operator reads turns in a repository %+v", turns)
+	}
+	ops.must(http.StatusNotFound, "GET", "/api/v1/sessions/"+inRepo.ID+"/summary", nil, nil)
 	ops.must(http.StatusOK, "GET", turnsPath(noRepo.ID), nil, fresh(&turns))
 	if len(turns) != 1 {
 		t.Fatalf("operator turns of a session without repository %+v", turns)

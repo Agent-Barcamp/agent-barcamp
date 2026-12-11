@@ -13,6 +13,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -39,6 +40,14 @@ type Entry struct {
 	// Paths are the files the record's tool calls edit, as the tool named
 	// them.
 	Paths []string
+	// Cwd is the working directory the harness recorded for the record,
+	// if it records one.
+	Cwd string
+	// Touched are the files and directories the record's tool calls name:
+	// those they read, edit or search, and the directories shell commands
+	// run in. Relative paths are made absolute against Cwd when it is
+	// known.
+	Touched []string
 }
 
 // Options tune how records become text.
@@ -76,6 +85,8 @@ type Cursor struct {
 	Seen map[string]bool `json:"seen,omitempty"`
 	// Ordinal is the highest Codex key already read.
 	Ordinal int64 `json:"ordinal,omitempty"`
+	// Cwd is the working directory of Codex's latest turn context.
+	Cwd string `json:"cwd,omitempty"`
 	// Title is the harness's latest generated title of the session and
 	// CustomTitle the latest one the person chose, both unredacted.
 	Title       string `json:"title,omitempty"`
@@ -93,7 +104,7 @@ func (c Cursor) SessionTitle() string {
 
 // Clone returns a deep copy of the cursor.
 func (c Cursor) Clone() Cursor {
-	out := Cursor{Ordinal: c.Ordinal, Seen: maps.Clone(c.Seen), Title: c.Title, CustomTitle: c.CustomTitle}
+	out := Cursor{Ordinal: c.Ordinal, Seen: maps.Clone(c.Seen), Title: c.Title, CustomTitle: c.CustomTitle, Cwd: c.Cwd}
 	if c.Files != nil {
 		out.Files = map[string]*FileCursor{}
 		for k, v := range c.Files {
@@ -235,6 +246,11 @@ type Segment struct {
 	// Closed is set when the turn ended: the harness recorded its end or
 	// the next prompt followed.
 	Closed bool
+	// Cwds are the working directories of the segment's records, each
+	// once, the latest last, and Touched the paths they touched; records
+	// without content count too.
+	Cwds    []string
+	Touched []string
 }
 
 // Segments splits entries into turns: a turn runs from a prompt to the
@@ -253,6 +269,10 @@ func Segments(entries []Entry) []Segment {
 		if e.Content != "" {
 			cur.Entries = append(cur.Entries, e)
 		}
+		if e.Cwd != "" {
+			cur.Cwds = append(slices.DeleteFunc(cur.Cwds, func(d string) bool { return d == e.Cwd }), e.Cwd)
+		}
+		cur.Touched = append(cur.Touched, e.Touched...)
 		if e.End {
 			cur.Closed = true
 			cur = nil

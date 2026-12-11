@@ -119,23 +119,12 @@ func (s *Server) ownedSession(w http.ResponseWriter, r *http.Request, id auth.Id
 
 // readableSession loads a session whose metadata the caller may read;
 // others are answered as not found.
-func (s *Server) readableSession(w http.ResponseWriter, r *http.Request, id auth.Identity) (store.Session, bool) {
-	return s.loadReadable(w, r, id, (*reader).session)
-}
-
-// readableTranscript loads a session whose turns and summary the caller may
-// read; others are answered as not found.
-func (s *Server) readableTranscript(w http.ResponseWriter, r *http.Request, id auth.Identity) (store.Session, bool) {
-	return s.loadReadable(w, r, id, (*reader).transcript)
-}
-
-func (s *Server) loadReadable(w http.ResponseWriter, r *http.Request, id auth.Identity,
-	may func(*reader, store.Session) (bool, error)) (store.Session, bool) {
+func (s *Server) readableSession(w http.ResponseWriter, r *http.Request, rd *reader) (store.Session, bool) {
 	sess, ok := s.session(w, r, r.PathValue("id"))
 	if !ok {
 		return sess, false
 	}
-	readable, err := may(s.reader(r.Context(), id), sess)
+	readable, err := rd.session(sess)
 	if err != nil {
 		s.fail(w, r, err)
 		return sess, false
@@ -189,8 +178,12 @@ func (s *Server) handleUploadTurn(w http.ResponseWriter, r *http.Request, id aut
 		s.fail(w, r, err)
 		return
 	}
+	repos, ok := uploadRepos(w, req.Repos)
+	if !ok {
+		return
+	}
 	_, changed, err := s.Store.UpsertTurn(r.Context(), store.TurnUpload{
-		SessionID: sess.ID, TurnSeq: seq, Entries: req.Entries, Scan: s.Scanner != nil,
+		SessionID: sess.ID, TurnSeq: seq, Entries: req.Entries, Repos: repos, Scan: s.Scanner != nil,
 	}, bodies{s})
 	if errors.Is(err, store.ErrSessionPrivate) {
 		writeError(w, http.StatusConflict, "session_private", "the session is private; its turns are not stored")
@@ -270,6 +263,31 @@ func (s *Server) handleReleaseTurn(w http.ResponseWriter, r *http.Request, id au
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// maxTurnRepos limits the repositories of one turn.
+const maxTurnRepos = 100
+
+// uploadRepos checks the repositories of a turn upload and trims their
+// slashes; nil stays nil. It answers the request itself when it returns
+// false.
+func uploadRepos(w http.ResponseWriter, repos []string) ([]string, bool) {
+	if repos == nil {
+		return nil, true
+	}
+	if len(repos) > maxTurnRepos {
+		writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("a turn names at most %d repositories", maxTurnRepos))
+		return nil, false
+	}
+	out := make([]string, len(repos))
+	for i, repo := range repos {
+		out[i] = strings.Trim(strings.TrimSpace(repo), "/")
+		if out[i] == "" || len(out[i]) > 500 {
+			writeError(w, http.StatusBadRequest, "bad_request", "every repository is a path of 1 to 500 characters")
+			return nil, false
+		}
+	}
+	return out, true
+}
+
 // pinUntil returns when a session's memory expires at the earliest: at
 // created plus retention, or at the end of its pin.
 func pinUntil(created time.Time, retention time.Duration, pin *api.Pin) time.Time {
@@ -320,8 +338,11 @@ func queryTurnPage(w http.ResponseWriter, r *http.Request) (turnPage, bool) {
 	return p, ok
 }
 
+// handleListTurns lists the turns of a session that the caller may read,
+// each by its own repositories.
 func (s *Server) handleListTurns(w http.ResponseWriter, r *http.Request, id auth.Identity) {
-	sess, ok := s.readableTranscript(w, r, id)
+	rd := s.reader(r.Context(), id)
+	sess, ok := s.readableSession(w, r, rd)
 	if !ok {
 		return
 	}
@@ -341,9 +362,25 @@ func (s *Server) handleListTurns(w http.ResponseWriter, r *http.Request, id auth
 		return
 	}
 	owner := id.Owns(sess.Owner.Person)
+	repos := []string{}
+	for _, t := range stored {
+		repos = append(repos, t.Repos...)
+	}
+	if err := rd.prefetch(repos); err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	out := []api.Turn{}
 	for _, t := range stored {
 		if (t.Quarantined && !owner) || t.TurnSeq < page.from {
+			continue
+		}
+		readable, err := rd.transcript(sess.Owner.Person, t.Repos, false)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if !readable {
 			continue
 		}
 		if page.limit > 0 && len(out) == page.limit {
@@ -383,14 +420,26 @@ func (s *Server) logAccess(w http.ResponseWriter, r *http.Request, id auth.Ident
 	return true
 }
 
+// handleGetSummary returns a session's summary to those who may read every
+// turn it was made from.
 func (s *Server) handleGetSummary(w http.ResponseWriter, r *http.Request, id auth.Identity) {
-	sess, ok := s.readableTranscript(w, r, id)
+	rd := s.reader(r.Context(), id)
+	sess, ok := s.readableSession(w, r, rd)
 	if !ok {
 		return
 	}
 	sum, err := s.Store.GetSummary(r.Context(), sess.ID)
 	if err != nil {
 		s.fail(w, r, err)
+		return
+	}
+	readable, err := rd.transcript(sess.Owner.Person, sum.Repos, sum.Unscoped)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if !readable {
+		writeError(w, http.StatusNotFound, "not_found", "no such summary")
 		return
 	}
 	pin, err := s.pinOf(r.Context(), sess.ID)
@@ -437,7 +486,7 @@ func (s *Server) handlePin(w http.ResponseWriter, r *http.Request, id auth.Ident
 }
 
 func (s *Server) handleGetPin(w http.ResponseWriter, r *http.Request, id auth.Identity) {
-	sess, ok := s.readableSession(w, r, id)
+	sess, ok := s.readableSession(w, r, s.reader(r.Context(), id))
 	if !ok {
 		return
 	}

@@ -21,6 +21,7 @@ type claudeRecord struct {
 	Subtype          string          `json:"subtype"`
 	UUID             string          `json:"uuid"`
 	Timestamp        string          `json:"timestamp"`
+	Cwd              string          `json:"cwd"`
 	IsMeta           bool            `json:"isMeta"`
 	IsCompactSummary bool            `json:"isCompactSummary"`
 	Content          json.RawMessage `json:"content"`
@@ -107,7 +108,7 @@ func compactJSON(raw json.RawMessage) string {
 }
 
 func claudeEntry(r claudeRecord, o Options) Entry {
-	e := Entry{Key: r.UUID, At: parseTime(r.Timestamp)}
+	e := Entry{Key: r.UUID, At: parseTime(r.Timestamp), Cwd: r.Cwd}
 	limit := o.limit()
 	switch r.Type {
 	case "system":
@@ -157,6 +158,7 @@ func claudeEntry(r claudeRecord, o Options) Entry {
 			if p := claudeEditedPath(b); p != "" {
 				e.Paths = append(e.Paths, p)
 			}
+			e.Touched = append(e.Touched, resolve(r.Cwd, claudeTouched(b))...)
 		case "tool_result":
 			prefix := "Tool result: "
 			if b.IsError {
@@ -197,6 +199,26 @@ func claudeEditedPath(b claudeBlock) string {
 		return in.FilePath
 	}
 	return in.NotebookPath
+}
+
+// claudeTouched returns the files and directories a tool call names: a
+// file it reads or writes, a directory it searches, or directories its
+// shell command changes to.
+func claudeTouched(b claudeBlock) []string {
+	var in struct {
+		FilePath     string `json:"file_path"`
+		NotebookPath string `json:"notebook_path"`
+		Path         string `json:"path"`
+		Command      string `json:"command"`
+	}
+	if json.Unmarshal(b.Input, &in) != nil {
+		return nil
+	}
+	out := []string{in.FilePath, in.NotebookPath, in.Path}
+	if b.Name == "Bash" {
+		out = append(out, commandDirs(in.Command)...)
+	}
+	return out
 }
 
 // setClaudeTitle records the session title a record sets. Current Claude

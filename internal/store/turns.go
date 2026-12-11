@@ -49,7 +49,7 @@ type Turn struct {
 }
 
 const turnColumns = `t.id, t.session_id, t.turn_seq, t.person, t.created_at, t.updated_at, t.entry_keys,
-	t.redactions, t.body, t.body_key, t.scan_state, t.scan_attempts, t.quarantine_rules, t.quarantine_findings`
+	t.redactions, t.body, t.body_key, t.scan_state, t.scan_attempts, t.quarantine_rules, t.quarantine_findings, t.repos`
 
 func scanTurn(row pgx.Row) (Turn, error) {
 	var (
@@ -58,7 +58,7 @@ func scanTurn(row pgx.Row) (Turn, error) {
 		key        *string
 	)
 	err := row.Scan(&t.ID, &t.SessionID, &t.TurnSeq, &t.Owner.Person, &t.CreatedAt, &t.UpdatedAt, &t.EntryKeys,
-		&redactions, &t.body, &key, &t.ScanState, &t.ScanAttempts, &t.QuarantineRules, &t.Findings)
+		&redactions, &t.body, &key, &t.ScanState, &t.ScanAttempts, &t.QuarantineRules, &t.Findings, &t.Repos)
 	if err != nil {
 		return Turn{}, notFound(err)
 	}
@@ -139,13 +139,17 @@ type TurnUpload struct {
 	SessionID string
 	TurnSeq   int64
 	Entries   []api.TranscriptEntry
+	// Repos are the repositories the turn touched, which join those the
+	// stored turn has; nil gives it the session's repository.
+	Repos []string
 	// Scan marks new content for the server's re-scan.
 	Scan bool
 }
 
 // UpsertTurn stores a turn, or adds the entries whose keys it does not hold
-// yet to the stored turn, so that retries are no-ops. It reports whether
-// anything changed. Uploads to a private session fail with
+// yet and the repositories to the stored turn, so that retries are no-ops.
+// The session's repositories gain the turn's. It reports whether anything
+// changed. Uploads to a private session fail with
 // ErrSessionPrivate. A body that bodies saves to object storage replaces the
 // previous object, whose key is queued for deletion. The turn's search
 // chunks are rewritten in the same transaction.
@@ -156,18 +160,22 @@ func (s *Store) UpsertTurn(ctx context.Context, up TurnUpload, bodies Bodies) (T
 	)
 	err := s.tx(ctx, func(tx pgx.Tx) error {
 		var (
-			person  string
-			private bool
-			c       chunkContext
+			person, repo string
+			private      bool
+			c            chunkContext
 		)
 		// The row lock serializes uploads of a session, which keeps
 		// (session_id, turn_seq) unique across partitions.
 		if err := tx.QueryRow(ctx, `SELECT person, private, repo, attributes FROM sessions WHERE id = $1 FOR UPDATE`,
-			up.SessionID).Scan(&person, &private, &c.repo, &c.attributes); err != nil {
+			up.SessionID).Scan(&person, &private, &repo, &c.attributes); err != nil {
 			return notFound(err)
 		}
 		if private {
 			return ErrSessionPrivate
+		}
+		repos := up.Repos
+		if repos == nil {
+			repos = []string{repo}
 		}
 		existing, err := scanTurn(tx.QueryRow(ctx, `SELECT `+turnColumns+` FROM turns t
 			WHERE t.session_id = $1 AND t.turn_seq = $2`, up.SessionID, up.TurnSeq))
@@ -177,7 +185,9 @@ func (s *Store) UpsertTurn(ctx context.Context, up TurnUpload, bodies Bodies) (T
 		}
 		entries := up.Entries
 		createdAt := time.Now().UTC()
+		c.repos = api.UnionRepos(nil, repos)
 		if found {
+			c.repos = api.UnionRepos(existing.Repos, repos)
 			have := map[string]bool{}
 			for _, k := range existing.EntryKeys {
 				have[k] = true
@@ -188,7 +198,7 @@ func (s *Store) UpsertTurn(ctx context.Context, up TurnUpload, bodies Bodies) (T
 					add = append(add, e)
 				}
 			}
-			if len(add) == 0 {
+			if len(add) == 0 && slices.Equal(c.repos, existing.Repos) {
 				out = existing
 				return nil
 			}
@@ -220,12 +230,13 @@ func (s *Store) UpsertTurn(ctx context.Context, up TurnUpload, bodies Bodies) (T
 		}
 		if found {
 			out, err = scanTurn(tx.QueryRow(ctx, `UPDATE turns t SET updated_at = now(), entry_keys = $4,
-					redactions = $5, body = $6, body_key = $7, body_size = $8, index_text = '', chunked = true,
+					redactions = $5, body = $6, body_key = $7, body_size = $8, index_text = '', chunked = true, repos = $10,
 					scan_state = CASE WHEN t.scan_state = 'hit' THEN 'hit' ELSE $9 END,
 					scan_lease = NULL, scan_attempts = 0
 				WHERE t.session_id = $1 AND t.turn_seq = $2 AND t.created_at = $3
 				RETURNING `+turnColumns,
-				up.SessionID, up.TurnSeq, createdAt, keys, redactions, inline, nullable(key), len(data), scanState))
+				up.SessionID, up.TurnSeq, createdAt, keys, redactions, inline, nullable(key), len(data), scanState,
+				c.repos))
 			if err != nil {
 				return err
 			}
@@ -236,11 +247,11 @@ func (s *Store) UpsertTurn(ctx context.Context, up TurnUpload, bodies Bodies) (T
 			}
 		} else {
 			out, err = scanTurn(tx.QueryRow(ctx, `INSERT INTO turns AS t (session_id, turn_seq, person, created_at,
-					entry_keys, redactions, body, body_key, body_size, index_text, chunked, scan_state)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, '', true, $10)
+					entry_keys, redactions, body, body_key, body_size, index_text, chunked, scan_state, repos)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, '', true, $10, $11)
 				RETURNING `+turnColumns,
 				up.SessionID, up.TurnSeq, person, createdAt, keys, redactions, inline, nullable(key), len(data),
-				scanState))
+				scanState, c.repos))
 			if err != nil {
 				return err
 			}
@@ -249,6 +260,10 @@ func (s *Store) UpsertTurn(ctx context.Context, up TurnUpload, bodies Bodies) (T
 			return err
 		}
 		if err := adoptObject(ctx, tx, key); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE sessions SET repos = `+addRepos("repos", "$2")+` WHERE id = $1`,
+			up.SessionID, c.repos); err != nil {
 			return err
 		}
 		changed = true

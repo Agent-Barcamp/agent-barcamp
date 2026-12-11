@@ -23,14 +23,14 @@ func (s Session) Presence() api.Presence {
 }
 
 const sessionColumns = `s.id, s.person, s.display_name, s.workstation_id, s.harness, s.harness_session_id,
-	s.repo, s.attributes, s.state, s.private, s.started_at, s.ended_at, s.last_seen_at`
+	s.repo, s.repos, s.attributes, s.state, s.private, s.started_at, s.ended_at, s.last_seen_at`
 
 const sessionFrom = ` FROM sessions s`
 
 // sessionFields are the scan targets of sessionColumns.
 func sessionFields(s *Session) []any {
 	return []any{&s.ID, &s.Owner.Person, &s.Owner.DisplayName, &s.WorkstationID,
-		&s.Harness, &s.HarnessSessionID, &s.Repo, &s.Attributes, &s.State, &s.Private,
+		&s.Harness, &s.HarnessSessionID, &s.Repo, &s.Repos, &s.Attributes, &s.State, &s.Private,
 		&s.StartedAt, &s.EndedAt, &s.LastSeen}
 }
 
@@ -39,6 +39,9 @@ func sessionFields(s *Session) []any {
 func (s *Session) finish() {
 	if s.Attributes == nil {
 		s.Attributes = []api.Attribute{}
+	}
+	if len(s.Repos) == 0 {
+		s.Repos = nil
 	}
 	s.SessionName = api.SessionName(s.Attributes, s.ID)
 }
@@ -135,10 +138,11 @@ func (s *Store) RegisterSession(ctx context.Context, ws Workstation, n NewSessio
 	err = s.tx(ctx, func(tx pgx.Tx) error {
 		var id string
 		err := tx.QueryRow(ctx, `INSERT INTO sessions
-			(person, display_name, workstation_id, harness, harness_session_id, repo, attributes)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)
+			(person, display_name, workstation_id, harness, harness_session_id, repo, repos, attributes)
+			VALUES ($1, $2, $3, $4, $5, $6, `+addRepos("'{}'", "ARRAY[$6]")+`, $7)
 			ON CONFLICT (workstation_id, harness, harness_session_id) DO UPDATE SET
-				repo = excluded.repo, attributes = excluded.attributes,
+				repo = excluded.repo, repos = `+addRepos("sessions.repos", "excluded.repos")+`,
+				attributes = excluded.attributes,
 				state = 'idle', ended_at = NULL, last_seen_at = now()
 			RETURNING id`,
 			ws.Person, ws.DisplayName, ws.ID, string(n.Harness), n.HarnessSessionID, n.Repo, attrs).Scan(&id)
@@ -198,11 +202,19 @@ func (s *Store) withholdTranscriptAttributes(ctx context.Context, tx pgx.Tx, ses
 }
 
 // SessionUpdate changes a session; nil fields stay. Attributes are
-// normalised and replace the session's attributes.
+// normalised and replace the session's attributes. Repo is the repository
+// the session works in now, which joins its repositories.
 type SessionUpdate struct {
 	State      *api.SessionState
 	Private    *bool
 	Attributes *[]api.Attribute
+	Repo       *string
+}
+
+// addRepos is the SQL expression of the text arrays a and b joined, without
+// empty values and duplicates, sorted.
+func addRepos(a, b string) string {
+	return `ARRAY(SELECT DISTINCT r FROM unnest(` + a + `::text[] || ` + b + `::text[]) r WHERE r <> '' ORDER BY r)`
 }
 
 func updateSession(ctx context.Context, tx pgx.Tx, before Session, upd SessionUpdate) (Session, error) {
@@ -227,13 +239,19 @@ func updateSession(ctx context.Context, tx pgx.Tx, before Session, upd SessionUp
 	if err != nil {
 		return Session{}, err
 	}
+	repo := before.Repo
+	if upd.Repo != nil {
+		repo = *upd.Repo
+	}
 	_, err = tx.Exec(ctx, `UPDATE sessions SET
 			state = COALESCE($2, state),
 			ended_at = CASE WHEN $2 = 'ended' THEN COALESCE(ended_at, now()) ELSE ended_at END,
 			private = $3,
 			attributes = $4,
+			repo = $5,
+			repos = `+addRepos("repos", "ARRAY[$5]")+`,
 			last_seen_at = now()
-		WHERE id = $1`, before.ID, state, private, kept)
+		WHERE id = $1`, before.ID, state, private, kept, repo)
 	if err != nil {
 		return Session{}, err
 	}
@@ -241,7 +259,7 @@ func updateSession(ctx context.Context, tx pgx.Tx, before Session, upd SessionUp
 }
 
 // UpdateSession applies the set fields and counts as a heartbeat. A change
-// of state emits a presence event.
+// of state or repository emits a presence event.
 func (s *Store) UpdateSession(ctx context.Context, id string, upd SessionUpdate) (Session, error) {
 	var out Session
 	err := s.tx(ctx, func(tx pgx.Tx) error {
@@ -252,7 +270,7 @@ func (s *Store) UpdateSession(ctx context.Context, id string, upd SessionUpdate)
 		if out, err = updateSession(ctx, tx, before, upd); err != nil {
 			return err
 		}
-		if out.State != before.State {
+		if out.State != before.State || out.Repo != before.Repo {
 			return s.presenceEvent(ctx, tx, out)
 		}
 		return nil

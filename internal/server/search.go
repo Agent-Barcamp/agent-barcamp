@@ -64,7 +64,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, id auth.Id
 	}
 	ctx := r.Context()
 	run := &searchRun{s: s, rd: s.reader(ctx, id), id: id, seen: map[string]bool{}, rooms: map[string]bool{},
-		sessions: map[string]bool{}, read: map[string]string{}, shown: map[string]int{}, lastTurn: map[string]int{}}
+		read: map[string]string{}, shown: map[string]int{}, lastTurn: map[string]int{}}
 	query.Own = run.rd.id.Owners()
 	hits, err := run.collect(query, limit, false)
 	relaxed := false
@@ -102,8 +102,8 @@ type searchRun struct {
 	id auth.Identity
 	// seen holds the keys of candidates already returned, and of the
 	// turns that have a hit: a turn shows only its best chunk.
-	seen            map[string]bool
-	rooms, sessions map[string]bool
+	seen  map[string]bool
+	rooms map[string]bool
 	// read maps the sessions whose transcripts the hits show to owners.
 	read map[string]string
 	// shown counts the turn hits per session, and lastTurn is the index of
@@ -135,7 +135,7 @@ func (run *searchRun) collect(query store.SearchQuery, limit int, partial bool) 
 			if run.seen[c.Key] || c.Type == "turn" && run.seen[turn] {
 				continue
 			}
-			allowed, err := run.s.mayReadHit(run.rd, c, run.rooms, run.sessions)
+			allowed, err := run.s.mayReadHit(run.rd, c, run.rooms)
 			if err != nil {
 				return nil, err
 			}
@@ -171,13 +171,14 @@ func (run *searchRun) collect(query store.SearchQuery, limit int, partial bool) 
 }
 
 // candidateRepos lists the repositories whose permission decides search
-// candidates: those of repo rooms for messages, of sessions for the rest.
+// candidates: those of repo rooms for messages, and their own for turns
+// and summaries.
 func candidateRepos(cands []store.SearchCandidate) []string {
 	out := make([]string, 0, len(cands))
 	for _, c := range cands {
 		switch {
 		case c.Type != "message":
-			out = append(out, c.Repo)
+			out = append(out, c.Repos...)
 		case c.Room.Kind == api.RoomRepo:
 			out = append(out, c.Room.Key)
 		}
@@ -186,8 +187,8 @@ func candidateRepos(cands []store.SearchCandidate) []string {
 }
 
 // mayReadHit applies the permission rule to a search candidate, caching
-// the answers per room and session.
-func (s *Server) mayReadHit(rd *reader, c store.SearchCandidate, rooms, sessions map[string]bool) (bool, error) {
+// the answers per room; the reader caches those per repository.
+func (s *Server) mayReadHit(rd *reader, c store.SearchCandidate, rooms map[string]bool) (bool, error) {
 	if c.Type == "message" {
 		if ok, cached := rooms[c.RoomID]; cached {
 			return ok, nil
@@ -196,12 +197,7 @@ func (s *Server) mayReadHit(rd *reader, c store.SearchCandidate, rooms, sessions
 		rooms[c.RoomID] = ok
 		return ok, err
 	}
-	if ok, cached := sessions[c.SessionID]; cached {
-		return ok, nil
-	}
-	ok, err := rd.transcript(store.Session{Session: api.Session{ID: c.SessionID, Owner: c.Owner, Repo: c.Repo}})
-	sessions[c.SessionID] = ok
-	return ok, err
+	return rd.transcript(c.Owner.Person, c.Repos, c.Unscoped)
 }
 
 // logSearch records a search for the evaluation of search: the caller's

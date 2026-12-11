@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -104,10 +105,11 @@ func mergeConfig(local settings, server api.SessionConfig) sessionConfig {
 	return c
 }
 
-// autoJoin proposes the rooms a session joins: its repository's, those of
-// the room rules whose attribute has a value, and general. The server
-// decides which it joins.
-func (c sessionConfig) autoJoin(repo string, attrs []api.Attribute) []api.RoomRef {
+// autoJoin proposes the rooms a session joins: the room of the repository
+// it works in, those of the room rules whose attribute has a value,
+// general, and the rooms of the other repositories its turns touched. The
+// server decides which it joins; the room limit refuses the last first.
+func (c sessionConfig) autoJoin(repo string, attrs []api.Attribute, touched []string) []api.RoomRef {
 	var out []api.RoomRef
 	if c.repositoryRoom && repo != "" {
 		out = append(out, api.RoomRef{Kind: api.RoomRepo, Key: repo})
@@ -119,6 +121,11 @@ func (c sessionConfig) autoJoin(repo string, attrs []api.Attribute) []api.RoomRe
 	}
 	if c.generalRoom {
 		out = append(out, api.RoomRef{Kind: api.RoomGeneral})
+	}
+	for _, t := range touched {
+		if c.repositoryRoom && t != repo {
+			out = append(out, api.RoomRef{Kind: api.RoomRepo, Key: t})
+		}
 	}
 	return out
 }
@@ -464,8 +471,10 @@ func (a *Agent) describe(ctx context.Context, c *client.Client, hsid, cwd string
 	if a.cred != nil && a.cred.Name != "" {
 		in.Workstation = a.cred.Name
 	}
+	var touched []string
 	if s, ok := a.st.Sessions[hsid]; ok {
 		in.Private = s.Private
+		touched = slices.Clone(s.Touched)
 	}
 	if ms, ok := a.mem.sessions[hsid]; ok && !in.Private {
 		in.Title, in.LastPrompt, in.TurnPaths = transcriptFacts(ms.Cursor.SessionTitle(), ms.Turns)
@@ -491,5 +500,5 @@ func (a *Agent) describe(ctx context.Context, c *client.Client, hsid, cwd string
 			attrs[i].Value = redacted[i]
 		}
 	}
-	return work.Repo, attrs, cfg.autoJoin(work.Repo, attrs)
+	return work.Repo, attrs, cfg.autoJoin(work.Repo, attrs, touched)
 }

@@ -179,8 +179,12 @@ func TestServiceTranscripts(t *testing.T) {
 		t.Fatalf("reader search %+v", hits)
 	}
 
+	// A service without readTranscripts sees the session, not its turns.
 	noread := r.client(t, "svc.noread.token")
-	noread.must(http.StatusNotFound, "GET", turnsPath(inAcme.ID), nil, nil)
+	noread.must(http.StatusOK, "GET", turnsPath(inAcme.ID), nil, fresh(&turns))
+	if len(turns) != 0 {
+		t.Fatalf("service without readTranscripts reads %+v", turns)
+	}
 	noread.must(http.StatusOK, "GET", "/api/v1/search?q=kubernetes", nil, fresh(&hits))
 	if len(hits) != 0 {
 		t.Fatalf("service without readTranscripts found %+v", hits)

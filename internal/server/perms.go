@@ -137,31 +137,49 @@ func (rd *reader) general() bool {
 	return rd.s.isOperator(rd.id) || rd.id.Service.Allows(api.RoomGeneral, rd.s.cfg.GeneralRoom)
 }
 
-// session reports whether the caller may read a session: their own, or one
-// recorded in a repository they may read, or any for operators.
+// session reports whether the caller may read a session's metadata: their
+// own, or one that worked in a repository they may read, or any for
+// operators. Its turns and summary have rules of their own (transcript).
 func (rd *reader) session(sess store.Session) (bool, error) {
-	if sess.Owner.Person == rd.id.Person || rd.s.isOperator(rd.id) {
+	if rd.id.Owns(sess.Owner.Person) || rd.s.isOperator(rd.id) {
 		return true, nil
 	}
-	return rd.repo(sess.Repo)
+	repos := sess.Repos
+	if len(repos) == 0 && sess.Repo != "" {
+		repos = []string{sess.Repo}
+	}
+	if err := rd.prefetch(repos); err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(repos, func(repo string) bool { return rd.repos[repo] }), nil
 }
 
-// transcript reports whether the caller may read a session's turns and
-// summary: ones they own, or ones recorded in a repository they may read.
-// The operators group reads only transcripts of sessions without a
-// repository. In-cluster agents read transcripts only if their service
-// grants it, and then only of the repositories their service names.
-func (rd *reader) transcript(sess store.Session) (bool, error) {
+// transcript reports whether the caller may read a turn, or a summary,
+// whose owner is owner: their own, or one whose repositories they may all
+// read. A turn that touched no repository, and a summary made from such a
+// turn (unscoped), are read besides the owner only by the operators group,
+// which reads no repository through its membership. In-cluster agents read
+// transcripts only if their service grants it, and then only of the
+// repositories their service names.
+func (rd *reader) transcript(owner string, repos []string, unscoped bool) (bool, error) {
 	if svc := rd.id.Service; svc != nil && !svc.ReadTranscripts {
 		return false, nil
 	}
-	if rd.id.Owns(sess.Owner.Person) {
+	if rd.id.Owns(owner) {
 		return true, nil
 	}
-	if sess.Repo == "" {
-		return rd.s.isOperator(rd.id), nil
+	if (len(repos) == 0 || unscoped) && !rd.s.isOperator(rd.id) {
+		return false, nil
 	}
-	return rd.repo(sess.Repo)
+	if err := rd.prefetch(repos); err != nil {
+		return false, err
+	}
+	for _, repo := range repos {
+		if !rd.repos[repo] {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // ownSession loads a session the caller acts as. Sessions act as their

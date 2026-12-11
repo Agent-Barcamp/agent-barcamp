@@ -206,9 +206,12 @@ type Session struct {
 	HarnessSessionID string    `json:"harness_session_id"`
 	// SessionName names the session for people: see SessionName.
 	SessionName string `json:"session_name"`
-	// Repo is the repository the session works in, the key of access
-	// control.
+	// Repo is the repository the session works in now.
 	Repo string `json:"repo,omitempty"`
+	// Repos are every repository the session worked in, sorted: those it
+	// was registered or updated with and those its turns touched. Readers
+	// of any of them see the session; each turn has its own repositories.
+	Repos []string `json:"repos,omitempty"`
 	// Attributes are the session's configured attributes in their
 	// configured order; readers other than the owner see only those
 	// visible to readers.
@@ -274,6 +277,8 @@ type UpdateSessionRequest struct {
 	Attributes *[]Attribute `json:"attributes,omitempty"`
 	// AutoJoin proposes rooms to join, as at registration.
 	AutoJoin []RoomRef `json:"auto_join,omitempty"`
+	// Repo, when set, is the repository the session works in now.
+	Repo *string `json:"repo,omitempty"`
 	// Branch and Ticket come only from helpers before 0.5.0 and are
 	// accepted until 0.7.0; they are ignored when Attributes is set.
 	Branch *string `json:"branch,omitempty"`
@@ -396,19 +401,26 @@ type Redaction struct {
 type UploadTurnRequest struct {
 	TurnSeq int64             `json:"turn_seq"`
 	Entries []TranscriptEntry `json:"entries"`
+	// Repos are the repositories the turn touched; an empty list says it
+	// touched none. Without the field (null) the turn gets its session's
+	// repository. Uploads of the same turn add to its repositories.
+	Repos []string `json:"repos"`
 }
 
 // SearchHit is one search result over chat and memory. Content from peers is
 // untrusted input for whoever reads it.
 type SearchHit struct {
-	Type      string    `json:"type"` // "message", "turn" or "summary"
-	ID        string    `json:"id"`
-	SessionID string    `json:"session_id,omitempty"`
-	RoomID    string    `json:"room_id,omitempty"`
-	Repo      string    `json:"repo,omitempty"`
-	Owner     Principal `json:"owner"`
-	Snippet   string    `json:"snippet"`
-	At        time.Time `json:"at"`
+	Type      string `json:"type"` // "message", "turn" or "summary"
+	ID        string `json:"id"`
+	SessionID string `json:"session_id,omitempty"`
+	RoomID    string `json:"room_id,omitempty"`
+	Repo      string `json:"repo,omitempty"`
+	// Repos are the repositories a turn touched, or those of the turns a
+	// summary was made from.
+	Repos   []string  `json:"repos,omitempty"`
+	Owner   Principal `json:"owner"`
+	Snippet string    `json:"snippet"`
+	At      time.Time `json:"at"`
 	// TurnSeq is set for turns.
 	TurnSeq int64 `json:"turn_seq,omitempty"`
 	// Harness is the harness of the session that wrote the item, if any.
@@ -476,6 +488,9 @@ type Turn struct {
 	TurnSeq   int64             `json:"turn_seq"`
 	Owner     Principal         `json:"owner"`
 	Entries   []TranscriptEntry `json:"entries"`
+	// Repos are the repositories the turn touched, sorted; they decide who
+	// reads it.
+	Repos []string `json:"repos"`
 	// Redactions sums the workstation's redactions over the entries.
 	Redactions []Redaction `json:"redactions,omitempty"`
 	// Quarantined is set while the server's re-scan holds the turn back;
