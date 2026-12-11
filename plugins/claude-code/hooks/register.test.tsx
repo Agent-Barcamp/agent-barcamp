@@ -845,3 +845,18 @@ test('memory switched off for every session reads as such', async ($, on) => {
   )
   await ui.unmount()
 })
+
+test('a helper error without a message gives a plain cause and what to do, never "no reason given"', async ($, on) => {
+  world(on, [
+    { method: 'GET', path: '/v1/status', body: status({ state: 'ok' }) },
+    { method: 'GET', path: '/v1/rooms/r/messages', status: 404 },
+  ])
+  await $.command.run({ ...TYPED, args: '' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  // every call the pane makes here fails so (room history, turns): each says why in plain words
+  expect(JSON.stringify(await ui.drawn())).not.toContain('no reason given')
+  expect((await ui.find({ type: 'Text', text: /: the helper/ }))?.text).toMatch(
+    /^(Room history|Turns): the helper does not offer this; it may be older than the plugin\. Start a new session to update it\.$/,
+  )
+  await ui.unmount()
+})
