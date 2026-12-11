@@ -157,6 +157,20 @@ func (s *Store) PostMessage(ctx context.Context, n NewMessage, deliver DeliveryF
 	return out, false, nil
 }
 
+// PostRetryAfter returns how long a session must wait before it may post
+// again when it posted limit messages within window already, and 0 when it
+// may post now.
+func (s *Store) PostRetryAfter(ctx context.Context, sessionID string, limit int, window time.Duration) (time.Duration, error) {
+	var wait *time.Duration
+	err := s.pool.QueryRow(ctx, `SELECT created_at + $3::interval - now() FROM messages
+		WHERE author_session = $1 AND created_at > now() - $3::interval
+		ORDER BY created_at DESC OFFSET $2 - 1 LIMIT 1`, sessionID, limit, window.String()).Scan(&wait)
+	if errors.Is(err, pgx.ErrNoRows) || wait == nil {
+		return 0, nil
+	}
+	return max(*wait, time.Second), err
+}
+
 // GetMessage returns a message.
 func (s *Store) GetMessage(ctx context.Context, id string) (Message, error) {
 	return scanMessage(s.pool.QueryRow(ctx, `SELECT `+messageColumns+` FROM messages

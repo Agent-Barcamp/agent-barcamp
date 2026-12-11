@@ -468,6 +468,9 @@ func (s *Store) FinishScan(ctx context.Context, claimed Turn, rules []string) (b
 		if _, err := tx.Exec(ctx, `DELETE FROM summaries WHERE session_id = $1`, claimed.SessionID); err != nil {
 			return err
 		}
+		if err := s.withholdTranscriptAttributes(ctx, tx, claimed.SessionID); err != nil {
+			return err
+		}
 		quarantined = true
 		if _, err = s.insertEvent(ctx, tx, api.Event{Type: api.EventTurnQuarantined, SessionID: claimed.SessionID,
 			TurnSeq: claimed.TurnSeq}, eventRef{SessionID: claimed.SessionID, Person: claimed.Owner.Person}); err != nil {

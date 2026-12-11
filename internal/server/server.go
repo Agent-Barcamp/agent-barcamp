@@ -33,8 +33,10 @@ const (
 	keepAlive = 15 * time.Second
 	// maxBody limits request bodies.
 	maxBody = 1 << 20
-	// maxMessageBody limits a message's text.
-	maxMessageBody = 64 << 10
+	// maxHistoryBytes caps the messages of one page of a room's history.
+	maxHistoryBytes = 32 << 10
+	// postRate is how many messages a session posts per minute at most.
+	postRate = 20
 )
 
 // Deps are the server's collaborators.
@@ -75,6 +77,12 @@ type Server struct {
 	// searchPage and searchScan bound how many candidates one search reads
 	// per query and in total; fields so tests can shorten them.
 	searchPage, searchScan int
+	// escalateAfter is how long a question to a session stays out of its
+	// person's inbox (api.EscalateAfter); a field so tests can change it.
+	escalateAfter time.Duration
+	// postRate is the session post limit per minute; a field so tests can
+	// change it.
+	postRate int
 	// scanWake asks the scan loop to look for new turns.
 	scanWake chan struct{}
 	// retractWake asks the retraction loop to look for due jobs.
@@ -92,7 +100,8 @@ func New(cfg Config, d Deps) *Server {
 	if d.Metrics == nil {
 		d.Metrics = NewMetrics()
 	}
-	return &Server{Deps: d, cfg: cfg, keepAlive: keepAlive, searchPage: searchPage, searchScan: searchScan, scanWake: make(chan struct{}, 1),
+	return &Server{Deps: d, cfg: cfg, keepAlive: keepAlive, searchPage: searchPage, searchScan: searchScan,
+		escalateAfter: api.EscalateAfter, postRate: postRate, scanWake: make(chan struct{}, 1),
 		retractWake: make(chan struct{}, 1)}
 }
 

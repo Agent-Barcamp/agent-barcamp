@@ -198,6 +198,77 @@ func TestStreamKeepAliveTimeoutReconnects(t *testing.T) {
 	t.Fatal("a silent stream was not dropped and reconnected")
 }
 
+// TestFakeThreadsAndInbox checks that the fake follows the real server's
+// thread and inbox rules: a reply to a reply joins the root's thread, an
+// answer there wakes the asking session, questions to a session reach its
+// person after the escalation delay, and a dismissal can be undone.
+func TestFakeThreadsAndInbox(t *testing.T) {
+	srv := fake.New(t)
+	c := client.New(srv.URL, srv.Enrol("alice", "laptop"))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	reg, err := c.RegisterSession(ctx, api.RegisterSessionRequest{Harness: api.HarnessCodex, HarnessSessionID: "h1", Repo: "acme/api",
+		AutoJoin: []api.RoomRef{{Kind: api.RoomRepo, Key: "acme/api"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, room := reg.Session.ID, reg.Rooms[0].ID
+	bob := srv.AddSession("bob", api.HarnessClaudeCode, "acme/api")
+	col := newCollector()
+	go func() { _ = c.Stream(ctx, client.StreamOptions{OnEvent: col.on, MinBackoff: 10 * time.Millisecond}) }()
+
+	q, err := c.PostMessage(ctx, api.PostMessageRequest{SessionID: a, RoomID: room, Kind: api.KindQuestion, Body: "who?"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := srv.Post(bob.Owner, api.PostMessageRequest{SessionID: bob.ID, RoomID: room, ThreadID: q.ID, Kind: api.KindNote, Body: "hm"})
+	answer := srv.Post(bob.Owner, api.PostMessageRequest{SessionID: bob.ID, RoomID: room, ThreadID: reply.ID, Kind: api.KindAnswer, Body: "me"})
+	if answer.ThreadID != q.ID {
+		t.Fatalf("answer thread %s, want %s", answer.ThreadID, q.ID)
+	}
+	for {
+		ev := col.next(t)
+		if ev.Message == nil || ev.Message.ID != answer.ID {
+			continue
+		}
+		if len(ev.Deliveries) != 1 || ev.Deliveries[0] != (api.Delivery{SessionID: a, Urgency: api.UrgencyWake}) {
+			t.Fatalf("answer deliveries %+v", ev.Deliveries)
+		}
+		break
+	}
+
+	srv.SetEscalateAfter(time.Hour)
+	ask := srv.Post(bob.Owner, api.PostMessageRequest{SessionID: bob.ID, RoomID: room, Kind: api.KindQuestion, Body: "limits?", Mentions: []string{a}})
+	var in api.Inbox
+	if err := c.Do(ctx, http.MethodGet, "/api/v1/me/inbox", nil, &in, nil); err != nil || len(in.Items) != 0 {
+		t.Fatalf("young question to a session: %+v %v", in, err)
+	}
+	if err := c.Do(ctx, http.MethodGet, "/api/v1/me/inbox?session="+a, nil, &in, nil); err != nil || len(in.Items) != 1 ||
+		in.Items[0].Reason != api.ReasonAskedSession {
+		t.Fatalf("session inbox: %+v %v", in, err)
+	}
+	srv.SetEscalateAfter(0)
+	if err := c.Do(ctx, http.MethodGet, "/api/v1/me/inbox", nil, &in, nil); err != nil || len(in.Items) != 1 ||
+		in.Items[0].Reason != api.ReasonUnanswered {
+		t.Fatalf("escalated: %+v %v", in, err)
+	}
+	if err := c.Do(ctx, http.MethodPost, "/api/v1/me/inbox/"+ask.ID+"/dismiss", nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	in = api.Inbox{}
+	if err := c.Do(ctx, http.MethodGet, "/api/v1/me/inbox?dismissed=1", nil, &in, nil); err != nil || len(in.Items) != 1 ||
+		in.Items[0].DismissedAt == nil {
+		t.Fatalf("dismissed: %+v %v", in, err)
+	}
+	if err := c.Do(ctx, http.MethodPost, "/api/v1/me/inbox/"+ask.ID+"/restore", nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	in = api.Inbox{}
+	if err := c.Do(ctx, http.MethodGet, "/api/v1/me/inbox", nil, &in, nil); err != nil || len(in.Items) != 1 || in.Items[0].ID != ask.ID {
+		t.Fatalf("restored: %+v %v", in, err)
+	}
+}
+
 func TestStreamStopsOnUnauthorized(t *testing.T) {
 	srv := fake.New(t)
 	err := client.New(srv.URL, "wrong").Stream(context.Background(), client.StreamOptions{MinBackoff: time.Millisecond})

@@ -61,10 +61,12 @@ type Server struct {
 	quarantined       map[string]bool // session id/turn seq
 	heldAt            map[string]time.Time
 
-	dismissed   map[string]map[string]bool // person -> inbox item ids
-	inboxCounts map[string]int             // person -> inbox size last told
-	inboxPerson map[int64]string           // inbox.changed seq -> its person
-	inboxReads  int
+	dismissed map[string]map[string]time.Time // person -> inbox item id -> dismissal
+	// escalateAfter: see SetEscalateAfter
+	escalateAfter time.Duration
+	inboxCounts   map[string]int   // person -> inbox size last told
+	inboxPerson   map[int64]string // inbox.changed seq -> its person
+	inboxReads    int
 }
 
 // TurnUpload records one PUT or DELETE of a turn.
@@ -171,7 +173,7 @@ func New(t testing.TB) *Server {
 		turns:        map[string]map[int64]*api.UploadTurnRequest{},
 		quarantined:  map[string]bool{},
 		heldAt:       map[string]time.Time{},
-		dismissed:    map[string]map[string]bool{},
+		dismissed:    map[string]map[string]time.Time{},
 		inboxCounts:  map[string]int{},
 		inboxPerson:  map[int64]string{},
 		subs:         map[*subscriber]struct{}{},
@@ -738,6 +740,17 @@ func (s *Server) postLocked(author api.Principal, req api.PostMessageRequest) (a
 	} else if _, ok := s.rooms[roomID]; !ok {
 		return api.Message{}, fmt.Errorf("no such room %s", roomID)
 	}
+	// threads do not nest: a reply to a reply joins the root's thread, and
+	// an answer there wakes the session that asked the root question
+	asker := ""
+	if parent, ok := s.messages[req.ThreadID]; ok {
+		if parent.ThreadID != "" {
+			req.ThreadID = parent.ThreadID
+		}
+		if root, ok := s.messages[req.ThreadID]; ok && root.Kind == api.KindQuestion {
+			asker = root.Author.SessionID
+		}
+	}
 	s.seq++
 	now := time.Now().UTC()
 	m := api.Message{
@@ -753,7 +766,7 @@ func (s *Server) postLocked(author api.Principal, req api.PostMessageRequest) (a
 		}
 		member := s.members[roomID][id]
 		switch {
-		case req.ToSessionID == id, slices.Contains(req.Mentions, id):
+		case req.ToSessionID == id, slices.Contains(req.Mentions, id), req.Kind == api.KindAnswer && asker == id:
 			deliveries = append(deliveries, api.Delivery{SessionID: id, Urgency: api.UrgencyWake})
 		case member && req.Kind == api.KindWarning:
 			deliveries = append(deliveries, api.Delivery{SessionID: id, Urgency: api.UrgencyBoundary})

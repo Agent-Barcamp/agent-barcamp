@@ -118,6 +118,22 @@ type Message struct {
 	Replies   int       `json:"replies,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	ExpiresAt time.Time `json:"expires_at"`
+	// Truncated is set when Body is cut: GET /api/v1/messages/{id}
+	// returns the whole message.
+	Truncated bool `json:"truncated,omitempty"`
+}
+
+// MaxMessageBody is the longest message text, in bytes.
+const MaxMessageBody = 16 << 10
+
+// MessagePage is a page of a room's history
+// (GET /api/v1/rooms/{id}/messages?format=page).
+type MessagePage struct {
+	Messages []Message `json:"messages"`
+	// Truncated is set when older messages did not fit; NextBefore is the
+	// before cursor that returns them.
+	Truncated  bool  `json:"truncated,omitempty"`
+	NextBefore int64 `json:"next_before,omitempty"`
 }
 
 // Session is one agent session.
@@ -526,6 +542,26 @@ const (
 	InboxHeldTurn = "held_turn"
 )
 
+// Why an inbox item waits for the caller (InboxItem.Reason).
+const (
+	// ReasonAskedYou: the question asks the caller themselves, in a direct
+	// room with them or by mentioning them.
+	ReasonAskedYou = "asked_you"
+	// ReasonUnanswered: the question asks one of the caller's sessions and
+	// has had no answer for EscalateAfter.
+	ReasonUnanswered = "unanswered"
+	// ReasonAskedSession: the question asks the session that the inbox was
+	// read for (?session=) and is younger than EscalateAfter.
+	ReasonAskedSession = "asked_session"
+	// ReasonHeld: a turn of one of the caller's sessions is held for
+	// review.
+	ReasonHeld = "held"
+)
+
+// EscalateAfter is how long a question that asks one of a person's
+// sessions stays with the sessions before it reaches the person's inbox.
+const EscalateAfter = 10 * time.Minute
+
 // MaxInbox caps the items of an inbox.
 const MaxInbox = 50
 
@@ -537,6 +573,11 @@ type InboxItem struct {
 	ID        string    `json:"id"`
 	Type      string    `json:"type"`
 	CreatedAt time.Time `json:"created_at"`
+	// Reason says why the item waits: ReasonAskedYou, ReasonUnanswered,
+	// ReasonAskedSession or ReasonHeld.
+	Reason string `json:"reason,omitempty"`
+	// DismissedAt is set in the list of dismissed questions.
+	DismissedAt *time.Time `json:"dismissed_at,omitempty"`
 	// Room and ThreadID are set for questions: the thread to answer in is
 	// the question's thread, or the question itself.
 	Room     *RoomLink `json:"room,omitempty"`
