@@ -106,7 +106,7 @@ func (s *Server) inbox(ctx context.Context, id auth.Identity, scope inboxScope) 
 			SessionID: h.SessionID, SessionName: h.Session.SessionName}
 		items = append(items, api.InboxItem{ID: api.HeldTurnID(h.SessionID, h.TurnSeq), Type: api.InboxHeldTurn,
 			CreatedAt: h.HeldAt, Reason: api.ReasonHeld, Author: author, SessionID: h.SessionID, TurnSeq: h.TurnSeq,
-			Rules: h.Rules})
+			Rules: h.Rules, Findings: h.Findings})
 	}
 	slices.SortStableFunc(items, func(a, b api.InboxItem) int { return b.CreatedAt.Compare(a.CreatedAt) })
 	return items[:min(len(items), api.MaxInbox)], nil
@@ -277,14 +277,19 @@ func (s *Server) readableRooms(ctx context.Context, id auth.Identity) ([]store.R
 }
 
 // handleActivity lists what happened lately where the caller may read:
-// messages of their readable rooms and sessions that ended, newest first.
+// messages of their readable rooms and sessions that ended, newest first;
+// with the default scope joined, only in the caller's rooms.
 func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request, id auth.Identity) {
 	limit, ok := queryLimit(w, r, 20, 100)
 	if !ok {
 		return
 	}
+	all, ok := scopeParam(w, r)
+	if !ok {
+		return
+	}
 	ctx := r.Context()
-	rooms, err := s.readableRooms(ctx, id)
+	rooms, err := s.scopedRooms(ctx, id, all)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -305,7 +310,12 @@ func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request, id auth.
 			ID: m.ID, ThreadID: m.ThreadID, Kind: m.Kind, Author: m.Author, Excerpt: transcript.FirstLine(m.Body, excerptRunes),
 			Replies: m.Replies, SessionID: m.Author.SessionID, SessionName: m.Author.SessionName})
 	}
-	ended, err := s.Store.EndedSessions(ctx, time.Now().Add(-activityWindow), 3*limit)
+	// the joined feed shows sessions that ended in the caller's rooms
+	var endedIn []string
+	if !all {
+		endedIn = ids
+	}
+	ended, err := s.Store.EndedSessions(ctx, time.Now().Add(-activityWindow), 3*limit, endedIn)
 	if err != nil {
 		s.fail(w, r, err)
 		return

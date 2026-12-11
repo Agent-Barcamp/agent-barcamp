@@ -171,6 +171,7 @@ type HeldTurn struct {
 	SessionID string
 	TurnSeq   int64
 	Rules     []string
+	Findings  []api.ScanFinding
 	HeldAt    time.Time
 	Session   Session
 }
@@ -178,7 +179,7 @@ type HeldTurn struct {
 // HeldTurns returns, newest first, up to limit turns of a person's
 // sessions that the re-scan holds for review.
 func (s *Store) HeldTurns(ctx context.Context, person string, limit int) ([]HeldTurn, error) {
-	rows, err := s.pool.Query(ctx, `SELECT t.session_id, t.turn_seq, t.quarantine_rules, t.updated_at, `+sessionColumns+`
+	rows, err := s.pool.Query(ctx, `SELECT t.session_id, t.turn_seq, t.quarantine_rules, t.quarantine_findings, t.updated_at, `+sessionColumns+`
 		FROM turns t JOIN sessions s ON s.id = t.session_id
 		WHERE t.person = $1 AND t.scan_state = 'hit'
 		ORDER BY t.updated_at DESC LIMIT $2`, person, limit)
@@ -187,7 +188,10 @@ func (s *Store) HeldTurns(ctx context.Context, person string, limit int) ([]Held
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (HeldTurn, error) {
 		var h HeldTurn
-		err := row.Scan(append([]any{&h.SessionID, &h.TurnSeq, &h.Rules, &h.HeldAt}, sessionFields(&h.Session)...)...)
+		err := row.Scan(append([]any{&h.SessionID, &h.TurnSeq, &h.Rules, &h.Findings, &h.HeldAt}, sessionFields(&h.Session)...)...)
+		if len(h.Findings) == 0 {
+			h.Findings = nil
+		}
 		h.Session.finish()
 		return h, err
 	})
@@ -299,12 +303,43 @@ func (s *Store) RecentMessages(ctx context.Context, roomIDs []string, limit int)
 		WHERE room_id = ANY($1::uuid[]) AND retracted_at IS NULL ORDER BY seq DESC LIMIT $2`, roomIDs, limit))
 }
 
+// JoinedRooms returns the ids of a person's rooms: those a session of theirs
+// is a member of and that is open or ended since since, and those they
+// wrote in as a person.
+func (s *Store) JoinedRooms(ctx context.Context, person string, since time.Time) (map[string]bool, error) {
+	rows, err := s.pool.Query(ctx, `SELECT m.room_id FROM memberships m JOIN sessions s ON s.id = m.session_id
+			WHERE s.person = $1 AND (s.ended_at IS NULL OR s.ended_at >= $2)
+		UNION SELECT room_id FROM messages
+			WHERE author_person = $1 AND author_session IS NULL AND retracted_at IS NULL`, person, since)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	out := map[string]bool{}
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out, err
+}
+
+// RecentWarnings returns, newest first, up to limit warnings of the rooms
+// written since since.
+func (s *Store) RecentWarnings(ctx context.Context, roomIDs []string, since time.Time, limit int) ([]Message, error) {
+	return collectMessages(s.pool.Query(ctx, `SELECT `+messageColumns+` FROM messages
+		WHERE room_id = ANY($1::uuid[]) AND kind = 'warning' AND retracted_at IS NULL AND created_at >= $2
+		ORDER BY seq DESC LIMIT $3`, roomIDs, since, limit))
+}
+
 // EndedSessions returns, most recently ended first, up to limit sessions
-// that ended since since and are not private. The caller filters by
+// that ended since since and are not private; with roomIDs set, only those
+// that were members of one of these rooms. The caller filters by
 // permission.
-func (s *Store) EndedSessions(ctx context.Context, since time.Time, limit int) ([]Session, error) {
+func (s *Store) EndedSessions(ctx context.Context, since time.Time, limit int, roomIDs []string) ([]Session, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+sessionColumns+sessionFrom+`
-		WHERE s.ended_at >= $1 AND NOT s.private ORDER BY s.ended_at DESC LIMIT $2`, since, limit)
+		WHERE s.ended_at >= $1 AND NOT s.private
+			AND ($3::uuid[] IS NULL OR EXISTS (SELECT 1 FROM memberships m
+				WHERE m.session_id = s.id AND m.room_id = ANY($3::uuid[])))
+		ORDER BY s.ended_at DESC LIMIT $2`, since, limit, roomIDs)
 	if err != nil {
 		return nil, err
 	}

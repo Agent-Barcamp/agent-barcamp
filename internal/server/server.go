@@ -125,6 +125,8 @@ func (s *Server) Handler() http.Handler {
 	authed("DELETE /api/v1/workstations/{id}", s.handleRevokeWorkstation)
 
 	authed("GET /api/v1/session-config", s.handleSessionConfig)
+	authed("GET /api/v1/me/preferences", s.handleGetPreferences)
+	authed("PUT /api/v1/me/preferences", s.handlePutPreferences)
 	authed("POST /api/v1/sessions", s.handleRegisterSession)
 	authed("PATCH /api/v1/sessions/{id}", s.handleUpdateSession)
 	authed("POST /api/v1/sessions/{id}/end", s.handleEndSession)
@@ -135,6 +137,7 @@ func (s *Server) Handler() http.Handler {
 	authed("POST /api/v1/rooms/{id}/leave", s.handleLeave)
 	authed("GET /api/v1/rooms/{id}/messages", s.handleListMessages)
 	authed("GET /api/v1/rooms/{id}/presence", s.handlePresence)
+	authed("GET /api/v1/rooms/{id}/participants", s.handleParticipants)
 
 	authed("POST /api/v1/messages", s.handlePostMessage)
 	authed("GET /api/v1/messages/{id}", s.handleGetMessage)

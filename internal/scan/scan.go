@@ -16,10 +16,16 @@ import (
 	"time"
 )
 
-// Finding is one secret a scanner found. It names the rule, never the
-// secret.
+// Finding is one secret a scanner found. Secret and Line say where, as
+// far as the scanner tells: the server uses them to locate the finding and
+// never stores or shows Secret.
 type Finding struct {
 	Rule string
+	// Secret is the matched text (TruffleHog's Raw, Gitleaks' Secret or
+	// Match, or a secret field), if the scanner reports it.
+	Secret string
+	// Line is the line of the scanned text it was found on, from 1, or 0.
+	Line int
 }
 
 // Scanner scans the text of a turn.
@@ -119,9 +125,37 @@ func parseFindings(out []byte) []Finding {
 				break
 			}
 		}
-		findings = append(findings, Finding{Rule: rule})
+		f := Finding{Rule: rule, Line: findingLine(obj)}
+		for _, k := range []string{"Raw", "Secret", "Match", "secret"} {
+			if v, ok := obj[k].(string); ok && v != "" {
+				f.Secret = v
+				break
+			}
+		}
+		findings = append(findings, f)
 	}
 	return findings
+}
+
+// findingLine returns the line of a finding: Gitleaks' StartLine, a line
+// field, or the line of TruffleHog's source metadata (SourceMetadata.Data.
+// <source>.line).
+func findingLine(obj map[string]any) int {
+	for _, k := range []string{"StartLine", "line"} {
+		if v, ok := obj[k].(float64); ok && v > 0 {
+			return int(v)
+		}
+	}
+	meta, _ := obj["SourceMetadata"].(map[string]any)
+	data, _ := meta["Data"].(map[string]any)
+	for _, src := range data {
+		if m, ok := src.(map[string]any); ok {
+			if v, ok := m["line"].(float64); ok && v > 0 {
+				return int(v)
+			}
+		}
+	}
+	return 0
 }
 
 // Rules returns the distinct rules of findings, sorted.

@@ -89,3 +89,14 @@ func TestParseFindings(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+func TestParseFindingLocations(t *testing.T) {
+	got := parseFindings([]byte(`{"RuleID":"aws-key","Secret":"AKIAEXAMPLE","Match":"key=AKIAEXAMPLE","StartLine":3}
+{"DetectorName":"Github","Raw":"ghp_example","SourceMetadata":{"Data":{"Stdin":{"line":7}}}}
+{"rule":"x"}
+`))
+	want := []Finding{{Rule: "aws-key", Secret: "AKIAEXAMPLE", Line: 3}, {Rule: "Github", Secret: "ghp_example", Line: 7}, {Rule: "x"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}

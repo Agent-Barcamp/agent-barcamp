@@ -129,6 +129,9 @@ type Status struct {
 	// ForYou counts what waits for the workstation's person: questions
 	// that ask them or their sessions and held turns (GET /v1/inbox).
 	ForYou int `json:"for_you"`
+	// Preferences are the person's opt-outs as the server last told them
+	// (RegisterSessionResponse.Preferences, GET /api/v1/me/preferences).
+	Preferences *Preferences `json:"preferences,omitempty"`
 }
 
 // StatusRoom is one joined room in the status object.

@@ -239,6 +239,14 @@ func (s *Server) directRoom(w http.ResponseWriter, r *http.Request, id auth.Iden
 		writeError(w, http.StatusBadRequest, "bad_request", "a session cannot message itself")
 		return store.Room{}, false
 	}
+	if off, err := s.chatOff(r.Context(), sess.Owner.Person); err != nil || off {
+		if err != nil {
+			s.fail(w, r, err)
+		} else {
+			writeError(w, http.StatusConflict, "chat_off", "the session's person turned chat off: it receives no messages")
+		}
+		return store.Room{}, false
+	}
 	var room store.Room
 	if author.SessionID != "" {
 		room, err = s.Store.EnsureDirectRoom(r.Context(), directKey("session:"+author.SessionID, "session:"+sess.ID), "",
@@ -282,7 +290,18 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request, id aut
 		writeError(w, http.StatusNotFound, "not_found", "no such message")
 		return
 	}
-	writeJSON(w, http.StatusOK, msg.Message)
+	out := api.MessageLookup{Message: msg.Message, Room: roomLink(room)}
+	if msg.ThreadID != "" {
+		root, err := s.Store.GetMessage(ctx, msg.ThreadID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			s.fail(w, r, err)
+			return
+		}
+		if err == nil {
+			out.ThreadRoot = &root.Message
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleDeleteMessage(w http.ResponseWriter, r *http.Request, id auth.Identity) {

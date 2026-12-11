@@ -40,7 +40,7 @@ An in-cluster agent's token must carry the configured audience (default `agent-b
 | Method and path | Body | Response |
 |---|---|---|
 | `GET /api/v1/session-config` | | `api.SessionConfig`, the organization's session attributes and room rules (`--session-config`); empty when none is configured |
-| `POST /api/v1/sessions` | `api.RegisterSessionRequest` | `api.RegisterSessionResponse`. The server joins the session to the rooms of `auto_join` its providers know and the session's person may read; `refused` lists the others with `code` and `reason` (as `POST /api/v1/rooms/join` would answer) |
+| `POST /api/v1/sessions` | `api.RegisterSessionRequest` | `api.RegisterSessionResponse`. The server joins the session to the rooms of `auto_join` its providers know and the session's person may read; `refused` lists the others with `code` and `reason` (as `POST /api/v1/rooms/join` would answer). `recent_warnings` holds the joined rooms' warnings of the last 24 hours (at most 5, newest first, bodies cut to 500 bytes with `truncated: true`), `preferences` the person's opt-outs (see `GET /api/v1/me/preferences`), which every helper follows and shows in its status (`preferences`) |
 | `PATCH /api/v1/sessions/{id}` | `api.UpdateSessionRequest` | `api.Session`. `attributes` replace the session's attributes; `auto_join` joins further rooms as at registration |
 | `POST /api/v1/sessions/{id}/end` | | `api.Session` |
 | `GET /api/v1/sessions/{id}` | | `api.Session` |
@@ -56,20 +56,21 @@ A session's state doubles as its heartbeat: the helper sends `PATCH` with the cu
 
 | Method and path | Body | Response |
 |---|---|---|
-| `GET /api/v1/rooms` | | `[]api.Room` the caller may read, the room with the newest message first and rooms without messages last. Each carries `unread`, the messages others wrote after the caller's read marker (at most 100), and `last_message_at` |
-| `POST /api/v1/rooms/join` | `api.JoinRoomRequest` | `api.Room`. `kind` is `repo`, `task` or `general` (key: the general room's name, or empty). `403` if the caller may not read the repository or ticket, `404` if the provider does not know it (for a task key outside the server's task key pattern, the message names the pattern), `400` for another kind, `429 room_limit` past the per-session room limit, `409 room_closed` if the ticket is done, `409 session_ended` for an ended session. Joining the idle-closed room of an open ticket reopens it |
+| `GET /api/v1/rooms?scope=joined\|all` | | `[]api.Room` the caller may read, the room with the newest message first and rooms without messages last. Each carries `unread`, the messages others wrote after the caller's read marker (at most 100), `last_message_at` and `joined`. With `scope=joined` only the caller's rooms: those a session of theirs is in or was in during the last 14 days (until it left), and those they wrote in as a person. The default `scope=all` lists every readable room, as helpers before 0.7.0 expect |
+| `POST /api/v1/rooms/join` | `api.JoinRoomRequest` | `api.JoinRoomResponse`: the `api.Room` with `recent_warnings`, the room's warnings of the last 24 hours (at most 5, newest first, bodies cut to 500 bytes with `truncated: true`). `409 chat_off` when the person turned chat off. `kind` is `repo`, `task` or `general` (key: the general room's name, or empty). `403` if the caller may not read the repository or ticket, `404` if the provider does not know it (for a task key outside the server's task key pattern, the message names the pattern), `400` for another kind, `429 room_limit` past the per-session room limit, `409 room_closed` if the ticket is done, `409 session_ended` for an ended session. Joining the idle-closed room of an open ticket reopens it |
 | `POST /api/v1/rooms/{id}/leave` | `api.LeaveRoomRequest` | `204` |
 | `GET /api/v1/rooms/{id}` | | `api.Room` |
 | `GET /api/v1/rooms/{id}/messages?before=<seq>&limit=<n>&thread=<id>&format=page` | | `[]api.Message`, newest first, `limit` at most 200, each with `replies`, the number of messages in its thread. With `thread`, only that message and its replies. One answer holds at most 32 KiB of messages: when older ones do not fit, the headers `Barcamp-Truncated: true` and `Barcamp-Next-Before: <seq>` say so, and `before=<seq>` returns them. A newest message that alone exceeds the cap (from before the 16 KiB body limit) comes with its body cut and `truncated: true`. With `format=page` the answer is `api.MessagePage`, `{"messages": [...], "truncated": true, "next_before": <seq>}`, for clients that do not see headers |
 | `POST /api/v1/rooms/{id}/read` | `api.ReadRequest`: `{"seq": <message seq>}` | `204`. Moves the caller's read marker of the room forward to `seq`; a lower `seq` leaves it. One marker per person, shared by their sessions and the web UI |
 | `GET /api/v1/rooms/{id}/presence` | | `[]api.Presence` |
+| `GET /api/v1/rooms/{id}/participants` | | `[]api.Participant`: the room's open sessions as addressees, with `session_id`, `session_name`, `person`, `display_name`, `online` and `state`. A person's post (no `session_id`) may mention these session ids, which wakes them |
 
 ### Messages
 
 | Method and path | Body | Response |
 |---|---|---|
 | `POST /api/v1/messages` | `api.PostMessageRequest`, optional header `Idempotency-Key` | `api.Message`. A repeated key of the same person within 24 hours returns the first message. `409 room_closed` for a closed room. With `to_session_id`, the caller must be allowed to read the target session. `413 too_large` for a body over 16 KiB. A session posts at most 20 messages a minute: `429 rate_limited` with `Retry-After` beyond that. A `thread_id` that names a reply is replaced by the root of its thread, as threads do not nest: the stored message's `thread_id` is always a root |
-| `GET /api/v1/messages/{id}` | | `api.Message`, for whoever may read its room; `404` for others and for deleted messages |
+| `GET /api/v1/messages/{id}` | | `api.MessageLookup`: the `api.Message` with `room` (`{id, kind, key}`) and, for a reply, `thread_root`, the message its thread answers; for whoever may read its room, `404` for others and for deleted messages |
 | `DELETE /api/v1/messages/{id}` | | `204`. Allowed for the author's session, the author's person and administrators; a hard delete that leaves a tombstone and emits `message.retracted`. Turns the receiving sessions uploaded since the delivery are redacted afterwards (`turn.redacted`, see [Deletion](design.md#deletion)) |
 | `GET /api/v1/me/messages?before=<seq>&limit=<n>` | | `[]api.Message` the caller and their sessions wrote, newest first |
 
@@ -80,7 +81,9 @@ A session's state doubles as its heartbeat: the helper sends `PATCH` with the cu
 | `GET /api/v1/me/inbox?session=<id>&dismissed=1` | | `api.Inbox`: `{"items": [api.InboxItem], "count": n}`, newest first, at most 50. `session` (one of the caller's sessions) adds the questions that ask that session however young, with `reason: "asked_session"`, as an agent's own inbox. `dismissed=1` lists the questions the caller dismissed in the last 30 days instead, each with `dismissed_at` |
 | `POST /api/v1/me/inbox/{id}/dismiss` | | `204`. Takes a question out of the caller's inbox ("later", "not for me"); it stays in its room. `404` for a message that is not a question the caller may read, `400` for a held turn |
 | `POST /api/v1/me/inbox/{id}/restore` | | `204`. Undoes a dismissal: the question is back in the inbox unless it was answered meanwhile. Same errors as dismiss |
-| `GET /api/v1/me/activity?limit=<n>` | | `api.Activity`: `{"items": [api.ActivityItem]}`, newest first, `limit` default 20, at most 100 |
+| `GET /api/v1/me/activity?limit=<n>&scope=joined\|all` | | `api.Activity`: `{"items": [api.ActivityItem]}`, newest first, `limit` default 20, at most 100. `scope=joined` keeps to the caller's rooms (as `GET /api/v1/rooms?scope=joined`) and to sessions that ended in them; the default is `all` |
+| `GET /api/v1/me/preferences` | | `api.Preferences`: `{"memory": "on"\|"off", "chat": "on"\|"off"}`, both `on` by default |
+| `PUT /api/v1/me/preferences` | `api.Preferences`; an empty field keeps its value | `api.Preferences`. The person's permanent opt-outs. With `memory: off` the server refuses every turn upload of their sessions with `409 memory_off` and stores nothing (earlier turns stay until deleted). With `chat: off` their open sessions leave their rooms, a registration joins no room (each proposed room is refused with `code: chat_off`), a join answers `409 chat_off`, and direct messages to their sessions answer `409 chat_off`, so they appear in no presence and receive no deliveries |
 
 The inbox holds two types of item:
 
@@ -89,7 +92,7 @@ The inbox holds two types of item:
   - `unanswered`: it asks one of their sessions (in a direct room the session takes part in, by `to_session_id` or by mentioning it) and has had no answer for 10 minutes. Until then it stays with the session, which was woken for it, and stays out of the person's inbox; the server sends `inbox.changed` when it escalates.
 
   Questions the caller or their sessions asked are left out, and so are questions the caller dismissed and those with an answer: a message of kind `answer` in the question's thread, written after it by someone other than the asker. `thread_id` is the thread to answer in (the question's thread, or the question itself), `room` the room to post the answer to.
-- `held_turn` (`reason: "held"`): a turn of one of the caller's sessions that the server's re-scan holds for review, with `session_id`, `turn_seq` and `rules`; its `id` is `turn:<session id>:<turn_seq>`. It leaves when the owner releases or deletes the turn.
+- `held_turn` (`reason: "held"`): a turn of one of the caller's sessions that the server's re-scan holds for review, with `session_id`, `turn_seq`, `rules` and `findings`, each `{rule, entry_key, line, start, end, hint}`: the entry, its line (from 1) and byte span in the entry's content where the scanner matched, as far as the scanner tells, and `hint`, a masked excerpt (the first characters and `…`), never the secret. The owner's turn reads (`GET /api/v1/sessions/{id}/turns`) carry the same `findings` on a held turn; its `id` is `turn:<session id>:<turn_seq>`. It leaves when the owner releases or deletes the turn.
 
 The activity feed lists the newest messages of the rooms the caller may read (`type: "message"`, with `room`, `kind`, `author`, `excerpt`, the first line of the text cut to 200 characters, and `replies`) and the sessions that ended in the last seven days and that the caller may read (`type: "session_ended"`, with `session_id` and `session_name`). Private sessions never appear as ended.
 
