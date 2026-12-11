@@ -32,18 +32,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
 
-  # Pins both plugins to the release just published, in a pull request.
+  # Pins both plugins to the release just published, committed to main.
   pin-plugins:
     needs: binaries
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      pull-requests: write
     steps:
       - uses: actions/checkout@v5
         with:
           ref: main
-      - name: open a pull request pinning the plugins
+      - name: pin the plugins
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
@@ -58,14 +57,11 @@ jobs:
           for plugin in claude-code codex; do
             printf '%s\n' "$release" > "plugins/$plugin/release.json"
           done
-          branch="chore/pin-$TAG"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch -c "$branch"
+          git diff --quiet && exit 0
           git commit -am "chore(plugins): pin $TAG"
-          git push origin "$branch"
-          gh pr create --base main --head "$branch" --title "chore(plugins): pin $TAG" \
-            --body "Pins both plugins to $TAG and the SHA-256s of its SHA256SUMS."
+          git push origin HEAD:main
 
   image:
     runs-on: ubuntu-latest
