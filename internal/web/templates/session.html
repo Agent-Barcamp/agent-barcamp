@@ -14,6 +14,14 @@
   {{with $d.Pin}}<dt>Pinned</dt><dd>until <time datetime="{{iso .Until}}">{{date .Until}}</time> by {{.PinnedBy}}: {{.Reason}}</dd>{{end}}
 </dl>
 
+{{with $d.Summary}}
+<section aria-labelledby="summary-h">
+  <h2 id="summary-h">Summary</h2>
+  <pre class="body">{{.Text}}</pre>
+  <p class="meta">{{with .Model}}Written by {{.}} · {{end}}<span class="expiry">expires <time datetime="{{iso .ExpiresAt}}">{{date .ExpiresAt}}</time></span></p>
+</section>
+{{end}}
+
 {{if $d.Manage}}
 <section aria-labelledby="manage-h">
   <h2 id="manage-h">Keep or delete</h2>
@@ -45,32 +53,47 @@
 
 {{if not $d.Transcript}}
 <p class="notice">You may see this session, but not its transcript.</p>
+{{else if not $d.Index}}
+<p class="empty">No turns uploaded.</p>
 {{else}}
-{{with $d.Summary}}
-<section aria-labelledby="summary-h">
-  <h2 id="summary-h">Summary</h2>
-  <pre class="body">{{.Text}}</pre>
-  <p class="meta">{{with .Model}}Written by {{.}} · {{end}}<span class="expiry">expires <time datetime="{{iso .ExpiresAt}}">{{date .ExpiresAt}}</time></span></p>
-</section>
-{{end}}
+<nav aria-labelledby="index-h">
+  <h2 id="index-h">Turns ({{len $d.Index}})</h2>
+  <ol class="turn-index">
+  {{range $d.Index}}
+    <li>
+      <a href="/sessions/{{$s.ID}}?turn={{.Seq}}#turn-{{.Seq}}">turn {{.Seq}}</a>
+      <time datetime="{{iso .Start}}">{{when .Start}}</time>
+      <span class="prompt-line">{{.Prompt}}</span>
+      {{with counts .}}<span class="counts">{{.}}</span>{{end}}
+    </li>
+  {{end}}
+  </ol>
+</nav>
+
 <section aria-labelledby="turns-h">
-  <h2 id="turns-h">Turns</h2>
-  {{range $d.Turns}}
-  <article class="turn{{if .Quarantined}} quarantined{{end}}" id="turn-{{.TurnSeq}}"{{if eq .TurnSeq $d.Target}} data-target aria-current="true"{{end}}>
-    <header>
+  <h2 id="turns-h">Transcript</h2>
+  {{template "turn-pager" $d}}
+  {{range $d.Page.Turns}}
+  <article class="turn{{if .Quarantined}} quarantined{{end}}" id="turn-{{.TurnSeq}}"{{if .Target}} data-target aria-current="true"{{end}}>
+    <details{{if .Open}} open{{end}}>
+    <summary class="turn-head">
       <span class="kind">turn {{.TurnSeq}}</span>
-      <time datetime="{{iso .CreatedAt}}">{{when .CreatedAt}}</time>
-      <span class="expiry">expires <time datetime="{{iso .ExpiresAt}}">{{date .ExpiresAt}}</time></span>
-      {{with .Redactions}}<span class="meta">redacted: {{range $i, $r := .}}{{if $i}}, {{end}}{{$r.Rule}} ×{{$r.Count}}{{end}}</span>{{end}}
-    </header>
+      <time datetime="{{iso .Outline.Start}}">{{when .Outline.Start}}</time>{{with duration .Outline.Duration}}<span class="meta">{{.}}</span>{{end}}
+      <span class="prompt-line">{{.Outline.Prompt}}</span>
+      {{with counts .Outline}}<span class="counts">{{.}}</span>{{end}}
+      {{if .Quarantined}}<span class="peer">quarantined</span>{{end}}
+    </summary>
+    <p class="meta"><span class="expiry">expires <time datetime="{{iso .ExpiresAt}}">{{date .ExpiresAt}}</time></span>{{with .Redactions}} · redacted: {{range $i, $r := .}}{{if $i}}, {{end}}{{$r.Rule}} ×{{$r.Count}}{{end}}{{end}}</p>
     {{if .Quarantined}}
     <p class="notice warn">Quarantined: the server's scan matched {{range $i, $r := .QuarantineRules}}{{if $i}}, {{end}}{{$r}}{{end}}. Only you see this turn until you release or delete it.</p>
     {{end}}
-    {{range .Entries}}
-    <div class="entry">
-      <span class="role">{{.Role}}</span>
-      <pre class="body">{{.Content}}</pre>
-    </div>
+    {{range .Blocks}}
+      {{if .Subagent}}
+      <details class="subagent">
+        <summary>Subagent <code>{{.Subagent}}</code> · {{.Entries}} entries{{with .FirstLine}} · <span class="prompt-line">{{.}}</span>{{end}}</summary>
+        {{range .Parts}}{{template "part" .}}{{end}}
+      </details>
+      {{else}}{{template "part" .Part}}{{end}}
     {{end}}
     {{if $d.Manage}}
     <footer class="row-actions">
@@ -86,10 +109,30 @@
       </form>
     </footer>
     {{end}}
+    </details>
   </article>
-  {{else}}
-  <p class="empty">No turns uploaded.</p>
   {{end}}
+  {{template "turn-pager" $d}}
 </section>
+{{end}}
+{{end}}
+
+{{/* One part of a turn. Text is plain text in <pre>, never HTML. */}}
+{{define "part"}}
+{{if eq .Kind "prompt"}}<div class="part part-prompt"><span class="role">Prompt</span><pre class="body">{{.Text}}</pre></div>
+{{else if eq .Kind "text"}}<div class="part part-text"><pre class="body">{{.Text}}</pre></div>
+{{else if eq .Kind "thinking"}}<details class="part part-thinking"><summary>Thinking</summary><pre class="body">{{.Text}}</pre></details>
+{{else if eq .Kind "tool_call"}}<details class="part chip"><summary><code>{{.Summary}}</code></summary><pre class="body">{{.Text}}</pre></details>
+{{else if eq .Kind "tool_output"}}<details class="part part-output"><summary>Output · {{lines .Text}} lines</summary><pre class="body">{{preview .Text}}</pre>{{with rest .Text}}<details class="show-all"><summary>Show all ({{len .}} more bytes)</summary><pre class="body">{{.}}</pre></details>{{end}}</details>
+{{else}}<p class="part part-system meta">{{.Text}}</p>{{end}}
+{{end}}
+
+{{define "turn-pager"}}
+{{if gt .Page.Pages 1}}
+<nav class="pager" aria-label="Turn pages">
+  {{if gt .Page.Page 1}}<a href="/sessions/{{.Session.ID}}?page=1">first</a> <a href="/sessions/{{.Session.ID}}?page={{add .Page.Page -1}}">earlier</a>{{end}}
+  <span>page {{.Page.Page}} of {{.Page.Pages}}</span>
+  {{if lt .Page.Page .Page.Pages}}<a href="/sessions/{{.Session.ID}}?page={{add .Page.Page 1}}">later</a> <a href="/sessions/{{.Session.ID}}?page={{.Page.Pages}}">latest</a>{{end}}
+</nav>
 {{end}}
 {{end}}

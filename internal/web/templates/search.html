@@ -32,7 +32,7 @@
   <pre class="body">{{range marks .Snippet}}{{if .Mark}}<mark>{{.Text}}</mark>{{else}}{{.Text}}{{end}}{{end}}</pre>
   <footer>
     {{if eq .Type "message"}}{{if .RoomID}}<a href="/rooms/{{.RoomID}}">open room</a>{{end}}{{end}}
-    {{if eq .Type "turn"}}<a href="/sessions/{{.SessionID}}#turn-{{.TurnSeq}}">open turn</a>{{end}}
+    {{if eq .Type "turn"}}<a href="/sessions/{{.SessionID}}?turn={{.TurnSeq}}#turn-{{.TurnSeq}}">open turn</a>{{end}}
     {{if eq .Type "summary"}}<a href="/sessions/{{.ID}}">open session</a>{{end}}
     {{if and (eq .Type "message") .SessionID}}<a href="/sessions/{{.SessionID}}">open session</a>{{end}}
   </footer>

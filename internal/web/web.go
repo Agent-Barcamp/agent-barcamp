@@ -123,8 +123,14 @@ var funcs = template.FuncMap{
 		}
 		return id
 	},
-	"marks":  marks,
-	"msgctx": func(m messageView, csrf, ret string) msgCtx { return msgCtx{messageView: m, CSRF: csrf, Return: ret} },
+	"marks":    marks,
+	"counts":   counts,
+	"duration": duration,
+	"preview":  preview,
+	"rest":     rest,
+	"lines":    lines,
+	"add":      func(a, b int) int { return a + b },
+	"msgctx":   func(m messageView, csrf, ret string) msgCtx { return msgCtx{messageView: m, CSRF: csrf, Return: ret} },
 	"postctx": func(room, csrf, key, thread string) postCtx {
 		return postCtx{Room: room, CSRF: csrf, Key: key, Thread: thread}
 	},
