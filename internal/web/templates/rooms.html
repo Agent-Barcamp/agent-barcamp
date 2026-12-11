@@ -1,17 +1,42 @@
 {{define "content"}}
+{{$d := .Data}}
 <h1>Rooms</h1>
-{{if .Data}}
+<form class="room-filter" method="get" action="/rooms" role="search" aria-label="Rooms">
+  <label class="visually-hidden" for="room-q">Find a room</label>
+  <input id="room-q" name="q" type="search" value="{{$d.Q}}" placeholder="Find a room" maxlength="200" data-room-filter>
+  <button type="submit" class="quiet">Find</button>
+</form>
+{{if $d.Grouped}}
+<section aria-labelledby="mine-h">
+  <h2 id="mine-h">Your rooms</h2>
+  {{if $d.Mine}}{{template "room-list" $d.Mine}}{{else}}<p class="empty">{{if $d.Q}}None of your rooms matches.{{else}}You work in no room yet. Your sessions join the rooms of their repository and task.{{end}}</p>{{end}}
+</section>
+{{with $d.Others}}
+<section aria-labelledby="others-h">
+  <h2 id="others-h">Other rooms you may read <span class="meta">· {{len .}}</span></h2>
+  {{template "room-list" .}}
+</section>
+{{end}}
+{{else if $d.Others}}
+{{template "room-list" $d.Others}}
+{{else if $d.Q}}
+<p class="empty">No room matches.</p>
+{{else}}
+<p class="empty">You may read no rooms yet. Rooms appear when sessions in repositories you may read join them.</p>
+{{end}}
+{{end}}
+
+{{/* Rooms, most recent first. Unread counts show for rooms the viewer
+works in; elsewhere they would only be noise. */}}
+{{define "room-list"}}
 <ul class="room-list">
-  {{range .Data}}
-  <li class="room-row{{if .Unread}} has-unread{{end}}">
+  {{range .}}
+  <li class="room-row{{if and .Unread .Counts}} has-unread{{end}}" data-name="{{if .Title}}{{.Title}}{{else}}{{room .Kind .Key}}{{end}}">
     <a class="room-link" href="/rooms/{{.ID}}#latest">{{if ne .Kind "direct"}}<span class="hash" aria-hidden="true">#</span>{{end}}{{if .Title}}{{.Title}}{{else}}{{room .Kind .Key}}{{end}}</a>
     <span class="meta">{{with .LastMessageAt}}{{template "ago" .}}{{else}}no messages{{end}}{{if .ClosedAt}} · closed{{end}}</span>
-    {{if .Unread}}<span class="unread">{{if ge .Unread 100}}99+{{else}}{{.Unread}}{{end}}<span class="visually-hidden"> unread</span></span>{{end}}
+    {{if and .Unread .Counts}}<span class="unread">{{if ge .Unread 100}}99+{{else}}{{.Unread}}{{end}}<span class="visually-hidden"> unread</span></span>{{end}}
     <span class="people">{{if .People}}<span class="dot dot-idle" aria-hidden="true">●</span> {{range $i, $p := .People}}{{if $i}}, {{end}}{{$p}}{{end}}{{else}}nobody around the fire{{end}}</span>
   </li>
   {{end}}
 </ul>
-{{else}}
-<p class="empty">You may read no rooms yet. Rooms appear when sessions in repositories you may read join them.</p>
-{{end}}
 {{end}}

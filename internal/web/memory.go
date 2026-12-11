@@ -1,9 +1,11 @@
 package web
 
 import (
+	"errors"
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -47,15 +49,48 @@ type segment struct {
 
 // marks splits a snippet whose matches the server wrapped in ** into
 // segments, so templates can highlight them while still escaping the text.
+// The text reads as plain text: Markdown's code ticks and link targets go,
+// and the labels a transcript chunk puts before its parts become breaks.
 func marks(snippet string) []segment {
+	_, snippet = snippetRole(snippet)
 	parts := strings.Split(snippet, "**")
 	out := make([]segment, 0, len(parts))
 	for i, p := range parts {
-		if p != "" {
+		if p = snippetText(p); p != "" {
 			out = append(out, segment{Text: p, Mark: i%2 == 1})
 		}
 	}
 	return out
+}
+
+// chunkRoles are the labels search puts before the parts of a transcript
+// chunk, and what the page calls them.
+var chunkRoles = []struct{ prefix, label string }{
+	{"user: ", "Prompt"}, {"assistant: ", "Reply"}, {"thinking: ", "Thinking"},
+	{"system: ", "System"}, {"tool output: ", "Tool output"},
+}
+
+// snippetRole splits the label of the part a snippet starts with from it.
+func snippetRole(s string) (label, rest string) {
+	for _, r := range chunkRoles {
+		if strings.HasPrefix(s, r.prefix) {
+			return r.label, s[len(r.prefix):]
+		}
+	}
+	return "", s
+}
+
+// markdownLink matches a Markdown link, keeping its text.
+var markdownLink = regexp.MustCompile(`!?\[([^\]]*)\]\([^)\s]*\)`)
+
+// snippetText turns a piece of snippet into plain text.
+func snippetText(s string) string {
+	s = markdownLink.ReplaceAllString(s, "$1")
+	s = strings.ReplaceAll(s, "`", "")
+	for _, r := range chunkRoles {
+		s = strings.ReplaceAll(s, "\n"+r.prefix, "\n")
+	}
+	return s
 }
 
 type sessionPage struct {
@@ -78,13 +113,65 @@ type sessionPage struct {
 	KeptDays int
 	// Open opens the transcript, for a link to one of its turns.
 	Open bool
+	// Head and Rest split the timeline where it folds.
+	Head, Rest []indexEntry
+	// Done says what the last action on a turn did.
+	Done string
+	// Q is the search that led here, for the page to mark its words.
+	Q string
 }
 
+// timelineCtx is what the timeline partial needs.
+type timelineCtx struct {
+	Session string
+	Entries []indexEntry
+}
+
+// timelineFold is how many prompts the timeline lists before it folds the
+// rest away.
+const timelineFold = 20
+
 // indexEntry is a turn in the session's timeline; Held is set while the
-// server's scan holds it for review.
+// server's scan holds it for review. Day starts a new day of the timeline.
 type indexEntry struct {
 	transcript.Outline
 	Held bool
+	Day  string
+}
+
+// heldTurn is a turn of the API with where the server's scan found what
+// holds it, when the server tells.
+type heldTurn struct {
+	api.Turn
+	Findings []finding `json:"findings,omitempty"`
+}
+
+// secretMark is a finding located in its turn: Text is what the page marks
+// for the owner, who alone sees a held turn; empty when the finding does
+// not point into the turn's text.
+type secretMark struct {
+	finding
+	Text string
+}
+
+// locate finds the text a finding points at: line Line (from 1) of the
+// entry EntryKey, bytes Start to End.
+func locate(t api.Turn, f finding) string {
+	for _, e := range t.Entries {
+		if e.Key != f.EntryKey {
+			continue
+		}
+		lines := strings.Split(e.Content, "\n")
+		if f.Line < 1 || f.Line > len(lines) {
+			return ""
+		}
+		l := lines[f.Line-1]
+		if f.Start < 0 || f.End > len(l) || f.Start >= f.End {
+			return ""
+		}
+		return l[f.Start:f.End]
+	}
+	return ""
 }
 
 // pageTarget is the turn a session page link names: ?turn=, or the turn
@@ -122,19 +209,36 @@ func (w *Web) handleSession(rw http.ResponseWriter, r *http.Request, v *viewer) 
 	}
 	p.Owner = v.ID.Owns(p.Session.Owner.Person)
 	p.Manage = p.Owner || v.Admin
-	var turns []api.Turn
+	var held []heldTurn
 	var err error
-	if p.Transcript, err = optional(c.do(ctx, "GET", base+"/turns", nil, nil, &turns)); err != nil {
+	if p.Transcript, err = optional(c.do(ctx, "GET", base+"/turns", nil, nil, &held)); err != nil {
 		w.fail(rw, r, v, err)
 		return
 	}
+	turns := make([]api.Turn, len(held))
+	marks := map[int64][]secretMark{}
+	lastDay := ""
+	for i, h := range held {
+		turns[i] = h.Turn
+		for _, f := range h.Findings {
+			marks[h.TurnSeq] = append(marks[h.TurnSeq], secretMark{finding: f, Text: locate(h.Turn, f)})
+		}
+	}
 	for _, t := range turns {
 		o := transcript.OutlineOf(t)
-		p.Index = append(p.Index, indexEntry{Outline: o, Held: t.Quarantined})
+		e := indexEntry{Outline: o, Held: t.Quarantined}
+		if day := o.Start.UTC().Format("2006-01-02"); day != lastDay {
+			e.Day, lastDay = day, day
+		}
+		p.Index = append(p.Index, e)
 		p.Totals.ToolCalls += o.ToolCalls
 		p.Totals.EditedFiles += o.EditedFiles
 		p.Totals.MessagesPosted += o.MessagesPosted
 		p.Totals.Subagents += o.Subagents
+	}
+	p.Head, p.Rest = p.Index, nil
+	if len(p.Index) > timelineFold {
+		p.Head, p.Rest = p.Index[:timelineFold], p.Index[timelineFold:]
 	}
 	if len(turns) > 0 {
 		p.KeptDays = int(math.Round(turns[0].ExpiresAt.Sub(turns[0].CreatedAt).Hours() / 24))
@@ -143,7 +247,17 @@ func (w *Web) handleSession(rw http.ResponseWriter, r *http.Request, v *viewer) 
 	page, _ := strconv.Atoi(q.Get("page"))
 	target := pageTarget(q, turns)
 	p.Page = pageOf(turns, target, page)
+	for i := range p.Page.Turns {
+		p.Page.Turns[i].Marks = marks[p.Page.Turns[i].TurnSeq]
+	}
 	p.Open = target != 0 || q.Get("page") != ""
+	p.Q = q.Get("q")
+	switch q.Get("done") {
+	case "released":
+		p.Done = "Released. Readers of the repository see this part now, and search finds it."
+	case "deleted":
+		p.Done = "Deleted. The part is gone for everyone."
+	}
 	if p.Transcript {
 		var s api.Summary
 		ok, err := optional(c.do(ctx, "GET", base+"/summary", nil, nil, &s))
@@ -190,7 +304,12 @@ func (w *Web) sessionAction(method, suffix string, body func(*http.Request) (any
 		}
 		target := "/sessions/" + id
 		if seq := r.PathValue("seq"); seq != "" {
-			target += "?turn=" + url.QueryEscape(seq) + "#turn-" + url.PathEscape(seq)
+			// a released turn stays in place; a deleted one is gone
+			if method == "DELETE" {
+				target += "?done=deleted#transcript"
+			} else {
+				target += "?turn=" + url.QueryEscape(seq) + "&done=released#turn-" + url.PathEscape(seq)
+			}
 		}
 		http.Redirect(rw, r, target, http.StatusSeeOther)
 	}
@@ -231,9 +350,39 @@ type searchPage struct {
 	// Room keeps the search to one room, named RoomName.
 	Room, RoomName string
 	Searched       bool
-	Hits           []api.SearchHit
+	Hits           []searchHit
 	// Filtered is set when a filter other than the room is set.
 	Filtered bool
+	// Error says in words why the search could not run.
+	Error string
+	// More links to more results; Limit is how many were asked.
+	More  string
+	Limit int
+}
+
+// searchLimits are how many results a search shows, then on "more".
+const (
+	searchLimit     = 50
+	searchLimitMore = 100
+)
+
+// searchHit is a search result with the label of the part it matched.
+type searchHit struct {
+	api.SearchHit
+	Role string
+}
+
+// RoomLink opens a message hit in its room, beside the conversation in its
+// thread; the room page moves a reply to its thread.
+func (h searchHit) RoomLink() string {
+	return threadLink(h.RoomID, h.ID) + "#t-" + url.PathEscape(h.ID)
+}
+
+// searchErrors put the API's refusals of a query in words.
+var searchErrors = map[string]string{
+	"q must be non-empty and at most 500 characters":           "Search for at most 500 characters.",
+	"q needs at least one word or phrase that is not excluded": "Add a word or phrase to look for: a search of only excluded -words finds nothing.",
+	"room must be a room id":                                   "The room to search in does not exist.",
 }
 
 func (w *Web) handleSearch(rw http.ResponseWriter, r *http.Request, v *viewer) {
@@ -254,7 +403,11 @@ func (w *Web) handleSearch(rw http.ResponseWriter, r *http.Request, v *viewer) {
 		w.renderPage(rw, r, http.StatusOK, "search", page{Title: "Search", Nav: "search", V: v, Search: box, Data: p})
 		return
 	}
-	aq := url.Values{"q": {p.Q}, "limit": {"50"}}
+	p.Limit = searchLimit
+	if q.Get("limit") == strconv.Itoa(searchLimitMore) {
+		p.Limit = searchLimitMore
+	}
+	aq := url.Values{"q": {p.Q}, "limit": {strconv.Itoa(p.Limit)}}
 	setNonEmpty(aq, "repo", p.Repo, "attribute", p.Attribute, "person", p.Person, "harness", p.Harness, "room", p.Room)
 	// Date inputs give days; until includes its whole day.
 	for k, val := range map[string]string{"since": p.Since, "until": p.Until} {
@@ -263,7 +416,8 @@ func (w *Web) handleSearch(rw http.ResponseWriter, r *http.Request, v *viewer) {
 		}
 		d, err := time.Parse("2006-01-02", val)
 		if err != nil {
-			w.message(rw, r, v, http.StatusBadRequest, "Not possible", "Dates must look like 2026-12-31.")
+			p.Error = "Dates must look like 2026-12-31."
+			w.renderPage(rw, r, http.StatusBadRequest, "search", page{Title: "Search", Nav: "search", V: v, Search: box, Data: p})
 			return
 		}
 		if k == "until" {
@@ -271,10 +425,30 @@ func (w *Web) handleSearch(rw http.ResponseWriter, r *http.Request, v *viewer) {
 		}
 		aq.Set(k, d.Format(time.RFC3339))
 	}
-	p.Searched = true
-	if err := w.api(v).do(r.Context(), "GET", "/api/v1/search", aq, nil, &p.Hits); err != nil {
-		w.fail(rw, r, v, err)
+	var hits []api.SearchHit
+	if err := w.api(v).do(r.Context(), "GET", "/api/v1/search", aq, nil, &hits); err != nil {
+		var ae *apiError
+		if !errors.As(err, &ae) || ae.Status != http.StatusBadRequest {
+			w.fail(rw, r, v, err)
+			return
+		}
+		// A refused query stays in the field, with what to change.
+		p.Error = searchErrors[ae.Body.Message]
+		if p.Error == "" {
+			p.Error = "This search cannot run: " + ae.Body.Message + "."
+		}
+		w.renderPage(rw, r, http.StatusBadRequest, "search", page{Title: "Search", Nav: "search", V: v, Search: box, Data: p})
 		return
+	}
+	p.Searched = true
+	for _, h := range hits {
+		role, _ := snippetRole(h.Snippet)
+		p.Hits = append(p.Hits, searchHit{SearchHit: h, Role: role})
+	}
+	if len(hits) == searchLimit && p.Limit == searchLimit {
+		more := r.URL.Query()
+		more.Set("limit", strconv.Itoa(searchLimitMore))
+		p.More = "/search?" + more.Encode()
 	}
 	w.renderPage(rw, r, http.StatusOK, "search", page{Title: "Search", Nav: "search", V: v, Search: box, Data: p})
 }
@@ -289,6 +463,7 @@ type mePage struct {
 	Purged       purged
 	Revoked      bool
 	Return       string
+	Privacy      privacy
 }
 
 func (w *Web) handleMe(rw http.ResponseWriter, r *http.Request, v *viewer) {
@@ -296,6 +471,12 @@ func (w *Web) handleMe(rw http.ResponseWriter, r *http.Request, v *viewer) {
 	ctx := r.Context()
 	q := r.URL.Query()
 	p := mePage{Revoked: q.Get("revoked") != "", Purged: purgedFrom(q), Return: r.URL.RequestURI()}
+	var err error
+	if p.Privacy, err = w.privacyOf(ctx, v); err != nil {
+		w.fail(rw, r, v, err)
+		return
+	}
+	p.Privacy.Saved = q.Get("saved") == "privacy"
 	if err := c.do(ctx, "GET", "/api/v1/workstations", nil, nil, &p.Workstations); err != nil {
 		w.fail(rw, r, v, err)
 		return

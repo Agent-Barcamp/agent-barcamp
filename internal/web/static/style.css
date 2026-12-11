@@ -140,7 +140,13 @@ label { display: block; font-size: .9rem; color: var(--muted); }
 .room { display: grid; grid-template-columns: minmax(0, 1fr) 17rem; gap: 1.5rem; align-items: start; }
 .room.with-thread { grid-template-columns: minmax(0, 1fr) minmax(0, 26rem); }
 .side { position: sticky; top: 1rem; max-height: calc(100vh - 2rem); overflow-y: auto; }
-@media (max-width: 50rem) { .room, .room.with-thread { grid-template-columns: 1fr; } .side { position: static; max-height: none; } }
+/* One column on narrow screens; minmax(0, ...) keeps long words and code
+   from widening it past the screen. An open thread comes first there. */
+@media (max-width: 50rem) {
+  .room, .room.with-thread { grid-template-columns: minmax(0, 1fr); }
+  .side { position: static; max-height: none; }
+  .room.with-thread .side { order: -1; }
+}
 .room-head h1 { margin-bottom: .25rem; }
 .room-head .meta { margin: 0 0 1rem; font-size: .9rem; }
 .thread { background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: .25rem .75rem .75rem; }
@@ -336,3 +342,98 @@ code { font-family: var(--font-mono); font-size: .9em; }
   .site-search input[type="search"] { width: 100%; max-width: none; }
   .key-hint { display: none; }
 }
+
+/* Notices after an action, with what can follow it. */
+.notice.ok { border-color: var(--ok); }
+.notice.status { display: flex; flex-wrap: wrap; gap: .25rem 1rem; align-items: baseline; }
+.notice.status form { display: inline; }
+.signin-banner {
+  margin: 0; padding: .55rem 1rem; text-align: center; font-weight: 600;
+  background: var(--attention-bg); color: var(--attention-fg); border-bottom: 1px solid var(--attention);
+}
+.signin-banner a { color: inherit; }
+.nav-count {
+  display: inline-block; min-width: 1.3rem; margin-left: .3rem; text-align: center; font: 600 .75rem/1.5 var(--font-body);
+  border-radius: 999px; background: var(--question-bg); color: var(--question-fg);
+}
+.draft label { margin-bottom: .25rem; }
+.draft textarea { font: .875rem/1.5 var(--font-mono); }
+.draft-note { margin: 0 0 .25rem; }
+
+/* Conversations: where unread starts, what a link points at, what just came. */
+.unread-divider { display: flex; align-items: center; gap: .75rem; margin: 1rem 0 .4rem; font-size: .8rem; font-weight: 600; color: var(--link); }
+.unread-divider::before, .unread-divider::after { content: ""; flex: 1; border-top: 1px solid var(--ember-ui); }
+.msg.flash, .msg:target { outline: 2px solid var(--question); outline-offset: 1px; }
+.msg.arrived { border-left: 3px solid var(--ember-ui); }
+time[role="button"] { cursor: pointer; }
+
+/* Ask whom: shown while Ask is chosen. */
+.composer .askees { display: none; border: 0; border-top: 1px solid var(--border); margin: .5rem 0 0; padding: .4rem .25rem 0; }
+.composer:has(input[value="question"]:checked) .askees { display: block; }
+.askees legend { font-size: .85rem; font-weight: 600; padding: 0; }
+.askees .meta { margin: .1rem 0 .35rem; font-size: .85rem; }
+.askee-list { display: flex; flex-wrap: wrap; gap: .35rem .9rem; }
+.askee-list label { display: inline-flex; gap: .3rem; align-items: center; color: var(--text); font-size: .9rem; }
+
+/* Now: the first visit, put-aside questions, the scope of Just happened. */
+.first-run { background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--ember-ui); border-radius: 8px; padding: .25rem 1rem .5rem; margin: .5rem 0 1rem; }
+.first-run h2 { margin-top: .75rem; }
+.first-run ol { padding-left: 1.25rem; }
+.first-run li { margin: .35rem 0; }
+.first-run code { overflow-wrap: anywhere; background: var(--surface-2); border-radius: 4px; padding: .05rem .3rem; }
+details.aside { margin: 1rem 0; }
+details.aside > summary { cursor: pointer; color: var(--muted); }
+details.aside li { grid-template-columns: 1.5rem minmax(0, 1fr) auto; align-items: baseline; }
+details.aside form { display: inline; }
+.scope-switch { font: 400 .85rem/1.5 var(--font-body); }
+.live-news { margin: 0 0 .5rem; }
+
+/* A held part: what the scan found, and the two decisions. */
+.held-review p { margin: .25rem 0; }
+.findings { margin: .25rem 0 .5rem; padding-left: 1.25rem; }
+.decide { display: grid; gap: .5rem; margin: .5rem 0 .25rem; }
+.decide form { display: flex; flex-wrap: wrap; gap: .25rem .75rem; align-items: center; }
+mark.secret { background: var(--danger-bg); color: var(--danger-fg); padding: 0 .15rem; }
+mark.search-mark { background: var(--attention-bg); color: var(--attention-fg); }
+a.kind { text-decoration: none; }
+a.kind:hover { text-decoration: underline; }
+
+/* The timeline groups its prompts by day and folds long sessions. */
+.timeline li.day { padding-left: .9rem; }
+.timeline li.day::before { display: none; }
+.timeline li.day h3 { margin: .75rem 0 .1rem; font-size: .9rem; color: var(--muted); }
+.timeline time { min-width: 3.5rem; }
+details.more-prompts > summary { cursor: pointer; color: var(--link); margin: .5rem 0; }
+
+/* Search: snippets as plain text, partial matches labelled. */
+p.snippet { white-space: pre-wrap; overflow-wrap: anywhere; margin: .35rem 0; font: .875rem/1.5 var(--font-mono); }
+p.snippet .role { font-family: var(--font-body); }
+.partial { font-size: .8rem; font-style: italic; }
+
+/* The room list's filter. */
+.room-filter { display: flex; gap: .5rem; margin: 0 0 1rem; }
+.room-filter input { flex: 1 1 auto; max-width: 24rem; }
+
+/* Sessions: on narrow screens each row is a card. */
+@media (max-width: 40rem) {
+  .list.sessions, .list.sessions tbody, .list.sessions tr, .list.sessions td { display: block; width: 100%; }
+  .list.sessions thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .list.sessions tr { border-bottom: 1px solid var(--border); padding: .4rem 0; }
+  .list.sessions td { border: 0; padding: .1rem .65rem; overflow-wrap: anywhere; }
+  .list.sessions td:empty { display: none; }
+  .list.sessions td:not(:first-child)::before { content: attr(data-label) ": "; color: var(--muted); font-size: .85rem; }
+}
+
+/* Mine: the lasting privacy switches. */
+.privacy { display: grid; gap: .75rem; max-width: 46rem; }
+.switch { display: flex; gap: .65rem; align-items: flex-start; color: var(--text); font-size: .95rem; cursor: pointer; }
+.switch input[role="switch"] {
+  appearance: none; flex: none; width: 2.4rem; height: 1.35rem; margin: .1rem 0 0; padding: 0; border-radius: 999px; cursor: pointer;
+  background: var(--surface-2); border: 1px solid var(--border-strong); position: relative;
+}
+.switch input[role="switch"]::after {
+  content: ""; position: absolute; top: .12rem; left: .14rem; width: .95rem; height: .95rem; border-radius: 50%;
+  background: var(--muted); transition: left .15s;
+}
+.switch input[role="switch"]:checked { background: var(--button-bg); border-color: var(--button-bg); }
+.switch input[role="switch"]:checked::after { left: 1.25rem; background: var(--button-fg); }

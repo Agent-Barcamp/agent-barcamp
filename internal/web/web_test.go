@@ -45,6 +45,9 @@ type options struct {
 	group     string
 	freshness auth.Freshness
 	refresh   bool
+	// api wraps the API handler the pages call, to stand in for parts of
+	// the API contract the server does not answer yet.
+	api func(http.Handler) http.Handler
 }
 
 func newApp(t *testing.T, o options) *app {
@@ -56,7 +59,8 @@ func newApp(t *testing.T, o options) *app {
 	}
 	t.Cleanup(pool.Close)
 	log := slog.New(slog.DiscardHandler)
-	st := store.New(pool, fanout.NewPostgres(pool, log))
+	fan := fanout.NewPostgres(pool, log)
+	st := store.New(pool, fan)
 	if err := st.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -100,8 +104,18 @@ func newApp(t *testing.T, o options) *app {
 		deps.WebTokens = client
 	}
 	srv := server.New(cfg, deps)
+	// The fan-out wakes the pages' live updates; it must stop before the
+	// pool closes.
+	fanCtx, stopFan := context.WithCancel(ctx)
+	fanDone := make(chan struct{})
+	go func() { _ = fan.Run(fanCtx); close(fanDone) }()
+	t.Cleanup(func() { stopFan(); <-fanDone })
+	var apiHandler http.Handler = srv.Handler()
+	if o.api != nil {
+		apiHandler = o.api(apiHandler)
+	}
 	ui, err := web.New(web.Config{
-		Client: client, Sealer: sealer, Store: st, API: srv.Handler(), SessionTTL: time.Hour,
+		Client: client, Sealer: sealer, Store: st, API: apiHandler, SessionTTL: time.Hour, Signals: fan, EventPoll: time.Second,
 		Freshness: o.freshness, Group: o.group, AdminsGroup: "admins",
 		Retention: []web.Retention{{Item: "Messages in repo rooms", Kept: "90 days"}}, Log: log,
 	})
@@ -437,7 +451,7 @@ func TestPages(t *testing.T) {
 	sess, room := a.repoRoom("dev:alice:acme-devs", "a1", "acme/api")
 	alice := a.login("alice", "acme-devs")
 	token := alice.csrf()
-	alice.post("/rooms/"+room.ID+"/messages", url.Values{"kind": {"question"}, "body": {"why?"}, "csrf": {token}})
+	alice.post("/rooms/"+room.ID+"/messages", url.Values{"kind": {"question"}, "body": {"why?"}, "mention": {sess.ID}, "csrf": {token}})
 	var msgs []api.Message
 	a.apiAs("dev:alice:acme-devs", "GET", "/api/v1/rooms/"+room.ID+"/messages", nil, &msgs)
 	root := msgs[0]
@@ -502,7 +516,7 @@ func TestPages(t *testing.T) {
 	if s != http.StatusSeeOther || loc != "/me?messages=2&summaries=0&turns=0" {
 		t.Fatalf("range delete: %d %s", s, loc)
 	}
-	if _, body, _ := alice.get(loc); !strings.Contains(body, "Deleted 2 messages, 0 turns and 0 summaries") {
+	if _, body, _ := alice.get(loc); !strings.Contains(body, "Deleted 2 messages, no transcript parts and no summaries") {
 		t.Fatalf("after range delete: %s", body)
 	}
 	var wss []api.Workstation

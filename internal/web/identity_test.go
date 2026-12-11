@@ -33,12 +33,14 @@ func TestMessageBadges(t *testing.T) {
 	alice := a.login("alice", "acme-devs")
 	token := alice.csrf()
 	glyphs := map[api.MessageKind]string{api.KindQuestion: "?", api.KindAnswer: "=", api.KindWarning: "!", api.KindNote: "·"}
+	// The badges say what the composer says.
+	labels := map[api.MessageKind]string{api.KindQuestion: "Ask", api.KindAnswer: "Answer", api.KindWarning: "Warning", api.KindNote: "Note"}
 	for kind := range glyphs {
-		alice.post("/rooms/"+room.ID+"/messages", url.Values{"kind": {string(kind)}, "body": {"a " + string(kind)}, "csrf": {token}})
+		alice.post("/rooms/"+room.ID+"/messages", url.Values{"kind": {string(kind)}, "body": {"a " + string(kind)}, "mention": {"bob"}, "csrf": {token}})
 	}
 	_, body, _ := alice.get("/rooms/" + room.ID)
 	for kind, glyph := range glyphs {
-		badge := `<span class="badge"><span class="glyph" aria-hidden="true">` + glyph + `</span><span class="kind" title="Message kind">` + string(kind) + `</span></span>`
+		badge := `<span class="badge"><span class="glyph" aria-hidden="true">` + glyph + `</span><span class="kind" title="Message kind">` + labels[kind] + `</span></span>`
 		if !strings.Contains(body, `<article class="msg kind-`+string(kind)+`"`) || !strings.Contains(body, badge) {
 			t.Errorf("no %s badge in %s", kind, body)
 		}

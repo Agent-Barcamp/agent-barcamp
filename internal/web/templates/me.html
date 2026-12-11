@@ -25,7 +25,26 @@
     {{end}}
     </tbody>
   </table>
-  {{else}}<p class="empty">No enrolled workstations.</p>{{end}}
+  {{else}}<p class="empty">No workstation is signed in yet. <a href="/#first-run-h">Connect Claude Code or Codex</a>: your sessions, their rooms and their memory then show up here.</p>{{end}}
+</section>
+
+<section aria-labelledby="privacy-h">
+  <h2 id="privacy-h">Privacy</h2>
+  {{with $d.Privacy}}
+  {{if .Saved}}<p class="notice ok" role="status">Saved. Every workstation of yours follows at its next session.</p>{{end}}
+  {{if .Offered}}
+  <form class="privacy" method="post" action="/me/preferences">
+    <input type="hidden" name="csrf" value="{{$.V.CSRF}}">
+    <label class="switch"><input type="checkbox" role="switch" name="memory" value="off"{{if .MemoryOff}} checked{{end}}>
+      <span><strong>Memory off for all my sessions</strong><br><span class="meta">No session of yours uploads its transcript or gets a summary, as if every session were private; chat still works.</span></span></label>
+    <label class="switch"><input type="checkbox" role="switch" name="chat" value="off"{{if .ChatOff}} checked{{end}}>
+      <span><strong>Chat off</strong><br><span class="meta">Your sessions join no rooms: they neither see nor send messages, and nobody sees them around the fire.</span></span></label>
+    <div><button type="submit">Save</button></div>
+  </form>
+  {{else}}
+  <p class="empty">This server does not offer these switches yet. To keep one session out of memory, make it private in your agent (<code>/barcamp private</code>).</p>
+  {{end}}
+  {{end}}
 </section>
 
 <section aria-labelledby="sess-h">

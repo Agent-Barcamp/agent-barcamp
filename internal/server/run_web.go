@@ -47,7 +47,7 @@ func (s *Server) withWeb(client *auth.Client) (http.Handler, error) {
 		return apiHandler, nil
 	}
 	ui, err := web.New(web.Config{
-		Client: client, Sealer: s.Sealer, Store: s.Store, API: apiHandler,
+		Client: client, Sealer: s.Sealer, Store: s.Store, API: apiHandler, Signals: s.Fanout,
 		SessionTTL: s.cfg.Web.SessionTTL, Freshness: s.cfg.Freshness(),
 		Group: s.cfg.Web.Group, AdminsGroup: s.cfg.AdminsGroup,
 		Retention: s.cfg.retentionOverview(), Log: s.Log,

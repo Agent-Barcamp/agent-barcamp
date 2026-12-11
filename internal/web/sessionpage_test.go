@@ -57,7 +57,7 @@ func TestSessionPageStructure(t *testing.T) {
 		`href="/sessions/` + sess.ID + `?turn=2#turn-2"`,
 		"move the queue to the new broker",
 		"1 tool call", "1 file", "1 subagent",
-		"1m35s",
+		"2 min",
 		`class="part part-prompt"`,
 		`class="part chip"`, "<code>Edit queue.go</code>",
 		`class="part part-output"`, "Show all",
@@ -109,7 +109,7 @@ func TestSessionPagePagination(t *testing.T) {
 	if got := shown(body); got != "26,27,28,29,30" {
 		t.Fatalf("default page shows %s", got)
 	}
-	if !strings.Contains(body, `href="/sessions/`+sess.ID+`?page=1"`) || !strings.Contains(body, "page 2 of 2") {
+	if !strings.Contains(body, `href="/sessions/`+sess.ID+`?page=1#transcript"`) || !strings.Contains(body, "page 2 of 2") {
 		t.Fatalf("no link to the first page: %s", body)
 	}
 	// the index lists every turn

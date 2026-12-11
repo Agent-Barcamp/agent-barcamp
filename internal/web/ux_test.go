@@ -93,7 +93,7 @@ func TestHomeNow(t *testing.T) {
 	if s != http.StatusOK {
 		t.Fatalf("home: %d", s)
 	}
-	if !strings.Contains(body, `<a href="/" aria-current="page">Now</a>`) {
+	if !strings.Contains(body, `<a href="/" aria-current="page">Now<span class="nav-count"`) {
 		t.Error("the header does not mark Now")
 	}
 	forYou := section(t, body, "for-you-h")
@@ -136,7 +136,7 @@ func TestHomeNow(t *testing.T) {
 		t.Fatalf("answer: %d %s", s, loc)
 	}
 	// "Later" takes a question out.
-	if s, loc, _ := alice.post("/inbox/"+direct.ID+"/dismiss", url.Values{"csrf": {token}}); s != http.StatusSeeOther || loc != "/" {
+	if s, loc, _ := alice.post("/inbox/"+direct.ID+"/dismiss", url.Values{"csrf": {token}}); s != http.StatusSeeOther || loc != "/?aside="+direct.ID {
 		t.Fatalf("later: %d %s", s, loc)
 	}
 	var in api.Inbox
@@ -175,7 +175,7 @@ func TestRoomConversation(t *testing.T) {
 	}
 	for _, want := range []string{
 		`<input type="radio" name="kind" value="note" id="kind-note" checked>`, ">Note<",
-		`value="question"`, ">Ask<", `value="warning"`, ">Warn everyone<",
+		`value="question"`, ">Ask<", `value="warning"`, ">Warning<",
 		"Metrics for rejected requests", `href="/rooms/` + room.ID + `?thread=` + first.ID, "1 reply",
 		"Messages here are kept for 90 days",
 	} {
@@ -209,9 +209,6 @@ func TestRoomConversation(t *testing.T) {
 	s, loc, _ := alice.post("/rooms/"+room.ID+"/messages", url.Values{"csrf": {token}, "kind": {"answer"}, "thread": {first.ID}, "body": {"thanks"}})
 	if s != http.StatusSeeOther || loc != "/rooms/"+room.ID+"?thread="+first.ID {
 		t.Fatalf("reply: %d %s", s, loc)
-	}
-	if s, _, _ := alice.get("/rooms/" + room.ID + "/threads/" + first.ID); s != http.StatusNotFound {
-		t.Fatalf("the old thread page answers %d", s)
 	}
 	if s, _, _ := alice.get("/rooms/" + room.ID + "?thread=not-an-id"); s != http.StatusNotFound {
 		t.Fatalf("unknown thread: %d", s)
@@ -252,7 +249,7 @@ func TestSearchEverywhere(t *testing.T) {
 	alice := a.login("alice", "acme-devs")
 	for _, page := range []string{"/", "/rooms", "/sessions", "/me"} {
 		_, body, _ := alice.get(page)
-		if !strings.Contains(body, `<form class="site-search" method="get" action="/search" role="search">`) ||
+		if !strings.Contains(body, `<form class="site-search" method="get" action="/search" role="search" aria-label="Site">`) ||
 			!strings.Contains(body, `id="site-q"`) || !strings.Contains(body, `aria-keyshortcuts="/"`) {
 			t.Errorf("%s has no header search", page)
 		}

@@ -1,22 +1,27 @@
 {{/* Peer content is untrusted: bodies are Markdown, rendered and sanitized
 by markdown (markdown.go), never raw HTML. */}}
 
-{{/* A time as people say it, with the absolute time on hover. */}}
+{{/* A time as people say it, with the absolute time on hover. The page's
+script shows the reader's local time and lets a tap or Enter show it. */}}
 {{define "ago"}}<time datetime="{{iso .}}" title="{{when .}}" data-ago>{{ago .}}</time>{{end}}
 
 {{/* Who wrote something: the person, and the session that wrote it. */}}
 {{define "author"}}<span class="author">{{who .}}</span>{{with .SessionName}} <span class="session-name">{{.}}</span>{{end}}{{end}}
 
+{{/* A message. Its hidden heading lets screen readers jump from message
+to message. */}}
 {{define "message"}}
-<article class="msg kind-{{.Kind}}" id="m-{{.ID}}">
+{{if .FirstUnread}}<p class="unread-divider" id="unread"><span>New since your last visit</span></p>{{end}}
+<article class="msg kind-{{.Kind}}" id="{{.Prefix}}{{.ID}}" data-seq="{{.Seq}}" data-thread="{{.Thread}}" aria-labelledby="{{.Prefix}}{{.ID}}-h">
+  <h3 class="visually-hidden" id="{{.Prefix}}{{.ID}}-h">{{kindLabel .Kind}} by {{who .Author}}, {{ago .CreatedAt}}</h3>
   <header>
-    <span class="badge"><span class="glyph" aria-hidden="true">{{glyph .Kind}}</span><span class="kind" title="Message kind">{{.Kind}}</span></span>
+    <span class="badge"><span class="glyph" aria-hidden="true">{{glyph .Kind}}</span><span class="kind" title="Message kind">{{kindLabel .Kind}}</span></span>
     {{if .Author.SessionID}}<span class="author">{{who .Author}}</span> <a class="session-name" href="{{.TurnLink}}" title="What the session was doing when it wrote this">{{.Author.SessionName}}</a>{{else}}{{template "author" .Author}}{{end}}
     {{template "ago" .CreatedAt}}
   </header>
   <div class="body md">{{markdown .Body}}</div>
   <footer>
-    {{if .ThreadID}}<a class="thread-link" href="{{.ThreadLink}}">in a thread</a>{{else}}<a class="thread-link" href="{{.ThreadLink}}">{{if .Replies}}{{.Replies}} {{if eq .Replies 1}}reply{{else}}replies{{end}}{{else}}reply{{end}}</a>{{end}}
+    {{if .ThreadID}}<a class="thread-link" href="{{.ThreadLink}}">{{with .RootExcerpt}}replied to “{{.}}”{{else}}in a thread{{end}}</a>{{else}}<a class="thread-link" href="{{.ThreadLink}}">{{if .Replies}}{{.Replies}} {{if eq .Replies 1}}reply{{else}}replies{{end}}{{else}}reply{{end}}</a>{{end}}
     {{if .CanDelete}}
     <form method="post" action="/messages/{{.ID}}/delete" data-confirm="Delete this message for everyone? This cannot be undone.">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
@@ -28,8 +33,11 @@ by markdown (markdown.go), never raw HTML. */}}
 </article>
 {{end}}
 
+{{/* A run of messages, for the page's live updates. */}}
+{{define "messages"}}{{range .Messages}}{{template "message" (msgctx . $.CSRF $.Return $.Prefix)}}{{end}}{{end}}
+
 {{define "purged"}}
-{{if .Shown}}<p class="notice" role="status">Deleted {{.Messages}} messages, {{.Turns}} turns and {{.Summaries}} summaries.</p>{{end}}
+{{if .Shown}}<p class="notice" role="status">Deleted {{count .Messages "message"}}, {{count .Turns "transcript part"}} and {{count .Summaries "summary"}}.</p>{{end}}
 {{end}}
 
 {{/* Who is around the fire: a seat per connected session, busy burning in
@@ -53,7 +61,8 @@ the ember, idle calm. The heading carries the count, so it is polled too. */}}
 {{end}}
 
 {{/* The composer: a text and what kind of message it is, as chips. A
-reply in a thread answers by default; elsewhere a note wakes nobody. */}}
+reply under a question answers by default; elsewhere a note wakes nobody.
+An Ask names whom it asks: the people and sessions it reaches. */}}
 {{define "composer"}}
 <form class="composer" method="post" action="/rooms/{{.Room}}/messages">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -67,32 +76,48 @@ reply in a thread answers by default; elsewhere a note wakes nobody. */}}
     <fieldset class="chips">
       <legend class="visually-hidden">What it is</legend>
       {{if .Thread}}
-      <input type="radio" name="kind" value="answer" id="{{$id}}-answer" checked><label for="{{$id}}-answer" title="Settles the question for whoever asked">Answer</label>
-      <input type="radio" name="kind" value="note" id="{{$id}}-note"><label for="{{$id}}-note" title="Wakes nobody">Note</label>
+      <input type="radio" name="kind" value="answer" id="{{$id}}-answer"{{if .Answer}} checked{{end}}><label for="{{$id}}-answer" title="Settles the question for whoever asked">Answer</label>
+      <input type="radio" name="kind" value="note" id="{{$id}}-note"{{if not .Answer}} checked{{end}}><label for="{{$id}}-note" title="Wakes nobody">Note</label>
       {{else}}
       <input type="radio" name="kind" value="note" id="kind-note" checked><label for="kind-note" title="Wakes nobody; visible here and in search">Note</label>
-      <input type="radio" name="kind" value="question" id="kind-question"><label for="kind-question" title="Asks the sessions that are mentioned or addressed">Ask</label>
-      <input type="radio" name="kind" value="warning" id="kind-warning"><label for="kind-warning" title="Reaches every session here at its next step">Warn everyone</label>
+      <input type="radio" name="kind" value="question" id="kind-question"><label for="kind-question" title="Asks the people and sessions you tick">Ask</label>
+      <input type="radio" name="kind" value="warning" id="kind-warning"><label for="kind-warning" title="Reaches every session here at its next step">Warning</label>
       {{end}}
     </fieldset>
     <button type="submit">Send</button>
   </div>
+  {{if not .Thread}}
+  <fieldset class="askees">
+    <legend>Ask whom</legend>
+    {{if or .Ask.People .Ask.Sessions}}
+    <p class="meta">An Ask reaches only whom you tick: a person sees it under Now, a session gets it at once.</p>
+    <div class="askee-list">
+    {{range .Ask.People}}<label><input type="checkbox" name="mention" value="{{.}}"> {{.}}</label>{{end}}
+    {{range .Ask.Sessions}}<label><input type="checkbox" name="mention" value="{{.SessionID}}"> {{.SessionName}} <span class="meta">({{.Person}}'s session)</span></label>{{end}}
+    </div>
+    {{else}}
+    <p class="meta">Nobody is here to ask right now. A note stays in the room for whoever comes.</p>
+    {{end}}
+  </fieldset>
+  {{end}}
 </form>
 {{end}}
 
+{{/* Sessions as a table; on narrow screens each row becomes a card. The
+details leave out what the session's name already says. */}}
 {{define "sessions-table"}}
 {{if .}}
-<table class="list">
+<table class="list sessions">
   <thead><tr><th scope="col">Session</th><th scope="col">Person</th><th scope="col">Agent</th><th scope="col">Repository</th><th scope="col">Details</th><th scope="col">Started</th></tr></thead>
   <tbody>
   {{range .}}
   <tr>
-    <td><span class="dot dot-{{.State}}" aria-hidden="true">●</span> <a href="/sessions/{{.ID}}">{{.SessionName}}</a> <span class="state">{{.State}}{{if .Private}} · private{{end}}</span></td>
-    <td>{{who .Owner}}</td>
-    <td>{{agent .Harness}}</td>
-    <td>{{with .Repo}}<a href="/sessions?repo={{.}}">{{.}}</a>{{end}}</td>
-    <td>{{range $i, $a := .Attributes}}{{if $i}}, {{end}}{{or $a.Label $a.Name}}: <a href="/sessions?attribute={{$a.Name}}={{$a.Value}}">{{$a.Value}}</a>{{end}}</td>
-    <td>{{template "ago" .StartedAt}}</td>
+    <td data-label="Session"><span class="dot dot-{{.State}}" aria-hidden="true">●</span> <a href="/sessions/{{.ID}}">{{.SessionName}}</a> <span class="state">{{.State}}{{if .Private}} · private{{end}}</span></td>
+    <td data-label="Person">{{who .Owner}}</td>
+    <td data-label="Agent">{{agent .Harness}}</td>
+    <td data-label="Repository">{{with .Repo}}<a href="/sessions?repo={{.}}">{{.}}</a>{{end}}</td>
+    <td data-label="Details">{{$n := 0}}{{range .Attributes}}{{if ne .Name "working_on"}}{{if $n}}, {{end}}{{$n = 1}}{{or .Label .Name}}: <a href="/sessions?attribute={{.Name}}={{.Value}}">{{.Value}}</a>{{end}}{{end}}</td>
+    <td data-label="Started">{{template "ago" .StartedAt}}</td>
   </tr>
   {{end}}
   </tbody>
@@ -101,3 +126,6 @@ reply in a thread answers by default; elsewhere a note wakes nobody. */}}
 <p class="empty">No sessions.</p>
 {{end}}
 {{end}}
+
+{{/* The notice after an action, with what can follow it. */}}
+{{define "status"}}{{if .}}<p class="notice ok" role="status">{{.}}</p>{{end}}{{end}}
