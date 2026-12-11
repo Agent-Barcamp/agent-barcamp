@@ -101,7 +101,7 @@ func countdown(seconds float64) string {
 func Memory(m api.MemoryStatus, elapsed time.Duration, loc *time.Location, always bool) Segment {
 	switch m.State {
 	case api.MemoryPending:
-		return Segment{Text: fmt.Sprintf("↑ turn %s uploads in %s", turnOrUnknown(m.PendingTurn), countdown(float64(m.UploadInSeconds)-elapsed.Seconds())), Color: Muted}
+		return Segment{Text: "↑ uploads in " + countdown(float64(m.UploadInSeconds)-elapsed.Seconds()), Color: Muted}
 	case api.MemoryUploading:
 		return Segment{Text: "↑ uploading", Color: Muted}
 	case api.MemoryOK:
@@ -125,13 +125,6 @@ func Memory(m api.MemoryStatus, elapsed time.Duration, loc *time.Location, alway
 		return Segment{Text: "○ private", Color: Muted}
 	}
 	return Segment{Text: "off", Color: Muted}
-}
-
-func turnOrUnknown(n int64) string {
-	if n == 0 {
-		return "?"
-	}
-	return fmt.Sprint(n)
 }
 
 // aroundTheFire says how many sessions share the rooms, this one included.

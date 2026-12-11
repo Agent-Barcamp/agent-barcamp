@@ -98,7 +98,7 @@ Claude Code deletes local transcripts after `cleanupPeriodDays` (30 by default).
 The status line looks like this in both harnesses:
 
 ```
-▲ barcamp  #api #PROJ-319 #general  ●●●● 4 around the fire  memory ↑ turn 12 uploads in 1:40
+▲ barcamp  #api #PROJ-319 #general  ●●●● 4 around the fire  memory ↑ uploads in 1:40
 ```
 
 - `▲ barcamp` (the fire, in ember) is connected to the server; `△ barcamp  connecting…` (muted) waits for the first connection after a start or a sign-in; `△ barcamp  disconnected, retrying` (red) means the helper runs but lost the server. Messages and uploads wait in the helper's queue.
@@ -110,7 +110,7 @@ The status line looks like this in both harnesses:
 
 | Memory | Meaning |
 |---|---|
-| `↑ turn 12 uploads in 1:40` | A finished turn waits in the hold window and uploads when the countdown ends. Keep it back or delete it in `/barcamp memory` if it holds something that must not leave |
+| `↑ uploads in 1:40` | A finished turn waits in the hold window and uploads when the countdown ends. Keep it back or delete it in `/barcamp memory` if it holds something that must not leave |
 | `↑ uploading` | An upload is under way |
 | `on` | Capture is on; nothing is uploaded yet |
 | `✓ 14:02` (green) | Everything is uploaded; the time of the last upload |

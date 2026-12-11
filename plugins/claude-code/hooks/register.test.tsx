@@ -173,7 +173,7 @@ test('the terminal status line follows the helper and toasts a failure once', as
   await clock.advance(1000)
   const ui = await $.ui.mount(STATUS_LINE)
   expect((await ui.find({ type: 'Text', text: /barcamp/ }))?.text).toBe(
-    '▲ barcamp  #api #PROJ-319 #general  ●●●● 4 around the fire  memory ↑ turn 12 uploads in 1:40',
+    '▲ barcamp  #api #PROJ-319 #general  ●●●● 4 around the fire  memory ↑ uploads in 1:40',
   )
   expect(requests[0]?.path).toBe('/v1/status?harness_session_id=harness-1')
 

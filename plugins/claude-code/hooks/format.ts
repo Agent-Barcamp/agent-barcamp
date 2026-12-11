@@ -85,7 +85,7 @@ export function memorySegment(
   switch (memory?.state) {
     case 'pending': {
       const left = (memory.upload_in_seconds ?? 0) - (options.elapsedSeconds ?? 0)
-      return { text: `↑ turn ${memory.pending_turn ?? '?'} uploads in ${countdown(left)}`, color: 'muted' }
+      return { text: `↑ uploads in ${countdown(left)}`, color: 'muted' }
     }
     case 'uploading':
       return { text: '↑ uploading', color: 'muted' }
