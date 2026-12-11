@@ -57,6 +57,9 @@ jobs:
           for plugin in claude-code codex; do
             printf '%s\n' "$release" > "plugins/$plugin/release.json"
           done
+          # Harnesses update an installed plugin only when its manifest version changes.
+          sed -i "s/^  \"version\": \"[^\"]*\"/  \"version\": \"${TAG#v}\"/" \
+            plugins/claude-code/.claude-plugin/plugin.json plugins/codex/.codex-plugin/plugin.json
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git diff --quiet && exit 0
