@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/transcript"
 )
 
 // purged is the outcome of a purge, carried in the query of the page a
@@ -61,15 +62,31 @@ type sessionPage struct {
 	// Transcript is false when the viewer may see the session but not
 	// its turns and summary.
 	Transcript bool
-	Turns      []api.Turn
-	Summary    *api.Summary
-	Pin        *api.Pin
+	// Index outlines every turn; the page renders the turns of one page.
+	Index   []transcript.Outline
+	Page    turnPage
+	Summary *api.Summary
+	Pin     *api.Pin
 	// Owner may release quarantined turns; Manage (owner or
 	// administrator) may delete, pin and purge.
 	Owner  bool
 	Manage bool
-	// Target is the turn the page was opened at (?at=), 0 for none.
-	Target int64
+}
+
+// pageTarget is the turn a session page link names: ?turn=, or the turn
+// running at ?at=; 0 for none.
+func pageTarget(q url.Values, turns []api.Turn) int64 {
+	if seq, err := strconv.ParseInt(q.Get("turn"), 10, 64); err == nil {
+		return seq
+	}
+	if at, err := time.Parse(time.RFC3339Nano, q.Get("at")); err == nil {
+		for _, t := range turns {
+			if t.Covers(at) {
+				return t.TurnSeq
+			}
+		}
+	}
+	return 0
 }
 
 // optional runs an API call whose 403 and 404 mean "nothing to show".
@@ -91,19 +108,18 @@ func (w *Web) handleSession(rw http.ResponseWriter, r *http.Request, v *viewer) 
 	}
 	p.Owner = v.ID.Owns(p.Session.Owner.Person)
 	p.Manage = p.Owner || v.Admin
+	var turns []api.Turn
 	var err error
-	if p.Transcript, err = optional(c.do(ctx, "GET", base+"/turns", nil, nil, &p.Turns)); err != nil {
+	if p.Transcript, err = optional(c.do(ctx, "GET", base+"/turns", nil, nil, &turns)); err != nil {
 		w.fail(rw, r, v, err)
 		return
 	}
-	if at, err := time.Parse(time.RFC3339Nano, r.URL.Query().Get("at")); err == nil {
-		for _, t := range p.Turns {
-			if t.Covers(at) {
-				p.Target = t.TurnSeq
-				break
-			}
-		}
+	for _, t := range turns {
+		p.Index = append(p.Index, transcript.OutlineOf(t))
 	}
+	q := r.URL.Query()
+	page, _ := strconv.Atoi(q.Get("page"))
+	p.Page = pageOf(turns, pageTarget(q, turns), page)
 	if p.Transcript {
 		var s api.Summary
 		ok, err := optional(c.do(ctx, "GET", base+"/summary", nil, nil, &s))
@@ -150,7 +166,7 @@ func (w *Web) sessionAction(method, suffix string, body func(*http.Request) (any
 		}
 		target := "/sessions/" + id
 		if seq := r.PathValue("seq"); seq != "" {
-			target += "#turn-" + url.PathEscape(seq)
+			target += "?turn=" + url.QueryEscape(seq) + "#turn-" + url.PathEscape(seq)
 		}
 		http.Redirect(rw, r, target, http.StatusSeeOther)
 	}

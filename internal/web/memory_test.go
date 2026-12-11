@@ -53,7 +53,7 @@ func TestMemoryViews(t *testing.T) {
 
 	// Search finds turns, highlights matches and marks peer content.
 	_, body, _ = bob.get("/search?q=widget")
-	for _, want := range []string{"<mark>widget</mark>", "peer content", page + "#turn-1"} {
+	for _, want := range []string{"<mark>widget</mark>", "peer content", page + "?turn=1#turn-1"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("search lacks %q: %s", want, body)
 		}
@@ -94,7 +94,7 @@ func TestMemoryViews(t *testing.T) {
 		t.Fatalf("owner's quarantine view: %s", body)
 	}
 	token := alice.csrf()
-	if s, loc, _ := alice.post(page+"/turns/2/release", url.Values{"csrf": {token}}); s != http.StatusSeeOther || loc != page+"#turn-2" {
+	if s, loc, _ := alice.post(page+"/turns/2/release", url.Values{"csrf": {token}}); s != http.StatusSeeOther || loc != page+"?turn=2#turn-2" {
 		t.Fatalf("release: %d %s", s, loc)
 	}
 	if _, body, _ := bob.get(page); !strings.Contains(body, "rollback plan") {

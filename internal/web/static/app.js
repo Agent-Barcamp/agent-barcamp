@@ -7,8 +7,14 @@ document.addEventListener("submit", function (event) {
   }
 });
 
-// Brings the turn a message link points at into view.
-var target = document.querySelector("[data-target]");
+// Brings the turn a link points at into view, opened: the one the server
+// marked, or the one the address's #turn-<n> names.
+var target = document.querySelector("[data-target]") ||
+  (/^#turn-\d+$/.test(location.hash) && document.getElementById(location.hash.slice(1)));
 if (target) {
+  var details = target.querySelector("details");
+  if (details) {
+    details.open = true;
+  }
   target.scrollIntoView();
 }
