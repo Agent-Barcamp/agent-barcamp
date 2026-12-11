@@ -1,6 +1,6 @@
-// The pane beside the chat: one "Now" view of what waits for the person, who
-// is around the fire, what just happened, the rooms, this session's memory and
-// search.
+// The pane beside the chat: one "Now" view of what waits for the person, what
+// just happened, who is around the fire, the rooms, this session's memory and
+// search, in the web's order.
 
 import type { EngineInterface, RenderInput } from 'claude-code'
 
@@ -21,26 +21,32 @@ import {
   answer,
   closeThread,
   currentRoom,
+  deleteHeld,
   deleteSession,
   deleteSince,
   deleteTurn,
   dismiss,
   focus,
+  heldTurnName,
+  HELPER_DOWN,
   holdTurn,
   letAgentAnswer,
   openThread,
   PANE_ID,
   pickRoom,
   post,
+  releaseHeld,
   releaseTurn,
   scrollTo,
   search,
+  waiting,
 } from './actions'
 import type { Color, Segment } from './format'
 import {
   age,
+  agentMayAnswer,
   countdown,
-  joinedRooms,
+  namedRooms,
   paneHeader,
   personName,
   plain,
@@ -82,6 +88,9 @@ const HARNESS_NAME: Record<string, string> = { 'claude-code': 'Claude Code', cod
 
 const MESSAGES_SHOWN = 30
 
+/** Below this many columns a For-you row puts its buttons under the answer field. */
+const WIDE_ROW = 100
+
 export async function drawPane($: EngineInterface, e: RenderInput) {
   const { Box, Text, Button } = $.ui.resolve(e)
   const current = await getSnapshot($)
@@ -89,16 +98,18 @@ export async function drawPane($: EngineInterface, e: RenderInput) {
 
   // The desktop app's minimized pane: a glance only.
   if (e.props && 'placement' in e.props && e.props.placement === 'widget') {
-    return <Text wrap="truncate-end">{plain(statusSegments(current, now))}</Text>
+    return <Text wrap="truncate-end">{plain(statusSegments(current, now, { waiting: await waiting($) }))}</Text>
   }
 
   const data = await getPane($)
   const inbox = (await getInbox($)).items
-  const hasQuestion = inbox.some(item => item.type === 'question')
+  const mine = current.status?.session_id ?? ''
+  const first = inbox.find(item => item.type === 'question')
   const hints = [
-    ...(hasQuestion ? ['a answer', 'g let the agent answer', 'o open', 'x later'] : []),
+    ...(first ? ['a answer', ...(agentMayAnswer(first, mine) ? ['g let the agent answer'] : []), 'o open', 'x dismiss'] : []),
     ...JUMPS.map(one => `${one.hotkey} ${one.label.toLowerCase()}`),
   ]
+  const columns = e.props && 'bodyColumns' in e.props ? e.props.bodyColumns : WIDE_ROW
 
   return (
     <Box flexDirection="column" gap={1}>
@@ -112,17 +123,14 @@ export async function drawPane($: EngineInterface, e: RenderInput) {
         {data.notice !== '' && <Text color="warning">{data.notice}</Text>}
       </Box>
       {current.status === null ? (
-        <Text dimColor>
-          The Agent Barcamp helper is not running on this machine. It starts with the next session;
-          see docs/plugins.md, Troubleshooting.
-        </Text>
+        <Text dimColor>{HELPER_DOWN}</Text>
       ) : (
         <Box flexDirection="column" gap={1}>
-          {forYou($, e, inbox, now)}
-          {aroundTheFire($, e, data.seats, current.status.session_id ?? '')}
+          {forYou($, e, inbox, now, mine, columns)}
           {justHappened($, e, data.activity, now)}
+          {aroundTheFire($, e, data.seats, mine)}
           {await rooms($, e, current, data.messages, now)}
-          {memory($, e, current, data.turns, now)}
+          {memory($, e, current, data.turns, now, inbox)}
           {searchSection($, e, data.query, data.hits)}
         </Box>
       )}
@@ -155,44 +163,72 @@ function heading($: EngineInterface, e: RenderInput, section: Section, title: st
   )
 }
 
-function forYou($: EngineInterface, e: RenderInput, items: InboxItem[], now: number) {
+function forYou($: EngineInterface, e: RenderInput, items: InboxItem[], now: number, mine: string, columns: number) {
   const { Box, Text, Button, Input } = $.ui.resolve(e)
   const firstQuestion = items.find(item => item.type === 'question')?.id
+  const wide = columns >= WIDE_ROW
   return (
     <Box flexDirection="column">
       {heading($, e, 'for-you', items.length > 0 ? `For you (${items.length})` : 'For you')}
       {items.length === 0 && <Text dimColor>Nothing waits for you.</Text>}
       {items.map(item => {
         if (item.type === 'held_turn') {
+          const found = item.rules?.length ? `: ${item.rules.join(', ')}` : ''
           return (
-            <Box flexDirection="row" gap={1}>
-              <Text color={THEME.attention}>{`⚠ Turn ${item.turn_seq ?? '?'} of a session of yours is held for review`}</Text>
-              <Button key={`review-${item.id}`} label="review" onPress={() => scrollTo($, 'memory')} />
+            <Box flexDirection="column">
+              <Text color={THEME.attention} maxLines={2}>{`⚠ ${heldTurnName(item, mine)} is held for review${found}. Only you see it.`}</Text>
+              <Box flexDirection="row" gap={1} flexWrap="wrap">
+                <Button key={`release-${item.id}`} label="release" onPress={() => releaseHeld($, item)} />
+                <Button key={`delete-${item.id}`} label="delete" onPress={() => deleteHeld($, item)} />
+              </Box>
             </Box>
           )
         }
         const isFirst = item.id === firstQuestion
         const field = `answer-${item.id}`
+        const buttons = [
+          isFirst && <Button key="answer" label="answer" hotkey="a" onPress={() => focus($, PANE_ID, field)} />,
+          agentMayAnswer(item, mine) && (
+            <Button
+              key={`agent-${item.id}`}
+              label="let the agent answer"
+              hotkey={isFirst ? 'g' : undefined}
+              onPress={() => letAgentAnswer($, item)}
+            />
+          ),
+          <Button key={`open-${item.id}`} label="open" hotkey={isFirst ? 'o' : undefined} onPress={() => openThread($, item)} />,
+          <Button key={`dismiss-${item.id}`} label="dismiss" hotkey={isFirst ? 'x' : undefined} onPress={() => dismiss($, item)} />,
+        ]
+        const input = (
+          <Input
+            key={field}
+            placeholder={`Answer ${personName(item.author)} as yourself`}
+            submitLabel="send"
+            onSubmit={body => answer($, item, body)}
+          />
+        )
         return (
           <Box flexDirection="column">
-            {segmentsText($, e, questionSegments(item, now))}
-            <Box flexDirection="row" gap={1}>
-              <Input
-                key={field}
-                placeholder={`Answer ${personName(item.author)} as yourself`}
-                submitLabel="send"
-                onSubmit={body => answer($, item, body)}
-              />
-              {isFirst && <Button key="answer" label="answer" hotkey="a" onPress={() => focus($, PANE_ID, field)} />}
-              <Button
-                key={`agent-${item.id}`}
-                label="let the agent answer"
-                hotkey={isFirst ? 'g' : undefined}
-                onPress={() => letAgentAnswer($, item)}
-              />
-              <Button key={`open-${item.id}`} label="open" hotkey={isFirst ? 'o' : undefined} onPress={() => openThread($, item)} />
-              <Button key={`later-${item.id}`} label="later" hotkey={isFirst ? 'x' : undefined} onPress={() => dismiss($, item)} />
-            </Box>
+            <Text maxLines={2}>
+              {questionSegments(item, now, mine).map(segment => (
+                <Text color={segment.color ? THEME[segment.color] : undefined} weight={segment.bold ? 'bold' : undefined}>
+                  {segment.text}
+                </Text>
+              ))}
+            </Text>
+            {wide ? (
+              <Box flexDirection="row" gap={1}>
+                {input}
+                {buttons}
+              </Box>
+            ) : (
+              <Box flexDirection="column">
+                {input}
+                <Box flexDirection="row" gap={1} flexWrap="wrap">
+                  {buttons}
+                </Box>
+              </Box>
+            )}
           </Box>
         )
       })}
@@ -264,7 +300,7 @@ function author(who: Message['author'] | undefined): string {
 
 async function rooms($: EngineInterface, e: RenderInput, current: Snapshot, messages: Message[], now: number) {
   const { Box, Text, Button, Input, Select } = $.ui.resolve(e)
-  const joined = joinedRooms(current.status)
+  const joined = namedRooms(current.status)
   const thread = await getThread($)
   if (joined.length === 0 && thread === null) {
     return (
@@ -278,6 +314,7 @@ async function rooms($: EngineInterface, e: RenderInput, current: Snapshot, mess
   const kind = await getPostKind($)
   const names = roomNames(joined)
   const kinds = thread ? [{ value: 'answer' as const, label: '= Answer' }, ...POST_KINDS] : POST_KINDS
+  const fallback = thread?.isQuestion ? 'answer' : 'note'
   return (
     <Box flexDirection="column">
       {heading($, e, 'rooms', 'Rooms')}
@@ -290,7 +327,7 @@ async function rooms($: EngineInterface, e: RenderInput, current: Snapshot, mess
             onPress={() => pickRoom($, one.id)}
           >
             {`#${names[i] ?? one.key} `}
-            <Text color={THEME.muted}>{String(one.online)}</Text>
+            <Text color={THEME.muted}>{`· ${one.online} here`}</Text>
           </Button>
         ))}
       </Box>
@@ -308,14 +345,14 @@ async function rooms($: EngineInterface, e: RenderInput, current: Snapshot, mess
         <Select
           key="post-kind"
           options={kinds.map(one => ({ value: one.value, label: one.label }))}
-          value={kinds.some(one => one.value === kind) ? kind : 'note'}
+          value={kinds.some(one => one.value === kind) ? kind : fallback}
           onSelect={value => setPostKind($, value as MessageKind)}
         />
         <Input
           key="post"
           placeholder={thread ? 'Reply in the thread as yourself' : 'Post as yourself'}
           submitLabel="post"
-          onSubmit={body => post($, kind, body)}
+          onSubmit={body => post($, kinds.some(one => one.value === kind) ? kind : fallback, body)}
         />
       </Box>
     </Box>
@@ -332,16 +369,17 @@ function threadHead($: EngineInterface, e: RenderInput, thread: ThreadView) {
   )
 }
 
+/** A turn's state in words; "held" means only the server's scan holding it for review. */
 const TURN_LABEL: Record<Turn['state'], string> = {
-  pending: 'waits',
-  held: 'held',
+  pending: 'uploads in',
+  held: 'kept back',
   uploading: 'uploading',
   uploaded: 'uploaded',
   failed: 'queued',
   quarantined: 'held for review',
 }
 
-function memory($: EngineInterface, e: RenderInput, current: Snapshot, turns: Turn[], now: number) {
+function memory($: EngineInterface, e: RenderInput, current: Snapshot, turns: Turn[], now: number, inbox: InboxItem[]) {
   const { Box, Text, Button } = $.ui.resolve(e)
   const state = current.status?.memory?.state ?? 'off'
   if (state === 'off') {
@@ -353,6 +391,9 @@ function memory($: EngineInterface, e: RenderInput, current: Snapshot, turns: Tu
     )
   }
   const elapsed = Math.max(0, (now - current.at) / 1000)
+  const mine = current.status?.session_id ?? ''
+  const rules = (seq: number) =>
+    inbox.find(item => item.type === 'held_turn' && item.session_id === mine && item.turn_seq === seq)?.rules ?? []
   return (
     <Box flexDirection="column">
       {heading($, e, 'memory', 'Memory')}
@@ -369,14 +410,18 @@ function memory($: EngineInterface, e: RenderInput, current: Snapshot, turns: Tu
               {turn.state === 'pending' && turn.upload_in_seconds !== undefined
                 ? ` ${countdown(turn.upload_in_seconds - elapsed)}`
                 : ''}
+              {turn.state === 'quarantined' && rules(turn.turn_seq).length > 0 ? `: ${rules(turn.turn_seq).join(', ')}` : ''}
             </Text>
             <Text dimColor>{turn.preview ? ` ${turn.preview}` : ''}</Text>
           </Text>
           {turn.state === 'pending' && (
-            <Button key={`hold-${turn.turn_seq}`} label="hold" onPress={() => holdTurn($, turn.turn_seq)} />
+            <Button key={`hold-${turn.turn_seq}`} label="keep back" onPress={() => holdTurn($, turn.turn_seq)} />
           )}
           {turn.state === 'held' && (
-            <Button key={`release-${turn.turn_seq}`} label="release" onPress={() => releaseTurn($, turn.turn_seq)} />
+            <Button key={`release-${turn.turn_seq}`} label="let it upload" onPress={() => releaseTurn($, turn.turn_seq)} />
+          )}
+          {turn.state === 'quarantined' && (
+            <Button key={`release-${turn.turn_seq}`} label="release" onPress={() => releaseTurn($, turn.turn_seq, true)} />
           )}
           <Button key={`delete-${turn.turn_seq}`} label="delete" onPress={() => deleteTurn($, turn.turn_seq)} />
         </Box>

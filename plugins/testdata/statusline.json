@@ -38,7 +38,7 @@
           }
         }
       },
-      "line": "▲ barcamp  #api #PROJ-319 #general  ●●●● 4 around the fire  memory ↑ turn 12 in 1:40",
+      "line": "▲ barcamp  #api #PROJ-319 #general  ●●●● 4 around the fire  memory ↑ turn 12 uploads in 1:40",
       "memory_color": "muted",
       "head_color": "brand"
     },
@@ -106,7 +106,7 @@
           }
         }
       },
-      "line": "▲ barcamp  #api  alone so far  memory ↑ turn 3 in 0:02",
+      "line": "▲ barcamp  #api  alone so far  memory ↑ turn 3 uploads in 0:02",
       "memory_color": "muted",
       "head_color": "brand"
     },
@@ -408,7 +408,7 @@
         "at": 0,
         "status": null
       },
-      "line": "△ barcamp  helper not running",
+      "line": "△ barcamp  helper not running · start a new session",
       "memory_color": "",
       "head_color": "muted"
     },
@@ -441,8 +441,8 @@
           }
         }
       },
-      "line": "▲ barcamp  no rooms  alone so far  memory ✓",
-      "memory_color": "ok",
+      "line": "▲ barcamp  no rooms  alone so far  memory on",
+      "memory_color": "muted",
       "head_color": "brand"
     },
     {
@@ -538,6 +538,48 @@
               "kind": "general",
               "key": "general",
               "online": 2
+            }
+          ],
+          "online": 4,
+          "for_you": 1,
+          "memory": {
+            "state": "ok",
+            "last_upload": "2026-12-10T14:02:00Z"
+          }
+        }
+      },
+      "line": "▲ barcamp  #api #general  ? 1 for you  memory ✓ 14:02",
+      "memory_color": "ok",
+      "head_color": "brand",
+      "for_you_color": "question"
+    },
+    {
+      "name": "direct rooms stay out of the line",
+      "time_zone": "UTC",
+      "now": 0,
+      "snapshot": {
+        "reason": "ok",
+        "at": 0,
+        "status": {
+          "connected": true,
+          "rooms": [
+            {
+              "id": "r",
+              "kind": "repo",
+              "key": "acme/api",
+              "online": 4
+            },
+            {
+              "id": "g",
+              "kind": "general",
+              "key": "general",
+              "online": 2
+            },
+            {
+              "id": "d",
+              "kind": "direct",
+              "key": "person:dana|session:c33a1a4a-81f2-4a62-b584-fcc811e85d9f",
+              "online": 1
             }
           ],
           "online": 4,

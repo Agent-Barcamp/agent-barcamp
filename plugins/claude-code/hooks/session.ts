@@ -5,7 +5,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, StateDollar } from 'claude-code'
 
-import type { InboxState, MessageKind, PaneData, Snapshot, ThreadView } from '../types'
+import type { DismissedItem, InboxState, MessageKind, PaneData, Snapshot, ThreadView } from '../types'
 import { helper, socketPath } from './helper'
 import type { Helper } from './helper'
 
@@ -24,19 +24,22 @@ export function emptyInbox(): InboxState {
 // Bump a shape tag when that value's fields change: a reload keeps what the
 // previous code stored, and the tag declines it.
 const snapshot = atom({ plugin: 'agent-barcamp', key: 'snapshot' } as const, noHelper(), {
-  shape: 'snapshot-1',
+  shape: 'snapshot-2',
 })
 const room = atom({ plugin: 'agent-barcamp', key: 'room' } as const, '')
 const thread = atom({ plugin: 'agent-barcamp', key: 'thread' } as const, null as ThreadView | null, {
-  shape: 'thread-1',
+  shape: 'thread-2',
 })
-const inbox = atom({ plugin: 'agent-barcamp', key: 'inbox' } as const, emptyInbox(), { shape: 'inbox-1' })
+const inbox = atom({ plugin: 'agent-barcamp', key: 'inbox' } as const, emptyInbox(), { shape: 'inbox-2' })
 const answering = atom({ plugin: 'agent-barcamp', key: 'answering' } as const, '')
 const postKind = atom({ plugin: 'agent-barcamp', key: 'postKind' } as const, 'note')
 const pane = atom({ plugin: 'agent-barcamp', key: 'pane' } as const, emptyPane(), {
   shape: 'pane-2',
 })
 const toasted = atom({ plugin: 'agent-barcamp', key: 'toasted' } as const, '')
+const dismissed = atom({ plugin: 'agent-barcamp', key: 'dismissed' } as const, null as DismissedItem | null, {
+  shape: 'dismissed-1',
+})
 
 // Reads subscribe a drawing that makes them; writes redraw those readers.
 export function getSnapshot($: StateDollar): Promise<Snapshot> {
@@ -86,6 +89,13 @@ export function getToasted($: StateDollar): Promise<string> {
 }
 export async function setToasted($: StateDollar, value: string): Promise<void> {
   await update($, toasted, () => value)
+}
+
+export function getDismissed($: StateDollar): Promise<DismissedItem | null> {
+  return read($, dismissed)
+}
+export async function setDismissed($: StateDollar, value: DismissedItem | null): Promise<void> {
+  await update($, dismissed, () => value)
 }
 
 export type Binding = { helper: Helper; harnessSessionId: string }

@@ -5,25 +5,39 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Section } from '../types'
-import { enrol, join, openPane, PANE_ID, poll, refreshPane, setPrivate, statusText } from './actions'
+import { enrol, HELPER_DOWN, join, openPane, PANE_ID, poll, refreshPane, setPrivate, statusText, waiting } from './actions'
 import { drawBand } from './band'
 import { plain, statusSegments } from './format'
 import { drawPane, segmentsText } from './pane'
 import { getSnapshot } from './session'
 
-/** `/barcamp <word>`: the pane's section it scrolls to. */
-const SECTIONS: Record<string, Section> = { rooms: 'rooms', online: 'fire', memory: 'memory', search: 'search' }
+/** `/barcamp <word>`: the pane's section it scrolls to; `online` is the word of older versions. */
+const SECTIONS: Record<string, Section> = {
+  now: 'for-you',
+  'for-you': 'for-you',
+  happened: 'activity',
+  fire: 'fire',
+  online: 'fire',
+  rooms: 'rooms',
+  memory: 'memory',
+  search: 'search',
+}
 
 /** Seconds between pane refreshes while the pane is open. */
 const PANE_REFRESH_TICKS = 3
 
 const USAGE = [
-  '/barcamp [rooms|online|memory|search]  open the pane (at that section)',
+  '/barcamp [now|for-you|happened|fire|rooms|memory|search]  open the pane (at that section)',
   '/barcamp status                        print the status line',
-  '/barcamp private [on|off]              stop or resume session memory',
+  '/barcamp private on|off                stop or resume session memory',
   '/barcamp join repo|task <key>          join another room',
-  '/barcamp enrol <server URL> [replace]  sign this workstation in',
+  '/barcamp enrol [<server URL>] [replace]  sign this workstation in (the configured server without a URL)',
+  '/barcamp help                          this list',
+  'In the band above the prompt and in the pane: ctrl+x tab, then a key (a answer, g let the agent answer, o open, x dismiss).',
 ].join('\n')
+
+/** The keys of the pane, said when it opens with the keyboard. */
+const PANE_KEYS = 'Agent Barcamp pane opened. Keys: f for you, r rooms, m memory, s search; Esc returns to the prompt.'
 
 export const register: Register = on => {
   // Where the terminal draws, the StatusLine hook below draws the line in
@@ -33,8 +47,8 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'barcamp',
-      description: 'Agent Barcamp: rooms, who is online, session memory',
-      argumentHint: '[rooms|online|memory|search|status|private|join|enrol]',
+      description: 'Agent Barcamp: what waits for you, who is around the fire, rooms, session memory',
+      argumentHint: '[now|fire|rooms|memory|search|status|private|join|enrol|help]',
       immediate: true,
     })
     if (e.isInteractive) {
@@ -43,7 +57,9 @@ export const register: Register = on => {
       $.clock.every(1000, async () => {
         ticks += 1
         const current = await poll($)
-        if (!usesStatusLine) $.ui.status(plain(statusSegments(current, await $.clock.now())))
+        if (!usesStatusLine) {
+          $.ui.status(plain(statusSegments(current, await $.clock.now(), { waiting: await waiting($) })))
+        }
         if (ticks % PANE_REFRESH_TICKS === 0 && (await isPaneOpen($))) await refreshPane($)
       })
     }
@@ -52,22 +68,26 @@ export const register: Register = on => {
 
   on('command.run', { command: 'barcamp' }, async ($, e) => {
     const [verb = '', ...rest] = e.args.trim().split(/\s+/)
+    const said = (text: string) => ({ text, isTextDisplayOnly: true as const })
     if (verb === '' || verb in SECTIONS) {
-      const placed = await openPane($, SECTIONS[verb])
-      return { text: placed ? 'Agent Barcamp pane opened.' : await statusText($), isTextDisplayOnly: true }
+      const placed = await openPane($, SECTIONS[verb], true)
+      if ((await getSnapshot($)).reason === 'absent') return said(HELPER_DOWN)
+      return said(placed ? PANE_KEYS : await statusText($))
     }
-    if (verb === 'status') return { text: await statusText($), isTextDisplayOnly: true }
+    if (verb === 'status') return said(await statusText($))
+    if (verb === 'help') return said(USAGE)
     if (verb === 'private') {
-      const isPrivate = rest[0] !== 'off'
-      return { text: await setPrivate($, isPrivate), isTextDisplayOnly: true }
+      const word = rest[0] ?? 'on'
+      if (word !== 'on' && word !== 'off') return said(`Not understood: private ${word}. Use /barcamp private on or /barcamp private off.`)
+      return said(await setPrivate($, word === 'on'))
     }
-    if (verb === 'join') {
-      return { text: await join($, rest[0] ?? '', rest.slice(1).join(' ')), isTextDisplayOnly: true }
-    }
+    if (verb === 'join') return said(await join($, rest[0] ?? '', rest.slice(1).join(' ')))
     if (verb === 'enrol' || verb === 'enroll') {
-      return { text: await enrol($, rest[0] ?? '', rest[1] === 'replace'), isTextDisplayOnly: true }
+      const replace = rest.includes('replace')
+      const server = rest.find(word => word !== 'replace') ?? ''
+      return said(await enrol($, server, replace))
     }
-    return { text: USAGE, isTextDisplayOnly: true }
+    return said(`Not understood: ${verb}.\n${USAGE}`)
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE_ID }, ($, e) => drawPane($, e))
@@ -78,7 +98,7 @@ export const register: Register = on => {
     const engine = await next(e)
     if (e.props.maxRows === 0) return engine
     const { Box } = $.ui.resolve(e)
-    const segments = statusSegments(await getSnapshot($), await $.clock.now())
+    const segments = statusSegments(await getSnapshot($), await $.clock.now(), { waiting: await waiting($) })
     return (
       <Box flexDirection="column">
         {engine}

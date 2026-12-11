@@ -173,7 +173,7 @@ test('the terminal status line follows the helper and toasts a failure once', as
   await clock.advance(1000)
   const ui = await $.ui.mount(STATUS_LINE)
   expect((await ui.find({ type: 'Text', text: /barcamp/ }))?.text).toBe(
-    '▲ barcamp  #api #PROJ-319 #general  ●●●● 4 around the fire  memory ↑ turn 12 in 1:40',
+    '▲ barcamp  #api #PROJ-319 #general  ●●●● 4 around the fire  memory ↑ turn 12 uploads in 1:40',
   )
   expect(requests[0]?.path).toBe('/v1/status?harness_session_id=harness-1')
 
@@ -186,16 +186,28 @@ test('the terminal status line follows the helper and toasts a failure once', as
   await ui.unmount()
 })
 
-test('what waits for the person replaces who is around the fire, in the question colour', async ($, on) => {
+test('what waits for the person replaces who is around the fire: questions apart from held turns', async ($, on) => {
   const { clock } = world(on, inboxRoutes([QUESTION, HELD]))
 
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
   await clock.advance(1000)
   const ui = await $.ui.mount(STATUS_LINE)
   expect((await ui.find({ type: 'Text', text: /barcamp/ }))?.text).toBe(
-    '▲ barcamp  #api #PROJ-319 #general  ? 2 for you  memory ✓',
+    '▲ barcamp  #api #PROJ-319 #general  ? 1 for you  ⚠ 1 to review  memory on',
   )
-  expect(JSON.stringify(await ui.drawn())).toContain('{"type":"Text","props":{"color":"suggestion"},"children":["? 2 for you"]}')
+  const drawn = JSON.stringify(await ui.drawn())
+  expect(drawn).toContain('{"type":"Text","props":{"color":"suggestion"},"children":["? 1 for you"]}')
+  expect(drawn).toContain('{"type":"Text","props":{"color":"warning"},"children":["⚠ 1 to review"]}')
+  await ui.unmount()
+})
+
+test('a held turn alone is no question for you', async ($, on) => {
+  const { clock } = world(on, inboxRoutes([HELD]))
+
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const ui = await $.ui.mount(STATUS_LINE)
+  expect((await ui.find({ type: 'Text', text: /barcamp/ }))?.text).toBe('▲ barcamp  #api #PROJ-319 #general  ⚠ 1 to review  memory on')
   await ui.unmount()
 })
 
@@ -204,7 +216,7 @@ test('without a helper the line says so, and other surfaces get the plain line',
 
   await $.session.start({ cwd: '/work', surface: 'desktop', isInteractive: true })
   await clock.advance(1000)
-  expect(statuses.at(-1)).toBe('△ barcamp  helper not running')
+  expect(statuses.at(-1)).toBe('△ barcamp  helper not running · start a new session')
 })
 
 test('the band stays away while nothing waits for the person', async ($, on) => {
@@ -227,11 +239,13 @@ test('the band shows the newest question; a answers it in the band as the person
   await clock.advance(1000)
   const ui = await $.ui.mount(BAND)
   expect((await ui.find({ type: 'Text', text: /Dana/ }))?.text).toBe(
-    '? Dana · #api · 4 min  Is anyone changing the rate limiter?  +1 more',
+    '? Dana · rate limiter · #api · 4 min ago  Is anyone changing the rate limiter?',
   )
-  for (const [key, hotkey] of [['answer', 'a'], ['agent', 'g'], ['open', 'o'], ['later', 'x']]) {
+  for (const [key, hotkey] of [['answer', 'a'], ['agent', 'g'], ['open', 'o'], ['dismiss', 'x'], ['more', 'f']]) {
     expect((await ui.find({ type: 'Button', key }))?.props).toMatchObject({ hotkey, plain: true })
   }
+  expect((await ui.find({ type: 'Button', key: 'more' }))?.props.label).toBe('+1 more')
+  expect(await ui.find({ type: 'Text', text: 'ctrl+x tab to act' })).toBeDefined()
 
   await ui.press({ key: 'answer' })
   expect(await ui.find({ type: 'Button', key: 'answer' })).toBeUndefined()
@@ -248,8 +262,11 @@ test('the band shows the newest question; a answers it in the band as the person
   })
   expect(toasts.at(-1)).toBe('Answer sent to Dana.')
   // the answered question left; the held turn takes the band
-  expect((await ui.find({ type: 'Text', text: /held for review/ }))?.text).toBe('⚠ A turn is held for review')
-  expect((await ui.find({ type: 'Button', key: 'review' }))?.props).toMatchObject({ hotkey: 'r' })
+  expect((await ui.find({ type: 'Text', text: /held for review/ }))?.text).toBe(
+    '⚠ Turn 9 of this session is held for review: possible-secret. Only you see it.',
+  )
+  expect((await ui.find({ type: 'Button', key: 'release' }))?.props).toMatchObject({ hotkey: 'r' })
+  expect((await ui.find({ type: 'Button', key: 'delete' }))?.props).toMatchObject({ hotkey: 'd' })
   await ui.unmount()
 })
 
@@ -262,7 +279,10 @@ test('g puts a prompt for the agent in the prompt box, after what the person typ
   await ui.press({ key: 'agent' })
   expect(filled.length).toBe(1)
   expect(filled[0]?.mode).toBe('append')
-  expect(filled[0]?.text).toContain("Answer Dana's question in #api with barcamp_post (kind answer, room r, thread m7)")
+  // the asking session is mentioned, so the answer wakes it
+  expect(filled[0]?.text).toContain(
+    'Answer Dana\'s question in #api with barcamp_post (kind answer, room r, thread m7, mentions ["s2"])',
+  )
   expect(toasts.at(-1)).toContain('Press Enter')
   await ui.unmount()
 })
@@ -278,8 +298,8 @@ test('where no prompt box takes it, g toasts the prompt to paste', async ($, on)
   await ui.unmount()
 })
 
-test('x puts the question off, and the band goes', async ($, on) => {
-  const routes = inboxRoutes([QUESTION])
+test('x dismisses the question, u brings it back for a while, then the band goes', async ($, on) => {
+  const routes: Route[] = [...inboxRoutes([QUESTION]), { method: 'POST', path: '/v1/inbox/m7/restore' }]
   const { clock, requests } = world(on, routes)
 
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
@@ -287,9 +307,31 @@ test('x puts the question off, and the band goes', async ($, on) => {
   const ui = await $.ui.mount(BAND)
   routes[0] = { method: 'GET', path: '/v1/status', body: status({ state: 'ok' }, 0) }
   routes[1] = { method: 'GET', path: '/v1/inbox', body: { items: [], count: 0 } }
-  await ui.press({ key: 'later' })
+  await ui.press({ key: 'dismiss' })
   expect(requests.some(one => one.method === 'POST' && one.path === '/v1/inbox/m7/dismiss')).toBe(true)
   await clock.advance(1000)
+  expect((await ui.find({ type: 'Text', text: /^Dismissed/ }))?.text).toBe("Dismissed Dana's question; it stays in its room.")
+  expect((await ui.find({ type: 'Button', key: 'undo' }))?.props).toMatchObject({ hotkey: 'u' })
+  await ui.press({ key: 'undo' })
+  expect(requests.some(one => one.method === 'POST' && one.path === '/v1/inbox/m7/restore')).toBe(true)
+  expect(await ui.find({ type: 'Button', key: 'undo' })).toBeUndefined()
+
+  await ui.unmount()
+})
+
+test('the offer to undo a dismissal goes after a while', async ($, on) => {
+  const routes = inboxRoutes([QUESTION])
+  const { clock } = world(on, routes)
+
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const ui = await $.ui.mount(BAND)
+  routes[0] = { method: 'GET', path: '/v1/status', body: status({ state: 'ok' }, 0) }
+  routes[1] = { method: 'GET', path: '/v1/inbox', body: { items: [], count: 0 } }
+  await ui.press({ key: 'dismiss' })
+  await clock.advance(1000)
+  expect(await ui.find({ type: 'Button', key: 'undo' })).toBeDefined()
+  await clock.advance(20_000)
   expect(await ui.find({ type: 'Button' })).toBeUndefined()
   await ui.unmount()
 })
@@ -311,15 +353,17 @@ test('o opens the pane on the question’s thread', async ($, on) => {
 
   const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect((await pane.find({ type: 'Text', text: /^Thread in/ }))?.text).toBe('Thread in #api')
+  // a reply in a question's thread answers it, which takes it off the list
+  expect((await pane.find({ type: 'Select', key: 'post-kind' }))?.props.value).toBe('answer')
   await pane.input({ key: 'post', text: 'Kim is, see #PROJ-319.' })
   const reply = requests.filter(one => one.method === 'POST' && one.path === '/v1/messages').at(-1)
-  expect(JSON.parse(reply?.body ?? '{}')).toEqual({ room_id: 'r', kind: 'note', body: 'Kim is, see #PROJ-319.', thread_id: 'm7' })
+  expect(JSON.parse(reply?.body ?? '{}')).toEqual({ room_id: 'r', kind: 'answer', body: 'Kim is, see #PROJ-319.', thread_id: 'm7' })
   await pane.press({ key: 'thread-back' })
   expect(await pane.find({ type: 'Text', text: /^Thread in/ })).toBeUndefined()
   await pane.unmount()
 })
 
-test('the pane is one Now view: for you, around the fire, just happened, rooms, memory, search', async ($, on) => {
+test('the pane is one Now view: for you, just happened, around the fire, rooms, memory, search', async ($, on) => {
   const presence: Presence[] = [
     {
       session: { id: 's1', owner: { person: 'p1', display_name: 'Kim' }, harness: 'codex', repo: 'acme/api', state: 'busy', session_name: 'orders migration' },
@@ -370,18 +414,25 @@ test('the pane is one Now view: for you, around the fire, just happened, rooms, 
   const text = async (pattern: RegExp) => (await ui.find({ type: 'Text', text: pattern }))?.text
 
   expect(await text(/^For you/)).toBe('For you (2)')
-  expect(await text(/Dana/)).toBe('? Dana · #api · 4 min  Is anyone changing the rate limiter?')
-  expect(await text(/^⚠ Turn 9/)).toBe('⚠ Turn 9 of a session of yours is held for review')
+  expect(await text(/Dana/)).toBe('? Dana · rate limiter · #api · 4 min ago  Is anyone changing the rate limiter?')
+  expect(await text(/^⚠ turn 9/)).toBe('⚠ turn 9 of this session is held for review: possible-secret. Only you see it.')
   expect(await text(/orders migration Kim/)).toBe('● busy orders migration Kim · #api · #general · Codex')
   expect(await text(/feat\/limits/)).toBe('● idle feat/limits this session · #api · Claude Code')
-  expect(await text(/^2 min !/)).toBe('2 min ! Kim · orders migration in #api  renaming the orders table · 2 replies')
-  expect(await text(/login fix/)).toBe('30 min login fix ended')
-  expect(await text(/^! 2 min/)).toBe('! 2 min Kim · orders migration: renaming the orders table')
-  expect(await text(/^turn 9/)).toContain('held for review')
+  expect(await text(/^2 min ago !/)).toBe('2 min ago ! Kim · orders migration in #api  renaming the orders table · 2 replies')
+  expect(await text(/login fix/)).toBe('30 min ago login fix ended')
+  expect(await text(/^! 2 min/)).toBe('! 2 min ago Kim · orders migration: renaming the orders table')
+  expect(await text(/^turn 9/)).toBe('turn 9 held for review: possible-secret')
+  expect((await ui.find({ type: 'Button', key: 'release-9' }))?.props.label).toBe('release')
   expect(await text(/^a answer/)).toBe(
-    'a answer · g let the agent answer · o open · x later · f for you · r rooms · m memory · s search',
+    'a answer · g let the agent answer · o open · x dismiss · f for you · r rooms · m memory · s search',
   )
-  for (const [key, hotkey] of [['answer', 'a'], ['agent-m7', 'g'], ['open-m7', 'o'], ['later-m7', 'x'], ['jump-rooms', 'r'], ['jump-memory', 'm'], ['jump-search', 's']]) {
+  // the web's order
+  const order = ['for-you', 'activity', 'fire', 'rooms', 'memory', 'search']
+  const drawn = JSON.stringify(await ui.drawn())
+  expect(order.map(section => drawn.indexOf(`"section-${section}"`))).toEqual(
+    [...order.map(section => drawn.indexOf(`"section-${section}"`))].sort((a, b) => a - b),
+  )
+  for (const [key, hotkey] of [['answer', 'a'], ['agent-m7', 'g'], ['open-m7', 'o'], ['dismiss-m7', 'x'], ['jump-rooms', 'r'], ['jump-memory', 'm'], ['jump-search', 's']]) {
     expect((await ui.find({ type: 'Button', key }))?.props).toMatchObject({ hotkey })
   }
 
@@ -393,7 +444,6 @@ test('the pane is one Now view: for you, around the fire, just happened, rooms, 
   for (const section of ['for-you', 'fire', 'activity', 'rooms', 'memory', 'search']) {
     expect(await ui.find({ type: 'Box', key: `section-${section}` })).toBeDefined()
   }
-  await ui.press({ key: 'review-turn:srv-1:9' })
   await ui.press({ key: 'jump-search' })
   await ui.unmount()
 })
@@ -422,7 +472,7 @@ test('the pane shows room history and posts as the person, on every surface', as
     const ui = await $.ui.mount({ ...PANE, surface })
     expect((await ui.find({ type: 'Text', text: /renaming/ }))?.text).toContain('Kim · agent')
     expect((await ui.find({ type: 'Text', text: /Agent Barcamp/ }))?.text).toBe('▲ Agent Barcamp  #api · 4 around the fire')
-    expect(await ui.find({ type: 'Button', text: '#PROJ-319 2' })).toBeDefined()
+    expect(await ui.find({ type: 'Button', text: '#PROJ-319 · 2 here' })).toBeDefined()
     expect((await ui.find({ type: 'Text', text: /^Nothing waits/ }))?.text).toBe('Nothing waits for you.')
     await ui.select({ key: 'post-kind', value: 'question' })
     await ui.input({ key: 'post', text: 'which migration?' })
@@ -439,7 +489,7 @@ test('in the desktop app’s widget the pane is a one-line glance', async ($, on
   await $.command.run({ ...TYPED, args: '' })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, placement: 'widget' } })
   expect((await ui.drawn()).type).toBe('Text')
-  expect((await ui.find({ type: 'Text' }))?.text).toBe('▲ barcamp  #api #PROJ-319 #general  ? 1 for you  memory ✓')
+  expect((await ui.find({ type: 'Text' }))?.text).toBe('▲ barcamp  #api #PROJ-319 #general  ? 1 for you  memory on')
   await ui.unmount()
 })
 
@@ -447,8 +497,9 @@ test('/barcamp memory opens the pane at memory, which says when capture is off',
   const { opened } = world(on, [{ method: 'GET', path: '/v1/status', body: status({ state: 'off' }) }])
 
   const run = await $.command.run({ ...TYPED, args: 'memory' })
-  expect(run.text).toBe('Agent Barcamp pane opened.')
-  expect(opened).toEqual([{ id: 'barcamp', focus: undefined }])
+  // opened with the keyboard, so its keys work at once, and says which
+  expect(run.text).toBe('Agent Barcamp pane opened. Keys: f for you, r rooms, m memory, s search; Esc returns to the prompt.')
+  expect(opened).toEqual([{ id: 'barcamp', focus: true }])
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /Memory capture is not enabled/ })).toBeDefined()
   await ui.unmount()
@@ -466,7 +517,8 @@ test('deleting a turn asks first, and a cancel deletes nothing', async ($, on) =
 
   await $.command.run({ ...TYPED, args: 'memory' })
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect((await ui.find({ type: 'Text', text: /^turn 12/ }))?.text).toContain('waits 1:30')
+  expect((await ui.find({ type: 'Text', text: /^turn 12/ }))?.text).toBe('turn 12 uploads in 1:30')
+  expect((await ui.find({ type: 'Button', key: 'hold-12' }))?.props.label).toBe('keep back')
 
   await ui.press({ key: 'hold-12' })
   await ui.press({ key: 'delete-12' })
@@ -526,10 +578,6 @@ test('/barcamp enrol asks the helper to sign the workstation in', async ($, on) 
   ]
   const { requests } = world(on, routes)
 
-  const usage = await $.command.run({ ...TYPED, args: 'enrol' })
-  expect(usage.text).toContain('/barcamp enrol <server URL>')
-  expect(requests.some(one => one.path === '/v1/enrol')).toBe(false)
-
   const started = await $.command.run({ ...TYPED, args: 'enrol https://barcamp.example.org' })
   expect(started.text).toContain('browser')
   expect(started.text).toContain('https://id.example.org/authorize?client_id=barcamp')
@@ -565,8 +613,177 @@ test('around the fire, busy sessions burn in the ember and idle ones are calm', 
   await $.command.run({ ...TYPED, args: 'online' })
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   const drawn = JSON.stringify(await ui.drawn())
-  expect(drawn).toContain('{"type":"Text","props":{"color":"#E8833A"},"children":["● busy"]}')
+  expect(drawn).toContain('{"type":"Text","props":{"color":"#D06B28"},"children":["● busy"]}')
   expect(drawn).toContain('{"type":"Text","props":{"color":"success"},"children":["● idle"]}')
   expect(await ui.find({ type: 'Text', text: 'f for you · r rooms · m memory · s search' })).toBeDefined()
+  await ui.unmount()
+})
+
+// --- audit fixes ---------------------------------------------------------------
+
+test('a failed sign-in says so with the helper’s reason, not "already signed in"', async ($, on) => {
+  world(on, [
+    {
+      method: 'POST',
+      path: '/v1/enrol',
+      status: 202,
+      body: { state: 'failed', server: 'http://127.0.0.1:1', error: 'reading the sign-in configuration: connection refused' },
+    },
+  ])
+  const run = await $.command.run({ ...TYPED, args: 'enrol http://127.0.0.1:1' })
+  expect(run.text).toBe(
+    'Signing in to http://127.0.0.1:1 failed: reading the sign-in configuration: connection refused. ' +
+      'Check the server URL and try again with /barcamp enrol <server URL>.',
+  )
+})
+
+test('/barcamp enrol without a URL signs in to the configured server, or says how to name one', async ($, on) => {
+  const routes: Route[] = [
+    { method: 'POST', path: '/v1/enrol', status: 400, body: { code: 'no_server', message: 'no server is configured' } },
+  ]
+  const { requests } = world(on, routes)
+  const none = await $.command.run({ ...TYPED, args: 'enrol' })
+  expect(none.text).toContain('sign in with /barcamp enrol <server URL>')
+  expect(requests.find(one => one.path === '/v1/enrol')?.body).toBe('{}')
+
+  routes[0] = { method: 'POST', path: '/v1/enrol', body: { state: 'enrolled', server: 'https://barcamp.example.org' } }
+  const done = await $.command.run({ ...TYPED, args: 'enrol' })
+  expect(done.text).toBe('Signed in to https://barcamp.example.org. This session joins its rooms in a moment.')
+})
+
+test('the session in which the person signs in registers with the helper, and joins its rooms', async ($, on) => {
+  const enrolling: HelperStatus = { connected: false, rooms: [], online: 0, memory: { state: 'off' }, enrolment: { state: 'enrolling' } }
+  const routes: Route[] = [
+    { method: 'POST', path: '/v1/enrol', status: 202, body: { state: 'enrolling', server: 'https://barcamp.example.org' } },
+    { method: 'GET', path: '/v1/status', body: enrolling },
+    { method: 'GET', path: '/v1/sessions/resolve', status: 404, body: { code: 'not_found', message: 'no session' } },
+    { method: 'POST', path: '/v1/sessions', status: 202, body: {} },
+  ]
+  const { requests } = world(on, routes)
+  on('session.cwd', () => ({ value: '/work/api' }))
+  on('session.info', () => ({ value: { transcriptPath: '/home/someone/.claude/projects/w/harness-1.jsonl' } }))
+
+  await $.command.run({ ...TYPED, args: 'enrol https://barcamp.example.org' })
+  const registered = requests.filter(one => one.method === 'POST' && one.path === '/v1/sessions')
+  expect(registered.length).toBe(1)
+  expect(JSON.parse(registered[0]?.body ?? '{}')).toEqual({
+    harness: 'claude-code',
+    harness_session_id: 'harness-1',
+    transcript_path: '/home/someone/.claude/projects/w/harness-1.jsonl',
+    cwd: '/work/api',
+  })
+})
+
+test('right after a start or sign-in the line says connecting, not a failure', async ($, on) => {
+  const routes: Route[] = [{ method: 'GET', path: '/v1/status', body: { ...status({ state: 'ok' }), connected: false } }]
+  const { clock } = world(on, routes)
+
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const ui = await $.ui.mount(STATUS_LINE)
+  expect((await ui.find({ type: 'Text', text: /barcamp/ }))?.text).toBe('△ barcamp  connecting…  memory on')
+  routes[0] = { method: 'GET', path: '/v1/status', body: status({ state: 'ok' }) }
+  await clock.advance(1000)
+  routes[0] = { method: 'GET', path: '/v1/status', body: { ...status({ state: 'ok' }), connected: false } }
+  await clock.advance(1000)
+  expect((await ui.find({ type: 'Text', text: /barcamp/ }))?.text).toBe('△ barcamp  disconnected, retrying  memory on')
+  await ui.unmount()
+})
+
+test('a question to another session of the person offers no g here, and says whom it asks', async ($, on) => {
+  const other: InboxItem = { ...QUESTION, reason: 'unanswered', to_session_id: 'srv-2' }
+  const { clock } = world(on, inboxRoutes([other]))
+
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const ui = await $.ui.mount(BAND)
+  expect((await ui.find({ type: 'Text', text: /Dana/ }))?.text).toContain('unanswered, asks another session of yours')
+  expect(await ui.find({ type: 'Button', key: 'agent' })).toBeUndefined()
+  expect(await ui.find({ type: 'Button', key: 'answer' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a held turn of another session is named, and released from here by its server id', async ($, on) => {
+  const elsewhere: InboxItem = {
+    ...HELD,
+    id: 'turn:srv-7:4',
+    session_id: 'srv-7',
+    turn_seq: 4,
+    rules: ['aws-access-key'],
+    author: { person: 'p0', session_id: 'srv-7', session_name: 'feat/limits' },
+  }
+  const routes: Route[] = [...inboxRoutes([elsewhere]), { method: 'POST', path: '/v1/sessions/srv-7/turns/4/release' }]
+  const { clock, requests, asked } = world(on, routes, ['Release'])
+
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const ui = await $.ui.mount(BAND)
+  expect((await ui.find({ type: 'Text', text: /held for review/ }))?.text).toBe(
+    '⚠ Turn 4 of "feat/limits" is held for review: aws-access-key. Only you see it.',
+  )
+  await ui.press({ key: 'release' })
+  expect(asked[0]).toContain('aws-access-key')
+  expect(requests.some(one => one.method === 'POST' && one.path === '/v1/sessions/srv-7/turns/4/release')).toBe(true)
+  await ui.unmount()
+})
+
+test('a narrow pane puts a question’s buttons under its answer field', async ($, on) => {
+  world(on, inboxRoutes([QUESTION]))
+
+  await $.command.run({ ...TYPED, args: '' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: 60 } })
+  const drawn = JSON.stringify(await ui.drawn())
+  expect(drawn).toContain('"flexWrap":"wrap"')
+  expect((await ui.find({ type: 'Button', key: 'agent-m7' }))?.props.label).toBe('let the agent answer')
+  await ui.unmount()
+})
+
+test('a failed answer gives the reason without a status code', async ($, on) => {
+  const routes = inboxRoutes([QUESTION])
+  routes[2] = { method: 'POST', path: '/v1/messages', status: 403, body: { code: 'forbidden', message: 'you may not post in this room' } }
+  const { clock, toasts } = world(on, routes)
+
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'answer' })
+  await ui.input({ key: 'answer-text', text: 'yes' })
+  expect(toasts.at(-1)).toBe('Answer: you may not post in this room.')
+  await ui.unmount()
+})
+
+test('/barcamp says what it did not understand, and private takes only on or off', async ($, on) => {
+  const { requests } = world(on, [
+    { method: 'GET', path: '/v1/status', body: status({ state: 'ok' }) },
+    { method: 'POST', path: '/v1/sessions/harness-1/private' },
+  ])
+  expect((await $.command.run({ ...TYPED, args: 'stauts' })).text).toMatch(/^Not understood: stauts\.\n\/barcamp \[now/)
+  expect((await $.command.run({ ...TYPED, args: 'private of' })).text).toBe(
+    'Not understood: private of. Use /barcamp private on or /barcamp private off.',
+  )
+  expect(requests.some(one => one.path.endsWith('/private'))).toBe(false)
+  expect((await $.command.run({ ...TYPED, args: 'help' })).text).toContain('ctrl+x tab')
+})
+
+test('without a helper, /barcamp and join say so and what to do', async ($, on) => {
+  world(on, null)
+  for (const args of ['', 'join repo acme/web']) {
+    const run = await $.command.run({ ...TYPED, args })
+    expect(run.text).toContain('The Agent Barcamp helper is not running')
+    expect(run.text).toContain('https://github.com/Agent-Barcamp/agent-barcamp/blob/main/docs/plugins.md#troubleshooting')
+  }
+})
+
+test('the status line leaves direct rooms out', async ($, on) => {
+  const withDirect = status({ state: 'ok' })
+  withDirect.rooms = [...(withDirect.rooms ?? []), { id: 'd', kind: 'direct', key: 'person:dana|session:c33a1a4a', online: 1 }]
+  const { clock } = world(on, [{ method: 'GET', path: '/v1/status', body: withDirect }])
+
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const ui = await $.ui.mount(STATUS_LINE)
+  expect((await ui.find({ type: 'Text', text: /barcamp/ }))?.text).toBe(
+    '▲ barcamp  #api #PROJ-319 #general  ●●●● 4 around the fire  memory on',
+  )
   await ui.unmount()
 })

@@ -84,14 +84,15 @@ func countdown(seconds float64) string {
 func Memory(m api.MemoryStatus, elapsed time.Duration, loc *time.Location) Segment {
 	switch m.State {
 	case api.MemoryPending:
-		return Segment{Text: fmt.Sprintf("↑ turn %s in %s", turnOrUnknown(m.PendingTurn), countdown(float64(m.UploadInSeconds)-elapsed.Seconds())), Color: Muted}
+		return Segment{Text: fmt.Sprintf("↑ turn %s uploads in %s", turnOrUnknown(m.PendingTurn), countdown(float64(m.UploadInSeconds)-elapsed.Seconds())), Color: Muted}
 	case api.MemoryUploading:
 		return Segment{Text: "↑ uploading", Color: Muted}
 	case api.MemoryOK:
 		if m.LastUpload != nil {
 			return Segment{Text: "✓ " + m.LastUpload.In(loc).Format("15:04"), Color: OK}
 		}
-		return Segment{Text: "✓", Color: OK}
+		// nothing uploaded yet: a tick would read as something was
+		return Segment{Text: "on", Color: Muted}
 	case api.MemoryFailed:
 		return Segment{Text: fmt.Sprintf("⚠ %d queued", m.Queued), Color: Error}
 	case api.MemoryQuarantined:
@@ -132,8 +133,15 @@ func seats(online int) string {
 
 // roomNames are the rooms as the line shows them: a repository by the last
 // part of its path unless another joined repository ends the same, the
-// other rooms by their key.
-func roomNames(rooms []api.StatusRoom) []string {
+// other rooms by their key. Direct rooms stay out: their key names two
+// principals, and what waits in them shows as "for you".
+func roomNames(all []api.StatusRoom) []string {
+	rooms := make([]api.StatusRoom, 0, len(all))
+	for _, r := range all {
+		if r.Kind != api.RoomDirect {
+			rooms = append(rooms, r)
+		}
+	}
 	short := func(r api.StatusRoom) string {
 		if r.Kind != api.RoomRepo {
 			return r.Key
@@ -172,7 +180,7 @@ func Segments(s Snapshot, now time.Time, o Options) []Segment {
 	}
 	if s.Reason == ReasonAbsent || s.Status == nil {
 		if s.Reason == ReasonAbsent {
-			return out("helper not running", Muted)
+			return out("helper not running · start a new session", Muted)
 		}
 		return out("helper not answering", Muted)
 	}

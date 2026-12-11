@@ -72,14 +72,17 @@ func forYouColor(segments []Segment) Color {
 	return ""
 }
 
+// The states take the terminal's own sixteen colours, which its theme
+// keeps readable on light and dark backgrounds; fixed colours fell to
+// about 2:1 on white. Only the ember is fixed, dark enough for 3:1 on both.
 func TestANSI(t *testing.T) {
 	segs := []Segment{{Text: "a"}, {Text: "b", Color: Brand, Bold: true}, {Text: "c", Color: Muted}, {Text: "d", Color: Question}}
 	for _, c := range []struct {
 		mode ColorMode
 		want string
 	}{
-		{TrueColor, "a\x1b[1;38;2;232;131;58mb\x1b[0m\x1b[38;2;138;147;166mc\x1b[0m\x1b[38;2;108;143;240md\x1b[0m"},
-		{Color256, "a\x1b[1;38;5;173mb\x1b[0m\x1b[38;5;103mc\x1b[0m\x1b[38;5;69md\x1b[0m"},
+		{TrueColor, "a\x1b[1;38;2;208;107;40mb\x1b[0m\x1b[90mc\x1b[0m\x1b[34md\x1b[0m"},
+		{Color256, "a\x1b[1;38;5;166mb\x1b[0m\x1b[90mc\x1b[0m\x1b[34md\x1b[0m"},
 		{NoColor, "abcd"},
 	} {
 		if got := ANSI(segs, c.mode); got != c.want {
