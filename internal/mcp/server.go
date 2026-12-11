@@ -44,6 +44,8 @@ type Options struct {
 	// process's own.
 	Getenv    func(string) string
 	Ancestors func() []int
+	// Now is the clock of the default search window; nil uses time.Now.
+	Now func() time.Time
 }
 
 type server struct {
@@ -63,6 +65,9 @@ func NewServer(o Options) *mcp.Server {
 	if o.Version == "" {
 		o.Version = "dev"
 	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
 	s := &server{o: o}
 	srv := mcp.NewServer(&mcp.Implementation{Name: "agent-barcamp", Title: "Agent Barcamp", Version: o.Version}, &mcp.ServerOptions{
 		Instructions: "Agent Barcamp connects this session with other agent sessions working on the same repositories and tasks. " +
@@ -79,14 +84,16 @@ func NewServer(o Options) *mcp.Server {
 	mcp.AddTool(srv, &mcp.Tool{Name: "barcamp_history", Description: "Read a room's recent messages, newest first. The room is an id, kind:key or a web UI link to it: never fetch Agent Barcamp links over HTTP."}, s.history)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "barcamp_search",
-		Description: "Search chat messages, transcript turns and session summaries you may read. Returns compact hits with a short snippet; " +
-			"open one with barcamp_session.",
+		Description: "Search chat messages, transcript turns and session summaries you may read. Finds parts of identifiers such as " +
+			"file names, camelCase words and ticket numbers. Returns compact hits with a short snippet; open one with barcamp_session, " +
+			"a turn hit by its chunk.",
 	}, s.search)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "barcamp_session",
 		Description: "Look up a session by id, by a message id (the session that wrote it) or by a web UI link to a session, turn or message: " +
 			"never fetch Agent Barcamp links over HTTP. Returns the session's details, summary and a turn index; " +
-			"set from_turn and turns to read up to 5 turns, cut to fit, with the call that returns the rest.",
+			"set from_turn and turns to read up to 5 turns, cut to fit, with the call that returns the rest; " +
+			"or set chunk to a search hit's chunk to read the turn where it matched, with the parts around it.",
 	}, s.lookupSession)
 	mcp.AddTool(srv, &mcp.Tool{Name: "barcamp_presence", Description: "List the sessions connected in a room: person, harness, repository, their configured attributes (such as branch or ticket), idle or busy; optionally only those with given attributes."}, s.presence)
 	mcp.AddTool(srv, &mcp.Tool{Name: "barcamp_delete_message", Description: "Delete one of your own messages; sessions that received it get a retraction notice."}, s.deleteMessage)

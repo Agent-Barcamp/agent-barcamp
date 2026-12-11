@@ -41,7 +41,8 @@ func (s *stubHelper) Do(_ context.Context, method, path string, _, out any) erro
 func stubTools(t *testing.T, answers map[string]any) (*stubHelper, func(string, any) (string, bool)) {
 	t.Helper()
 	h := &stubHelper{answers: answers}
-	cs := connect(t, Options{Helper: h, Getenv: func(string) string { return "" }, Ancestors: func() []int { return nil }})
+	cs := connect(t, Options{Helper: h, Getenv: func(string) string { return "" }, Ancestors: func() []int { return nil },
+		Now: func() time.Time { return testNow }})
 	return h, func(name string, args any) (string, bool) { return call(t, cs, name, args) }
 }
 
@@ -69,6 +70,9 @@ func untrustedJSON[T any](t *testing.T, text string, v *T) {
 	}
 }
 
+// testNow is the tools' clock in tests.
+var testNow = time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+
 func TestSearchTool(t *testing.T) {
 	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	long := strings.Repeat("lorem ipsum ", 100) + "the **broker** moved " + strings.Repeat("dolor sit ", 100)
@@ -76,11 +80,12 @@ func TestSearchTool(t *testing.T) {
 		"/v1/rooms": []api.Room{{ID: "r1", Kind: api.RoomRepo, Key: "acme/api"}},
 		"/v1/search?harness=codex&limit=5&q=broker&repo=acme%2Fapi&since=2026-11-01T00%3A00%3A00Z": []api.SearchHit{
 			{Type: "message", ID: "m1", SessionID: "s1", RoomID: "r1", Repo: "acme/api", Owner: api.Principal{Person: "bob", DisplayName: "Bob"}, Snippet: "the **broker** moved", At: at, PeerContent: true},
-			{Type: "turn", ID: "t1", SessionID: "s1", Repo: "acme/api", Owner: api.Principal{Person: "bob"}, Snippet: long, At: at, TurnSeq: 3, PeerContent: true},
+			{Type: "turn", ID: "t1", SessionID: "s1", Repo: "acme/api", Owner: api.Principal{Person: "bob"}, Snippet: long, At: at, TurnSeq: 3, PeerContent: true,
+				Chunk: "s1/3/2", Partial: true},
 			{Type: "message", ID: "m2", RoomID: "r-direct", Owner: api.Principal{Person: "carl"}, Snippet: "**broker**\ncreds", At: at},
 		},
-		"/v1/search?limit=10&q=x": []api.SearchHit{},
-		"/v1/search?attribute=ticket%3DPROJ-1&attribute=team%3Dpay&limit=10&q=x": []api.SearchHit{},
+		"/v1/search?limit=10&q=x&since=2026-09-12T00%3A00%3A00Z":                                                []api.SearchHit{},
+		"/v1/search?attribute=ticket%3DPROJ-1&attribute=team%3Dpay&limit=10&q=x&since=2026-09-12T00%3A00%3A00Z": []api.SearchHit{},
 	})
 	must(t, callTool, "barcamp_search", map[string]any{"query": "x", "attributes": []string{"ticket=PROJ-1", "team=pay"}})
 	text := must(t, callTool, "barcamp_search", map[string]any{"query": "broker", "repo": "acme/api", "harness": "codex", "since": "2026-11-01T00:00:00Z", "limit": 5})
@@ -94,7 +99,7 @@ func TestSearchTool(t *testing.T) {
 	}
 	want := []map[string]any{
 		{"type": "message", "id": "m1", "session": "s1", "room": "repo:acme/api", "author": "Bob", "snippet": "the **broker** moved"},
-		{"type": "turn", "session": "s1", "turn_seq": float64(3), "author": "bob", "repo": "acme/api"},
+		{"type": "turn", "session": "s1", "turn_seq": float64(3), "author": "bob", "repo": "acme/api", "chunk": "s1/3/2", "partial": true},
 		{"type": "message", "room": "r-direct", "author": "carl", "snippet": "**broker** creds"},
 	}
 	for i, w := range want {
@@ -111,10 +116,17 @@ func TestSearchTool(t *testing.T) {
 		t.Errorf("long snippet not cut around the match: %q", s)
 	}
 
-	// default limit
-	must(t, callTool, "barcamp_search", map[string]any{"query": "x"})
-	if last := h.calls[len(h.calls)-1]; last != "GET /v1/search?limit=10&q=x" {
+	if strings.Contains(text, "default window") {
+		t.Errorf("window note with since given: %q", text)
+	}
+
+	// default limit and time window, which the answer names
+	text = must(t, callTool, "barcamp_search", map[string]any{"query": "x"})
+	if last := h.calls[len(h.calls)-1]; last != "GET /v1/search?limit=10&q=x&since=2026-09-12T00%3A00%3A00Z" {
 		t.Errorf("default call %s", last)
+	}
+	if !strings.Contains(text, "since 2026-09-12T00:00:00Z (the default window)") {
+		t.Errorf("no window note: %q", text)
 	}
 	for _, c := range []struct {
 		args map[string]any
@@ -150,6 +162,49 @@ func TestPresenceFiltersByAttribute(t *testing.T) {
 	}
 	if text, isErr := callTool("barcamp_presence", map[string]any{"room": "repo:acme/api", "attributes": []string{"=x"}}); !isErr || !strings.Contains(text, "name=value") {
 		t.Fatalf("bad filter = %q %v", text, isErr)
+	}
+}
+
+// TestSearchToolNamesSession checks that a search names the calling
+// session, so that the server leaves searches of private sessions out of
+// its log.
+func TestSearchToolNamesSession(t *testing.T) {
+	h, callTool := stubTools(t, map[string]any{
+		"/v1/sessions/resolve?pids=":                                          api.HelperSession{SessionID: "own1"},
+		"/v1/search?limit=10&q=x&session=own1&until=2026-12-01T00%3A00%3A00Z": []api.SearchHit{},
+	})
+	must(t, callTool, "barcamp_search", map[string]any{"query": "x", "until": "2026-12-01T00:00:00Z"})
+	if last := h.calls[len(h.calls)-1]; !strings.Contains(last, "session=own1") {
+		t.Fatalf("calls %v", h.calls)
+	}
+}
+
+// TestSessionToolChunk checks that a chunk opens its turn just before the
+// match, with tool outputs, and tells the server which hit was opened.
+func TestSessionToolChunk(t *testing.T) {
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	answers := sessionAnswers(at)
+	turns := answers["/v1/sessions/s1/turns?from=2&limit=2"]
+	answers["/v1/sessions/s1/turns?chunk=s1%2F2%2F3&from=2&limit=2"] = turns
+	answers["/v1/sessions/s1/turns?chunk=s1%2F2%2F3%405&from=2&limit=2"] = turns
+	_, callTool := stubTools(t, answers)
+	var got sessionResult
+	untrustedJSON(t, must(t, callTool, "barcamp_session", map[string]any{"chunk": "s1/2/3"}), &got)
+	if len(got.Turns) != 1 || got.Turns[0].TurnSeq != 2 || len(got.Turns[0].Parts) < 2 {
+		t.Fatalf("turns %+v", got.Turns)
+	}
+	if p := got.Turns[0].Parts; p[0].N != 2 || p[0].Kind != "tool_call" || p[1].Text != "SECRET-LOOKING OUTPUT" {
+		t.Fatalf("parts %+v", p)
+	}
+	// a chunk inside a part starts in that part
+	untrustedJSON(t, must(t, callTool, "barcamp_session", map[string]any{"chunk": "s1/2/3@5"}), &got)
+	if p := got.Turns[0].Parts; p[0].N != 3 || p[0].Kind != "tool_output" {
+		t.Fatalf("parts %+v", p)
+	}
+	for _, args := range []map[string]any{{"chunk": "s1/2/3", "session": "s1"}, {"chunk": "s1/2/3", "turns": 2}, {"chunk": "nonsense"}} {
+		if text, isErr := callTool("barcamp_session", args); !isErr {
+			t.Errorf("%v = %q", args, text)
+		}
 	}
 }
 
