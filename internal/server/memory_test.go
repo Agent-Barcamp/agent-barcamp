@@ -314,7 +314,8 @@ func TestSearchSkipsUnreadableRepositories(t *testing.T) {
 	bob := r.client(t, "dev:bob:acme-devs")
 	var hits []api.SearchHit
 	bob.must(http.StatusOK, "GET", "/api/v1/search?q="+url.QueryEscape("signing key"), nil, fresh(&hits))
-	if len(hits) != 3 {
+	// one session shows two turn hits, the second counting the third
+	if len(hits) != 2 || hits[1].MoreInSession != 1 {
 		t.Fatalf("bob's hits %+v", hits)
 	}
 	for i, h := range hits {
@@ -331,7 +332,8 @@ func TestSearchSkipsUnreadableRepositories(t *testing.T) {
 	// Carol pages through her own turns in ranking order.
 	var page []api.SearchHit
 	carol.must(http.StatusOK, "GET", "/api/v1/search?q="+url.QueryEscape("signing key")+"&limit=8", nil, fresh(&page))
-	if len(page) != 8 {
+	// two turn hits per session: her two sessions fill the scan limit
+	if len(page) != 4 {
 		t.Fatalf("carol's hits %+v", page)
 	}
 	for i := 1; i < len(page); i++ {

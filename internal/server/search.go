@@ -64,7 +64,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, id auth.Id
 	}
 	ctx := r.Context()
 	run := &searchRun{s: s, rd: s.reader(ctx, id), id: id, seen: map[string]bool{}, rooms: map[string]bool{},
-		sessions: map[string]bool{}, read: map[string]string{}}
+		sessions: map[string]bool{}, read: map[string]string{}, shown: map[string]int{}, lastTurn: map[string]int{}}
 	query.Own = run.rd.id.Owners()
 	hits, err := run.collect(query, limit, false)
 	relaxed := false
@@ -72,16 +72,15 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, id auth.Id
 		// Too few items match every word: add those that match some.
 		query.TSQuery, query.Clauses = parsed.TSQuery(true), parsed.Clauses()
 		query.After, query.SkipRepos = nil, run.rd.unreadable()
-		var more []api.SearchHit
-		more, err = run.collect(query, limit-len(hits), true)
-		relaxed = len(more) > 0
-		hits = append(hits, more...)
+		_, err = run.collect(query, limit-len(hits), true)
+		relaxed = len(run.hits) > len(hits)
+		hits = run.hits
 	}
 	if err == nil {
 		err = s.Store.Snippets(ctx, parsed, hits)
 	}
 	if err == nil {
-		err = s.nameHitSessions(ctx, hits)
+		err = s.labelHits(ctx, hits)
 	}
 	if err != nil {
 		s.fail(w, r, err)
@@ -107,14 +106,22 @@ type searchRun struct {
 	rooms, sessions map[string]bool
 	// read maps the sessions whose transcripts the hits show to owners.
 	read map[string]string
+	// shown counts the turn hits per session, and lastTurn is the index of
+	// a session's last turn hit, which counts those left out.
+	shown, lastTurn map[string]int
+	hits            []api.SearchHit
 }
+
+// turnsPerSession is how many turn hits of one session a search shows;
+// the last of them counts the session's other matching turns.
+const turnsPerSession = 2
 
 // collect pages through candidates until it has limit readable hits or
 // has scanned the server's scan limit. Later pages skip the repositories
 // found unreadable, so that one busy repository cannot use up the limit.
 func (run *searchRun) collect(query store.SearchQuery, limit int, partial bool) ([]api.SearchHit, error) {
-	var hits []api.SearchHit
-	for scanned := 0; scanned < run.s.searchScan && len(hits) < limit; {
+	start := len(run.hits)
+	for scanned := 0; scanned < run.s.searchScan && len(run.hits)-start < limit; {
 		cands, err := run.s.Store.SearchCandidates(run.rd.ctx, query, run.s.searchPage)
 		if err == nil {
 			err = run.rd.prefetch(candidateRepos(cands))
@@ -136,13 +143,22 @@ func (run *searchRun) collect(query store.SearchQuery, limit int, partial bool) 
 				continue
 			}
 			run.seen[c.Key], run.seen[turn] = true, c.Type == "turn"
+			if c.Type == "turn" && run.shown[c.SessionID] >= turnsPerSession {
+				// near-identical turns of one session must not bury the rest
+				run.hits[run.lastTurn[c.SessionID]].MoreInSession++
+				continue
+			}
 			c.PeerContent = c.Owner.Person != run.id.Person
 			c.Partial = partial
 			if c.Type != "message" && !run.id.Owns(c.Owner.Person) {
 				run.read[c.SessionID] = c.Owner.Person
 			}
-			hits = append(hits, c.SearchHit)
-			if len(hits) == limit {
+			if c.Type == "turn" {
+				run.shown[c.SessionID]++
+				run.lastTurn[c.SessionID] = len(run.hits)
+			}
+			run.hits = append(run.hits, c.SearchHit)
+			if len(run.hits)-start == limit {
 				break
 			}
 		}
@@ -151,7 +167,7 @@ func (run *searchRun) collect(query store.SearchQuery, limit int, partial bool) 
 		}
 		query.After, query.SkipRepos = &cands[len(cands)-1], run.rd.unreadable()
 	}
-	return hits, nil
+	return run.hits[start:], nil
 }
 
 // candidateRepos lists the repositories whose permission decides search

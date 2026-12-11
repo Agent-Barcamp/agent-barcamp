@@ -368,20 +368,31 @@ func (s *Server) withActivity(ctx context.Context, id auth.Identity, rooms []api
 	return nil
 }
 
-// nameHitSessions names the sessions that wrote search hits.
-func (s *Server) nameHitSessions(ctx context.Context, hits []api.SearchHit) error {
-	var ids []string
+// labelHits names the sessions that wrote search hits and their states,
+// and the threads of message hits that are replies.
+func (s *Server) labelHits(ctx context.Context, hits []api.SearchHit) error {
+	var sessions, messages []string
 	for _, h := range hits {
 		if h.SessionID != "" {
-			ids = append(ids, h.SessionID)
+			sessions = append(sessions, h.SessionID)
+		}
+		if h.Type == "message" {
+			messages = append(messages, h.ID)
 		}
 	}
-	if len(ids) == 0 {
+	if len(hits) == 0 {
 		return nil
 	}
-	names, err := s.Store.SessionNames(ctx, ids)
+	labels, err := s.Store.SessionLabels(ctx, sessions)
+	if err != nil {
+		return err
+	}
+	threads, err := s.Store.MessageThreads(ctx, messages)
 	for i, h := range hits {
-		hits[i].Owner.SessionName = names[h.SessionID]
+		hits[i].Owner.SessionName, hits[i].SessionState = labels[h.SessionID].Name, labels[h.SessionID].State
+		if h.Type == "message" {
+			hits[i].ThreadID = threads[h.ID]
+		}
 	}
 	return err
 }

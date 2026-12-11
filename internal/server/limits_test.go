@@ -78,6 +78,13 @@ func TestMessageSizeLimits(t *testing.T) {
 		t.Fatalf("last page: truncated=%v next=%d with %d messages", page.Truncated, page.NextBefore, len(page.Messages))
 	}
 	alice.must(http.StatusBadRequest, "GET", "/api/v1/rooms/"+room.ID+"/messages?format=xml", nil, nil)
+	// after returns only newer messages
+	page = api.MessagePage{}
+	alice.must(http.StatusOK, "GET", "/api/v1/rooms/"+room.ID+"/messages?format=page&after="+strconv.FormatInt(posted[0].Seq, 10)+
+		"&before="+strconv.FormatInt(posted[3].Seq, 10), nil, &page)
+	if len(page.Messages) != 2 || page.Messages[0].ID != posted[2].ID || page.Messages[1].ID != posted[1].ID {
+		t.Fatalf("after: %d messages", len(page.Messages))
+	}
 }
 
 // TestPostRateLimit checks that a session posts at most 20 messages a

@@ -186,6 +186,15 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request, id a
 	if !ok {
 		return
 	}
+	var after int64
+	if v := r.URL.Query().Get("after"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, "bad_request", "after must be a message seq")
+			return
+		}
+		after = n
+	}
 	format := r.URL.Query().Get("format")
 	if format != "" && format != "page" {
 		writeError(w, http.StatusBadRequest, "bad_request", "format must be page or empty")
@@ -200,9 +209,9 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request, id a
 			writeError(w, http.StatusBadRequest, "bad_request", "thread must be a message id")
 			return
 		}
-		msgs, err = s.Store.ListThreadMessages(r.Context(), room.ID, thread, before, limit)
+		msgs, err = s.Store.ListThreadMessages(r.Context(), room.ID, thread, before, after, limit)
 	} else {
-		msgs, err = s.Store.ListMessages(r.Context(), room.ID, before, limit)
+		msgs, err = s.Store.ListMessages(r.Context(), room.ID, before, after, limit)
 	}
 	if err != nil {
 		s.fail(w, r, err)

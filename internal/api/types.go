@@ -421,6 +421,13 @@ type SearchHit struct {
 	// Partial is set when the item matches only some of the query's words:
 	// search adds such hits when too few items match all of them.
 	Partial bool `json:"partial,omitempty"`
+	// ThreadID is the thread root of a message hit that is a reply.
+	ThreadID string `json:"thread_id,omitempty"`
+	// SessionState is the state of the session that wrote the item.
+	SessionState SessionState `json:"session_state,omitempty"`
+	// MoreInSession counts the session's other matching turns that the
+	// search left out, so that one session does not fill the hits.
+	MoreInSession int `json:"more_in_session,omitempty"`
 }
 
 // ChunkID names a search chunk of a turn: "<session id>/<turn_seq>/<part>",

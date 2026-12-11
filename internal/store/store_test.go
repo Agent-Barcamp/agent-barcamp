@@ -274,11 +274,11 @@ func TestMessagesEventsAndDeletion(t *testing.T) {
 		t.Fatalf("unacked after ack %+v", wakes)
 	}
 
-	page, _ := s.ListMessages(ctx, room.ID, 0, 1)
+	page, _ := s.ListMessages(ctx, room.ID, 0, 0, 1)
 	if len(page) != 1 || page[0].ID != m2.ID {
 		t.Fatalf("page 1 %+v", page)
 	}
-	page, _ = s.ListMessages(ctx, room.ID, page[0].Seq, 10)
+	page, _ = s.ListMessages(ctx, room.ID, page[0].Seq, 0, 10)
 	if len(page) != 1 || page[0].ID != m1.ID {
 		t.Fatalf("page 2 %+v", page)
 	}

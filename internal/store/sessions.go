@@ -59,20 +59,44 @@ func (s *Store) GetSession(ctx context.Context, id string) (Session, error) {
 	return getSession(ctx, s.pool, id)
 }
 
-// SessionNames returns the names of sessions as their readers see them,
-// from the attributes visible to readers (api.SessionName).
-func (s *Store) SessionNames(ctx context.Context, ids []string) (map[string]string, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, attributes FROM sessions WHERE id = ANY($1::uuid[])`, ids)
+// SessionLabel is how readers see a session in lists: its name and state.
+type SessionLabel struct {
+	Name  string
+	State api.SessionState
+}
+
+// SessionLabels returns the names of sessions as their readers see them,
+// from the attributes visible to readers (api.SessionName), and their
+// states.
+func (s *Store) SessionLabels(ctx context.Context, ids []string) (map[string]SessionLabel, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id, attributes, state FROM sessions WHERE id = ANY($1::uuid[])`, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]SessionLabel{}
+	var (
+		id    string
+		attrs []api.Attribute
+		state api.SessionState
+	)
+	_, err = pgx.ForEachRow(rows, []any{&id, &attrs, &state}, func() error {
+		out[id] = SessionLabel{Name: api.SessionName(api.ReaderAttributes(attrs), id), State: state}
+		return nil
+	})
+	return out, err
+}
+
+// MessageThreads returns the thread roots of those of the messages that
+// are replies.
+func (s *Store) MessageThreads(ctx context.Context, ids []string) (map[string]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id, thread_id FROM messages WHERE id = ANY($1::uuid[]) AND thread_id IS NOT NULL`, ids)
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]string{}
-	var (
-		id    string
-		attrs []api.Attribute
-	)
-	_, err = pgx.ForEachRow(rows, []any{&id, &attrs}, func() error {
-		out[id] = api.SessionName(api.ReaderAttributes(attrs), id)
+	var id, thread string
+	_, err = pgx.ForEachRow(rows, []any{&id, &thread}, func() error {
+		out[id] = thread
 		return nil
 	})
 	return out, err

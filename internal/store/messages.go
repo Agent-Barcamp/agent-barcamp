@@ -178,10 +178,11 @@ func (s *Store) GetMessage(ctx context.Context, id string) (Message, error) {
 }
 
 // ListMessages returns up to limit messages of a room, newest first, with a
-// seq below before (0 for the newest).
-func (s *Store) ListMessages(ctx context.Context, roomID string, before int64, limit int) ([]Message, error) {
+// seq below before (0 for the newest) and above after.
+func (s *Store) ListMessages(ctx context.Context, roomID string, before, after int64, limit int) ([]Message, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+messageColumns+` FROM messages
-		WHERE room_id = $1 AND retracted_at IS NULL AND ($2 = 0 OR seq < $2) ORDER BY seq DESC LIMIT $3`, roomID, before, limit)
+		WHERE room_id = $1 AND retracted_at IS NULL AND ($2 = 0 OR seq < $2) AND seq > $4 ORDER BY seq DESC LIMIT $3`,
+		roomID, before, limit, after)
 	if err != nil {
 		return nil, err
 	}
