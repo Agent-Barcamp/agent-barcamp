@@ -1,0 +1,424 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/Agent-Barcamp/agent-barcamp/internal/agent"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/transcript"
+)
+
+// Limits of barcamp_history and barcamp_message answers.
+const (
+	// maxHistoryBody is the longest body a history row shows.
+	maxHistoryBody = 2 << 10
+	// maxMessageBody is the longest body barcamp_message shows, which is
+	// the server's body limit: messages from before it are cut.
+	maxMessageBody = api.MaxMessageBody
+)
+
+// historyRow is a message as history and threads show it.
+type historyRow struct {
+	ID       string    `json:"id"`
+	Seq      int64     `json:"seq"`
+	Kind     string    `json:"kind"`
+	Author   string    `json:"author"`
+	Person   string    `json:"person"`
+	Session  string    `json:"session,omitempty"`
+	Thread   string    `json:"thread,omitempty"`
+	Replies  int       `json:"replies,omitempty"`
+	Mentions []string  `json:"mentions,omitempty"`
+	At       time.Time `json:"at"`
+	Body     string    `json:"body"`
+	// CutBytes is how much of the body is not shown.
+	CutBytes int `json:"cut_bytes,omitempty"`
+}
+
+func rowOf(m api.Message, maxBody int) historyRow {
+	r := historyRow{ID: m.ID, Seq: m.Seq, Kind: string(m.Kind), Author: authorName(m.Author), Person: m.Author.Person,
+		Session: m.Author.SessionID, Thread: m.ThreadID, Replies: m.Replies, Mentions: m.Mentions, At: m.CreatedAt}
+	r.Body, r.CutBytes = transcript.Cut(m.Body, maxBody)
+	if m.Truncated && r.CutBytes == 0 {
+		r.CutBytes = -1 // cut by the server, length unknown
+	}
+	return r
+}
+
+// readMessages reads a room's history page; helpers answer format=page
+// with a page, older fakes with a bare list.
+func (s *server) readMessages(ctx context.Context, roomID string, q url.Values) (api.MessagePage, error) {
+	q.Set("format", "page")
+	var raw json.RawMessage
+	if err := s.o.Helper.Do(ctx, http.MethodGet, "/v1/rooms/"+url.PathEscape(roomID)+"/messages?"+q.Encode(), nil, &raw); err != nil {
+		return api.MessagePage{}, err
+	}
+	var page api.MessagePage
+	if strings.HasPrefix(strings.TrimSpace(string(raw)), "[") {
+		return page, json.Unmarshal(raw, &page.Messages)
+	}
+	return page, json.Unmarshal(raw, &page)
+}
+
+// HistoryInput is barcamp_history's input.
+type HistoryInput struct {
+	Room   string `json:"room" jsonschema:"room id, kind:key such as repo:acme/api, #name, or a web UI link to the room or a thread"`
+	Thread string `json:"thread,omitempty" jsonschema:"only this thread: its first message's id"`
+	Before int64  `json:"before,omitempty" jsonschema:"only messages before this seq, to page back"`
+	After  int64  `json:"after,omitempty" jsonschema:"only messages after this seq, to see what is new"`
+	Limit  int    `json:"limit,omitempty" jsonschema:"at most this many messages (default 20, at most 200)"`
+}
+
+func (s *server) history(ctx context.Context, _ *mcp.CallToolRequest, in HistoryInput) (*mcp.CallToolResult, any, error) {
+	room, err := s.resolveRoom(ctx, in.Room)
+	if err != nil {
+		return nil, nil, err
+	}
+	thread := stripTag(in.Thread)
+	if thread == "" {
+		thread = room.Thread
+	}
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	q := url.Values{"limit": {strconv.Itoa(min(limit, 200))}}
+	before := in.Before
+	if before == 0 {
+		before = room.Before
+	}
+	if before > 0 {
+		q.Set("before", strconv.FormatInt(before, 10))
+	}
+	if in.After > 0 {
+		q.Set("after", strconv.FormatInt(in.After, 10))
+	}
+	if thread != "" {
+		q.Set("thread", thread)
+	}
+	page, err := s.readMessages(ctx, room.ID, q)
+	if err != nil {
+		return nil, nil, err
+	}
+	rows := make([]historyRow, 0, len(page.Messages))
+	cut := false
+	for _, m := range page.Messages {
+		r := rowOf(m, maxHistoryBody)
+		cut = cut || r.CutBytes != 0
+		rows = append(rows, r)
+	}
+	head := roomName(room.Room)
+	if thread != "" {
+		head += ", thread " + thread
+	}
+	prefix := "History of " + head + ", newest first.\n"
+	if cut {
+		prefix += "Bodies with cut_bytes are cut: barcamp_message with the id shows a whole message.\n"
+	}
+	text, n, err := fitting(prefix+untrusted, rows)
+	if err != nil {
+		return nil, nil, err
+	}
+	var next int64
+	switch {
+	case n < len(rows):
+		next = rows[n-1].Seq
+		if n == 0 {
+			next = before
+		}
+	case page.Truncated:
+		next = page.NextBefore
+	}
+	if next > 0 {
+		note := fmt.Sprintf("Older messages did not fit: call barcamp_history again with before=%d.\n", next)
+		if text, _, err = fitting(note+prefix+untrusted, rows[:n]); err != nil {
+			return nil, nil, err
+		}
+	}
+	return textResult(text), nil, nil
+}
+
+// MessageInput is barcamp_message's input.
+type MessageInput struct {
+	Message string `json:"message" jsonschema:"message id, [barcamp:msg:<id>] tag, or web UI link to a message or thread"`
+}
+
+type messageResult struct {
+	Room string     `json:"room"`
+	Msg  historyRow `json:"message"`
+	// Answers is the question the message replies to, when it is a reply.
+	Answers *historyRow `json:"in_thread_of,omitempty"`
+	// Thread lists the thread's messages, newest first.
+	Thread []historyRow `json:"thread,omitempty"`
+	Notes  []string     `json:"notes,omitempty"`
+}
+
+func (s *server) message(ctx context.Context, _ *mcp.CallToolRequest, in MessageInput) (*mcp.CallToolResult, any, error) {
+	id := stripTag(in.Message)
+	if isLink(id) {
+		l, err := s.parseLink(ctx, id)
+		if err != nil {
+			return nil, nil, err
+		}
+		switch {
+		case l.Message != "":
+			id = l.Message
+		case l.Thread != "":
+			id = l.Thread
+		case l.Session != "":
+			return nil, nil, errors.New("that is a link to a session: read it with barcamp_session")
+		case l.Page != "":
+			return nil, nil, pageHint(l.Page)
+		default:
+			return nil, nil, errors.New("that is a link to a room: read it with barcamp_history")
+		}
+	}
+	if id == "" {
+		return nil, nil, errors.New("message is empty")
+	}
+	var m api.MessageLookup
+	if err := s.o.Helper.Do(ctx, http.MethodGet, "/v1/messages/"+url.PathEscape(id), nil, &m); err != nil {
+		var le *agent.LocalError
+		if errors.As(err, &le) && le.Status == http.StatusNotFound {
+			return nil, nil, fmt.Errorf("no message %s that you may read: if it is a session id, use barcamp_session", id)
+		}
+		return nil, nil, err
+	}
+	res := messageResult{Room: m.RoomID, Msg: rowOf(m.Message, maxMessageBody)}
+	if m.Room != nil {
+		res.Room = roomName(api.Room{ID: m.Room.ID, Kind: m.Room.Kind, Key: m.Room.Key})
+	}
+	if m.ThreadRoot != nil {
+		r := rowOf(*m.ThreadRoot, maxHistoryBody)
+		res.Answers = &r
+	}
+	root := m.ThreadID
+	if root == "" && m.Replies > 0 {
+		root = m.ID
+	}
+	if root != "" {
+		page, err := s.readMessages(ctx, m.RoomID, url.Values{"thread": {root}, "limit": {"20"}})
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, t := range page.Messages {
+			if t.ID != m.ID && t.ID != root {
+				res.Thread = append(res.Thread, rowOf(t, maxHistoryBody))
+			}
+		}
+		if page.Truncated {
+			res.Notes = append(res.Notes, fmt.Sprintf("The thread has older messages: barcamp_history with thread=%s, before=%d.", root, page.NextBefore))
+		}
+	}
+	if m.Author.SessionID != "" {
+		res.Notes = append(res.Notes, "barcamp_session with message="+m.ID+" shows the session that wrote it and the turn it was posted in.")
+	}
+	if res.Msg.CutBytes != 0 {
+		res.Notes = append(res.Notes, "The body is cut: it was written before the 16 KiB limit.")
+	}
+	for len(res.Thread) > 0 {
+		data, err := json.Marshal(res)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(untrusted)+len(data) <= maxResultBytes {
+			break
+		}
+		res.Thread = res.Thread[:len(res.Thread)-1]
+	}
+	return jsonResult(untrusted, res)
+}
+
+// inboxRow is a question waiting for this session or its person, with
+// the call that answers it, or a held turn.
+type inboxRow struct {
+	ID     string    `json:"id"`
+	Type   string    `json:"type"`
+	Reason string    `json:"reason,omitempty"`
+	At     time.Time `json:"at"`
+	Room   string    `json:"room,omitempty"`
+	Author string    `json:"author,omitempty"`
+	Body   string    `json:"body,omitempty"`
+	// Answer is the barcamp_post call that answers the question.
+	Answer string `json:"answer_with,omitempty"`
+	// Session and Turn name a held turn; Rules what the scan matched.
+	Session string   `json:"session,omitempty"`
+	Turn    int64    `json:"turn,omitempty"`
+	Rules   []string `json:"rules,omitempty"`
+}
+
+// answerCall writes the barcamp_post arguments that answer a question.
+func answerCall(it api.InboxItem) string {
+	room := it.Room.ID
+	if it.Room.Kind != api.RoomDirect {
+		room = string(it.Room.Kind) + ":" + it.Room.Key
+	}
+	call := fmt.Sprintf(`barcamp_post kind=answer, room=%q, thread=%q`, room, it.ThreadID)
+	if it.Author.SessionID != "" && it.Room.Kind != api.RoomDirect {
+		call += fmt.Sprintf(`, mentions=[%q]`, it.Author.SessionID)
+	}
+	return call
+}
+
+func (s *server) inbox(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+	path := "/v1/inbox"
+	if me, err := s.self(ctx); err == nil {
+		path += "?session=" + url.QueryEscape(me.SessionID)
+	}
+	var in api.Inbox
+	if err := s.o.Helper.Do(ctx, http.MethodGet, path, nil, &in); err != nil {
+		return nil, nil, err
+	}
+	rows := []inboxRow{}
+	for _, it := range in.Items {
+		r := inboxRow{ID: it.ID, Type: it.Type, Reason: it.Reason, At: it.CreatedAt, Author: authorName(it.Author)}
+		if it.Type == api.InboxHeldTurn {
+			r.Author, r.Session, r.Turn, r.Rules = "", it.SessionID, it.TurnSeq, it.Rules
+		} else if it.Room != nil {
+			r.Room = roomName(api.Room{ID: it.Room.ID, Kind: it.Room.Kind, Key: it.Room.Key})
+			r.Body, _ = transcript.Cut(it.Body, maxHistoryBody)
+			r.Answer = answerCall(it)
+		}
+		rows = append(rows, r)
+	}
+	prefix := "Nothing waits for this session or its person.\n"
+	if len(rows) > 0 {
+		prefix = "Questions waiting for an answer from this session (reason asked_session) or its person (asked_you, " +
+			"unanswered), newest first; answer with the answer_with call. Held turns are reviewed by the person.\n"
+	}
+	text, n, err := fitting(prefix+untrusted, rows)
+	if err != nil {
+		return nil, nil, err
+	}
+	if n < len(rows) {
+		text, _, err = fitting(fmt.Sprintf("%d older items did not fit.\n", len(rows)-n)+prefix+untrusted, rows[:n])
+	}
+	return textResult(text), nil, err
+}
+
+// confirmKey names the confirmation among a call's input requests.
+const confirmKey = "confirm"
+
+var errNoConfirm = errors.New("this action needs the person's confirmation, which this client cannot ask for: " +
+	"ask the person to do it themselves in the Agent Barcamp web UI")
+
+// confirm asks the person, through the client's elicitation, to confirm
+// an action. It reports whether they accepted. Clients of protocol
+// revisions with multi round-trip requests get the question as an input
+// request: pending is then the result to return, and the client calls
+// again with the answer. A client without elicitation cannot confirm,
+// which refuses the action.
+func confirm(ctx context.Context, req *mcp.CallToolRequest, message string) (ok bool, pending *mcp.CallToolResult, err error) {
+	if req == nil || req.Session == nil {
+		return false, nil, errNoConfirm
+	}
+	if res, done := req.Params.InputResponses[confirmKey].(*mcp.ElicitResult); done {
+		return accepted(res), nil, nil
+	}
+	if p := req.Session.InitializeParams(); p == nil || p.Capabilities == nil || p.Capabilities.Elicitation == nil {
+		return false, nil, errNoConfirm
+	}
+	params := &mcp.ElicitParams{
+		Message: message,
+		RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{
+			"confirm": map[string]any{"type": "boolean", "title": "Confirm", "default": false},
+		}, "required": []string{"confirm"}},
+	}
+	res, err := req.Session.Elicit(ctx, params)
+	if err != nil && strings.Contains(err.Error(), "InputRequests") {
+		// newer revisions take the question as an input request instead
+		return false, &mcp.CallToolResult{InputRequests: mcp.InputRequestMap{confirmKey: params}}, nil
+	}
+	if err != nil {
+		return false, nil, fmt.Errorf("%w (%v)", errNoConfirm, err)
+	}
+	return accepted(res), nil, nil
+}
+
+func accepted(res *mcp.ElicitResult) bool {
+	ok, _ := res.Content["confirm"].(bool)
+	return res.Action == "accept" && ok
+}
+
+// PrivateInput is barcamp_private's input.
+type PrivateInput struct {
+	Private bool `json:"private" jsonschema:"true makes the session private, false public again (asks the person to confirm)"`
+}
+
+func (s *server) private(ctx context.Context, req *mcp.CallToolRequest, in PrivateInput) (*mcp.CallToolResult, any, error) {
+	me, err := s.self(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !in.Private {
+		ok, pending, err := confirm(ctx, req, "Turn transcript capture of this session back on? Its next turns are uploaded to Agent Barcamp "+
+			"and readers of the repository can read and search them.")
+		if err != nil || pending != nil {
+			return pending, nil, err
+		}
+		if !ok {
+			return textResult("The person did not confirm: the session stays private."), nil, nil
+		}
+	}
+	if err := s.o.Helper.Do(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(me.HarnessSessionID)+"/private", api.HelperPrivateRequest{Private: in.Private}, nil); err != nil {
+		return nil, nil, err
+	}
+	if in.Private {
+		return textResult("This session is private: its transcript is not captured. Chat continues." + asNote(me)), nil, nil
+	}
+	return textResult("This session is public again." + asNote(me)), nil, nil
+}
+
+// DeleteMemoryInput is barcamp_delete_memory's input.
+type DeleteMemoryInput struct {
+	What  string `json:"what" jsonschema:"turn, since or session"`
+	Turn  int64  `json:"turn,omitempty" jsonschema:"with what=turn: the turn to delete"`
+	Since string `json:"since,omitempty" jsonschema:"with what=since: delete every turn from this RFC 3339 time on"`
+}
+
+func (s *server) deleteMemory(ctx context.Context, req *mcp.CallToolRequest, in DeleteMemoryInput) (*mcp.CallToolResult, any, error) {
+	me, err := s.self(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	hsid := url.PathEscape(me.HarnessSessionID)
+	var path, what string
+	switch in.What {
+	case "turn":
+		if in.Turn < 1 {
+			return nil, nil, errors.New("turn must be a turn number")
+		}
+		path, what = fmt.Sprintf("/v1/turns/%s/%d", hsid, in.Turn), fmt.Sprintf("turn %d of this session", in.Turn)
+	case "since":
+		at, err := time.Parse(time.RFC3339, in.Since)
+		if err != nil {
+			return nil, nil, errors.New("since must be an RFC 3339 time such as 2026-12-01T00:00:00Z")
+		}
+		path = "/v1/turns/" + hsid + "?since=" + url.QueryEscape(at.Format(time.RFC3339))
+		what = "every turn of this session since " + at.Format(time.RFC3339)
+	case "session":
+		path, what = "/v1/sessions/"+hsid+"/transcript", "this session's whole transcript"
+	default:
+		return nil, nil, errors.New("what must be turn, since or session")
+	}
+	ok, pending, err := confirm(ctx, req, "Delete "+what+" from Agent Barcamp? This cannot be undone.")
+	if err != nil || pending != nil {
+		return pending, nil, err
+	}
+	if !ok {
+		return textResult("The person did not confirm: nothing was deleted."), nil, nil
+	}
+	if err := s.o.Helper.Do(ctx, http.MethodDelete, path, nil, nil); err != nil {
+		return nil, nil, err
+	}
+	return textResult("Deleted " + what + "." + asNote(me)), nil, nil
+}

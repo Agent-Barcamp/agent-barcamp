@@ -18,6 +18,47 @@ func searchPath(q string, extra ...string) string {
 	return "/api/v1/search?" + v.Encode()
 }
 
+// TestSearchDiversifiesSessions checks that many near-identical turns of
+// one session do not bury other items: a session shows at most two turn
+// hits, the last one counting the session's other matching turns, and
+// search hits name the thread of a reply and the state of their session.
+func TestSearchDiversifiesSessions(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	carol := r.client(t, "dev:carol:acme-devs").enrol("desk")
+	sess := carol.register("c1", "acme/api", "rename").Session
+	for i := int64(1); i <= 6; i++ {
+		carol.must(http.StatusNoContent, "PUT", turnPath(sess.ID, i), turnBody(i,
+			te("a", "rename GetUserProfile to FetchUserProfile in handler "+strings.Repeat("FetchUserProfile ", 5))), nil)
+	}
+	room := roomOf(t, carol.register("c2", "acme/api", "main"), api.RoomRepo).ID
+	q := carol.post(api.PostMessageRequest{RoomID: room, Kind: api.KindQuestion, Body: "who renamed it?"})
+	warning := carol.post(api.PostMessageRequest{RoomID: room, ThreadID: q.ID, Kind: api.KindWarning,
+		Body: "FetchUserProfile replaces GetUserProfile; the deprecated alias goes next week"})
+
+	bob := r.client(t, "dev:bob:acme-devs")
+	var hits []api.SearchHit
+	bob.must(http.StatusOK, "GET", searchPath("FetchUserProfile", "limit", "10"), nil, fresh(&hits))
+	turns, more, found := 0, 0, -1
+	for i, h := range hits {
+		if h.SessionID == sess.ID && h.Type == "turn" {
+			turns++
+			more += h.MoreInSession
+			if h.SessionState != api.StateIdle {
+				t.Errorf("hit without session state: %+v", h)
+			}
+		}
+		if h.ID == warning.ID {
+			found = i
+			if h.ThreadID != q.ID {
+				t.Errorf("reply hit thread %q, want %q", h.ThreadID, q.ID)
+			}
+		}
+	}
+	if turns != 2 || more != 4 || found < 0 || found > 2 {
+		t.Fatalf("turn hits %d (more %d), warning at %d: %+v", turns, more, found, hits)
+	}
+}
+
 // TestSearchRelaxesAndCollapses checks that a query whose words no item
 // holds together falls back to items holding some, marked partial, after
 // those holding all; that a turn shows once however many chunks match; and

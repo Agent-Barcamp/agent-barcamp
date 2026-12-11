@@ -219,7 +219,7 @@ func TestListsForMine(t *testing.T) {
 	if msgs, _ := s.ListMessagesByAuthor(ctx, "alice", mine.Seq, 10); len(msgs) != 1 || msgs[0].ID != root.ID {
 		t.Fatalf("page: %+v", msgs)
 	}
-	thread, err := s.ListThreadMessages(ctx, room.ID, root.ID, 0, 10)
+	thread, err := s.ListThreadMessages(ctx, room.ID, root.ID, 0, 0, 10)
 	if err != nil || len(thread) != 2 || thread[0].ID != reply.ID || thread[1].ID != root.ID {
 		t.Fatalf("thread %+v %v", thread, err)
 	}

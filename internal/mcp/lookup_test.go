@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,16 +21,33 @@ import (
 type stubHelper struct {
 	answers map[string]any
 	calls   []string
+	// bodies holds the request bodies of other methods, keyed like
+	// answers: "<method> <path>".
+	bodies map[string]any
 }
 
-func (s *stubHelper) Do(_ context.Context, method, path string, _, out any) error {
+func (s *stubHelper) Do(_ context.Context, method, path string, body, out any) error {
 	s.calls = append(s.calls, method+" "+path)
-	v, ok := s.answers[path]
-	if !ok || method != http.MethodGet {
+	key := path
+	if method != http.MethodGet {
+		key = method + " " + path
+		if s.bodies == nil {
+			s.bodies = map[string]any{}
+		}
+		s.bodies[key] = body
+	}
+	v, ok := s.answers[key]
+	if ok && v == nil {
+		return nil
+	}
+	if !ok {
 		return &agent.LocalError{Status: http.StatusNotFound, Body: api.Error{Code: "not_found", Message: "not found"}}
 	}
 	if err, ok := v.(error); ok {
 		return err
+	}
+	if out == nil {
+		return nil
 	}
 	data, err := json.Marshal(v)
 	if err != nil {
@@ -77,7 +95,7 @@ func TestSearchTool(t *testing.T) {
 	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	long := strings.Repeat("lorem ipsum ", 100) + "the **broker** moved " + strings.Repeat("dolor sit ", 100)
 	h, callTool := stubTools(t, map[string]any{
-		"/v1/rooms": []api.Room{{ID: "r1", Kind: api.RoomRepo, Key: "acme/api"}},
+		"/v1/rooms?scope=all": []api.Room{{ID: "r1", Kind: api.RoomRepo, Key: "acme/api"}},
 		"/v1/search?harness=codex&limit=5&q=broker&repo=acme%2Fapi&since=2026-11-01T00%3A00%3A00Z": []api.SearchHit{
 			{Type: "message", ID: "m1", SessionID: "s1", RoomID: "r1", Repo: "acme/api", Owner: api.Principal{Person: "bob", DisplayName: "Bob"}, Snippet: "the **broker** moved", At: at, PeerContent: true},
 			{Type: "turn", ID: "t1", SessionID: "s1", Repo: "acme/api", Owner: api.Principal{Person: "bob"}, Snippet: long, At: at, TurnSeq: 3, PeerContent: true,
@@ -148,7 +166,7 @@ func TestPresenceFiltersByAttribute(t *testing.T) {
 		return api.Presence{Session: api.Session{ID: id, Attributes: []api.Attribute{{Name: "ticket", Label: "Ticket", Value: ticket}}}}
 	}
 	_, callTool := stubTools(t, map[string]any{
-		"/v1/rooms":             []api.Room{{ID: "r1", Kind: api.RoomRepo, Key: "acme/api"}},
+		"/v1/rooms?scope=all":   []api.Room{{ID: "r1", Kind: api.RoomRepo, Key: "acme/api"}},
 		"/v1/rooms/r1/presence": []api.Presence{session("s1", "PROJ-1"), session("s2", "PROJ-2")},
 	})
 	var rows []api.Presence
@@ -228,7 +246,7 @@ func sessionAnswers(at time.Time) map[string]any {
 	}
 	msgAt := at.Add(time.Minute + 2*time.Second)
 	return map[string]any{
-		"/v1/rooms": []api.Room{{ID: "r1", Kind: api.RoomRepo, Key: "acme/api"}},
+		"/v1/rooms?scope=all": []api.Room{{ID: "r1", Kind: api.RoomRepo, Key: "acme/api"}},
 		"/v1/sessions/s1": api.Session{ID: "s1", Owner: api.Principal{Person: "bob", DisplayName: "Bob"}, Harness: api.HarnessCodex,
 			Repo: "acme/api", Attributes: []api.Attribute{{Name: "branch", Label: "Branch", Value: "main"}}, State: api.StateEnded, StartedAt: at},
 		"/v1/sessions/s1/summary":               api.Summary{SessionID: "s1", Text: "Moved the queue."},
@@ -248,14 +266,15 @@ func TestSessionToolIndex(t *testing.T) {
 	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	_, callTool := stubTools(t, sessionAnswers(at))
 	text := must(t, callTool, "barcamp_session", map[string]any{"session": "s1"})
-	for _, leak := range []string{"Moving it.", "SECRET-LOOKING", "with details"} {
+	// the index shows each turn's outcome, its last assistant text, but no other content
+	for _, leak := range []string{"SECRET-LOOKING", "with details"} {
 		if strings.Contains(text, leak) {
 			t.Fatalf("default answer holds turn content %q: %s", leak, text)
 		}
 	}
 	var got sessionResult
 	untrustedJSON(t, text, &got)
-	if got.Session.ID != "s1" || got.Session.Owner.DisplayName != "Bob" || api.AttributeValue(got.Session.Attributes, "branch") != "main" || got.Summary != "Moved the queue." || !got.Transcript {
+	if got.Session.ID != "s1" || got.Session.Person == "" || !slices.Contains(got.Session.Attributes, "branch=main") || got.Summary != "Moved the queue." || !got.Transcript {
 		t.Fatalf("session = %+v", got)
 	}
 	if len(got.Index) != 4 || len(got.Turns) != 0 || got.Next != nil {
@@ -284,7 +303,7 @@ func TestSessionToolIndex(t *testing.T) {
 		{map[string]any{}, "exactly one"},
 		{map[string]any{"session": "s1", "turns": maxTurns + 1}, "turns"},
 		{map[string]any{"session": "s1", "offset": 2}, "offset"},
-		{map[string]any{"session": "nope"}, "404"},
+		{map[string]any{"session": "nope"}, "no session nope"},
 	} {
 		if text, isErr := callTool("barcamp_session", c.args); !isErr || !strings.Contains(text, c.want) {
 			t.Errorf("%v = %q %v", c.args, text, isErr)
@@ -455,7 +474,8 @@ func TestWebLinks(t *testing.T) {
 	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	answers := sessionAnswers(at)
 	answers["/v1/status"] = api.Status{Server: "https://barcamp.example.org"}
-	answers["/v1/rooms/r1/messages?limit=20"] = []api.Message{{ID: "m1", RoomID: "r1", Body: "the broker moved"}}
+	answers["/v1/rooms/r1/messages?format=page&limit=20"] = []api.Message{{ID: "m1", RoomID: "r1", Body: "the broker moved"}}
+	answers["/v1/rooms/r1/messages?format=page&limit=20&thread=m1"] = api.MessagePage{Messages: []api.Message{{ID: "m1", RoomID: "r1", Body: "the broker moved"}}}
 	h, callTool := stubTools(t, answers)
 	const site = "https://barcamp.example.org"
 	var got sessionResult
@@ -480,7 +500,8 @@ func TestWebLinks(t *testing.T) {
 		{"https://evil.example.com/sessions/s1", "barcamp.example.org"},
 		{site + "/rooms/r1", "barcamp_history"},
 		{site + "/search?q=broker", "barcamp_search"},
-		{site + "/me", "not a link"},
+		{site + "/me", "barcamp_inbox"},
+		{site + "/admin/x", "not a link"},
 	} {
 		if text, isErr := callTool("barcamp_session", map[string]any{"session": c.link}); !isErr || !strings.Contains(text, c.want) {
 			t.Errorf("%s = %q %v", c.link, text, isErr)

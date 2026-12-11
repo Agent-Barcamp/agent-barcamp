@@ -57,9 +57,9 @@ func optionalRead(err error) (bool, error) {
 func (s *server) roomNames(ctx context.Context) map[string]string {
 	var rooms []api.Room
 	names := map[string]string{}
-	if s.o.Helper.Do(ctx, http.MethodGet, "/v1/rooms", nil, &rooms) == nil {
+	if s.o.Helper.Do(ctx, http.MethodGet, "/v1/rooms?scope=all", nil, &rooms) == nil {
 		for _, r := range rooms {
-			names[r.ID] = string(r.Kind) + ":" + r.Key
+			names[r.ID] = roomName(r)
 		}
 	}
 	return names
@@ -76,7 +76,7 @@ func nameOr(names map[string]string, id string) string {
 // and reports how many did.
 func fitting[T any](prefix string, rows []T) (string, int, error) {
 	for n := len(rows); ; n-- {
-		data, err := json.MarshalIndent(rows[:n], "", "  ")
+		data, err := json.Marshal(rows[:n])
 		if err != nil {
 			return "", 0, err
 		}
@@ -92,7 +92,7 @@ type SearchInput struct {
 	Repo  string `json:"repo,omitempty" jsonschema:"only items of this repository (group/project)"`
 	// Attributes filter by the writing session's attributes.
 	Attributes []string `json:"attributes,omitempty" jsonschema:"only items of sessions with all these attributes, each name=value, such as ticket=PROJ-123"`
-	Person     string   `json:"person,omitempty" jsonschema:"only items this person wrote"`
+	Person     string   `json:"person,omitempty" jsonschema:"only items this person wrote: their subject, as a hit's person shows it, not the display name"`
 	Harness    string   `json:"harness,omitempty" jsonschema:"only items of sessions of this harness: claude-code or codex"`
 	Since      string   `json:"since,omitempty" jsonschema:"only items created at or after this RFC 3339 time (default: 90 days ago, unless until is set)"`
 	Until      string   `json:"until,omitempty" jsonschema:"only items created before this RFC 3339 time"`
@@ -108,14 +108,22 @@ type searchRow struct {
 	Chunk   string    `json:"chunk,omitempty"`
 	At      time.Time `json:"at"`
 	Author  string    `json:"author"`
-	Repo    string    `json:"repo,omitempty"`
-	Snippet string    `json:"snippet"`
+	// Person is the author's subject, what the person filter takes.
+	Person string `json:"person"`
+	// State is the state of the writing session: idle and busy sessions
+	// can still be asked.
+	State   api.SessionState `json:"session_state,omitempty"`
+	Thread  string           `json:"thread,omitempty"`
+	Repo    string           `json:"repo,omitempty"`
+	Snippet string           `json:"snippet"`
 	// Partial marks a hit that matches only some of the query's words.
 	Partial bool `json:"partial,omitempty"`
+	// More counts the session's other matching turns left out.
+	More int `json:"more_in_session,omitempty"`
 }
 
-const searchHint = "To read more, open a hit with barcamp_session: a turn hit by chunk (its chunk), a message hit by message (its id), " +
-	"a summary hit by session, which lists the session's turns. Hits with partial=true match only some of the words.\n"
+const searchHint = "Open a turn hit with barcamp_session chunk=<chunk>, a message hit with barcamp_message, a summary hit with " +
+	"barcamp_session session=<session>. partial=true: only some words match; more_in_session: further turns of that session match.\n"
 
 func (s *server) search(ctx context.Context, _ *mcp.CallToolRequest, in SearchInput) (*mcp.CallToolResult, any, error) {
 	if strings.TrimSpace(in.Query) == "" {
@@ -127,6 +135,9 @@ func (s *server) search(ctx context.Context, _ *mcp.CallToolRequest, in SearchIn
 	}
 	if limit < 1 || limit > maxHits {
 		return nil, nil, fmt.Errorf("limit must be between 1 and %d", maxHits)
+	}
+	if in.Harness != "" && in.Harness != string(api.HarnessClaudeCode) && in.Harness != string(api.HarnessCodex) {
+		return nil, nil, fmt.Errorf("harness must be claude-code or codex, not %q", in.Harness)
 	}
 	q := url.Values{"q": {in.Query}, "limit": {strconv.Itoa(limit)}}
 	if _, err := api.ParseAttributeFilters(in.Attributes); err != nil {
@@ -168,14 +179,16 @@ func (s *server) search(ctx context.Context, _ *mcp.CallToolRequest, in SearchIn
 	rows := make([]searchRow, 0, len(hits))
 	for _, h := range hits {
 		row := searchRow{Type: h.Type, ID: h.ID, Session: h.SessionID, TurnSeq: h.TurnSeq, Chunk: h.Chunk, At: h.At,
-			Author: h.Owner.DisplayName, Repo: h.Repo, Snippet: snippet(h.Snippet), Partial: h.Partial}
-		if row.Author == "" {
-			row.Author = h.Owner.Person
-		}
+			Author: authorName(h.Owner), Person: h.Owner.Person, State: h.SessionState, Thread: h.ThreadID, Repo: h.Repo,
+			Snippet: snippet(h.Snippet), Partial: h.Partial, More: h.MoreInSession}
 		if h.RoomID != "" {
 			row.Room = nameOr(names, h.RoomID)
 		}
 		rows = append(rows, row)
+	}
+	if len(rows) == 0 && (in.Person != "" || len(in.Attributes) > 0 || in.Repo != "") {
+		window += "No hits with these filters. person takes a subject (a hit's person field), not a display name; " +
+			"repo takes group/project; try again without a filter to see the values.\n"
 	}
 	prefix := window + searchHint + untrusted
 	text, n, err := fitting(prefix, rows)
@@ -227,6 +240,8 @@ type SessionInput struct {
 	Offset            int    `json:"offset,omitempty" jsonschema:"with turns: skip this many parts of the first turn, to continue a cut answer"`
 	PartOffset        int    `json:"part_offset,omitempty" jsonschema:"with turns: start the first shown part at this byte, to read the rest of a cut part"`
 	IncludeToolOutput bool   `json:"include_tool_output,omitempty" jsonschema:"with turns: also show tool outputs, each cut to 1 KiB"`
+	IncludeToolInput  bool   `json:"include_tool_input,omitempty" jsonschema:"with turns: show tool calls with their whole arguments (such as an edit's old and new text), each cut to 4 KiB, instead of one line"`
+	Tail              bool   `json:"tail,omitempty" jsonschema:"with turns: show the end of cut tool outputs instead of the start (logs fail at the end)"`
 	IncludeSubagents  bool   `json:"include_subagents,omitempty" jsonschema:"with turns: show the parts of subagents instead of one line per subagent"`
 }
 
@@ -239,8 +254,14 @@ func (in *SessionInput) args() string {
 	if in.Offset > 0 {
 		s += fmt.Sprintf(", offset=%d", in.Offset)
 	}
+	if in.PartOffset > 0 {
+		s += fmt.Sprintf(", part_offset=%d", in.PartOffset)
+	}
 	if in.IncludeToolOutput {
 		s += ", include_tool_output=true"
+	}
+	if in.IncludeToolInput {
+		s += ", include_tool_input=true"
 	}
 	if in.IncludeSubagents {
 		s += ", include_subagents=true"
@@ -270,16 +291,43 @@ type partView struct {
 	// follows Text and is not shown.
 	FromByte int `json:"from_byte,omitempty"`
 	CutBytes int `json:"cut_bytes,omitempty"`
+	// Rest is the call that shows the rest of a cut part.
+	Rest *SessionInput `json:"rest,omitempty"`
 }
 
 type turnView struct {
 	TurnSeq            int64      `json:"turn_seq"`
+	Start              time.Time  `json:"start,omitzero"`
 	Parts              []partView `json:"parts"`
 	OmittedToolOutputs int        `json:"omitted_tool_outputs,omitempty"`
 }
 
+// sessionHeader is the part of a session an answer repeats: who, where,
+// what state, and its attributes as name=value.
+type sessionHeader struct {
+	ID         string           `json:"id"`
+	Name       string           `json:"name"`
+	Person     string           `json:"person"`
+	Harness    api.Harness      `json:"harness,omitempty"`
+	Repo       string           `json:"repo,omitempty"`
+	State      api.SessionState `json:"state"`
+	Private    bool             `json:"private,omitempty"`
+	StartedAt  time.Time        `json:"started_at"`
+	EndedAt    *time.Time       `json:"ended_at,omitempty"`
+	Attributes []string         `json:"attributes,omitempty"`
+}
+
+func headerOf(s api.Session) sessionHeader {
+	h := sessionHeader{ID: s.ID, Name: s.SessionName, Person: s.Owner.Person, Harness: s.Harness, Repo: s.Repo, State: s.State,
+		Private: s.Private, StartedAt: s.StartedAt, EndedAt: s.EndedAt}
+	for _, a := range s.Attributes {
+		h.Attributes = append(h.Attributes, a.Name+"="+a.Value)
+	}
+	return h
+}
+
 type sessionResult struct {
-	Session    api.Session          `json:"session"`
+	Session    sessionHeader        `json:"session"`
 	Message    *messageRef          `json:"message,omitempty"`
 	Summary    string               `json:"summary,omitempty"`
 	Transcript bool                 `json:"transcript_readable"`
@@ -290,7 +338,7 @@ type sessionResult struct {
 }
 
 func (r *sessionResult) text() (string, error) {
-	data, err := json.MarshalIndent(r, "", "  ")
+	data, err := json.Marshal(r)
 	return untrusted + string(data), err
 }
 
@@ -315,8 +363,8 @@ func (s *server) lookupSession(ctx context.Context, _ *mcp.CallToolRequest, in S
 	if in.Turns < 0 || in.Turns > maxTurns {
 		return nil, nil, fmt.Errorf("turns must be between 0 and %d", maxTurns)
 	}
-	if in.Turns == 0 && (in.Offset != 0 || in.PartOffset != 0 || in.IncludeToolOutput || in.IncludeSubagents) {
-		return nil, nil, errors.New("offset, part_offset, include_tool_output and include_subagents need turns")
+	if in.Turns == 0 && (in.Offset != 0 || in.PartOffset != 0 || in.IncludeToolOutput || in.IncludeSubagents || in.IncludeToolInput || in.Tail) {
+		return nil, nil, errors.New("offset, part_offset, include_tool_output, include_tool_input, include_subagents and tail need turns")
 	}
 	if in.Offset < 0 || in.PartOffset < 0 || in.FromTurn < 0 {
 		return nil, nil, errors.New("from_turn, offset and part_offset must not be negative")
@@ -331,9 +379,19 @@ func (s *server) lookupSession(ctx context.Context, _ *mcp.CallToolRequest, in S
 		res.Message, id = ref, sessionID
 	}
 	base := "/v1/sessions/" + url.PathEscape(id)
-	if err := s.o.Helper.Do(ctx, http.MethodGet, base, nil, &res.Session); err != nil {
+	var sess api.Session
+	if err := s.o.Helper.Do(ctx, http.MethodGet, base, nil, &sess); err != nil {
+		var le *agent.LocalError
+		if errors.As(err, &le) && le.Status == http.StatusNotFound && in.Message == "" {
+			var m api.Message
+			if s.o.Helper.Do(ctx, http.MethodGet, "/v1/messages/"+url.PathEscape(id), nil, &m) == nil {
+				return nil, nil, fmt.Errorf("%s is a message, not a session: show it with barcamp_message, or its session with message=%s", id, id)
+			}
+			return nil, nil, fmt.Errorf("no session %s that you may read", id)
+		}
 		return nil, nil, err
 	}
+	res.Session = headerOf(sess)
 	var sum api.Summary
 	ok, err := optionalRead(s.o.Helper.Do(ctx, http.MethodGet, base+"/summary", nil, &sum))
 	if err != nil {
@@ -403,7 +461,7 @@ func (s *server) lookupMessage(ctx context.Context, id string) (*messageRef, str
 		return nil, "", err
 	}
 	if m.Author.SessionID == "" {
-		return nil, "", fmt.Errorf("message %s was not written by an agent session but by %s", id, m.Author.Person)
+		return nil, "", fmt.Errorf("message %s was not written by an agent session but by %s as a person: read it with barcamp_message", id, m.Author.Person)
 	}
 	ref := &messageRef{ID: m.ID, Room: nameOr(s.roomNames(ctx), m.RoomID), CreatedAt: m.CreatedAt}
 	var turns []api.Turn
@@ -450,7 +508,7 @@ func (r *sessionResult) content(turns []api.Turn, in SessionInput) {
 	shown := turns[:min(len(turns), in.Turns)]
 	var left leftOut
 	for i, t := range shown {
-		r.Turns = append(r.Turns, turnView{TurnSeq: t.TurnSeq, Parts: []partView{}})
+		r.Turns = append(r.Turns, turnView{TurnSeq: t.TurnSeq, Start: transcript.OutlineOf(t).Start, Parts: []partView{}})
 		v := &r.Turns[len(r.Turns)-1]
 		subagents := map[string]transcript.Subagent{}
 		for _, sa := range transcript.SubagentsOf(t.Entries) {
@@ -472,6 +530,11 @@ func (r *sessionResult) content(turns []api.Turn, in SessionInput) {
 				}
 			}
 			pv, show := r.part(p, n, partOffset, in, &left, lined, subagents)
+			if pv.CutBytes > 0 {
+				rest := pv.FromByte + len(pv.Text)
+				pv.Rest = &SessionInput{Session: r.Session.ID, FromTurn: t.TurnSeq, Turns: 1, Offset: n, PartOffset: rest,
+					IncludeToolOutput: p.Kind == transcript.ToolOutput, IncludeToolInput: p.Kind == transcript.ToolCall}
+			}
 			if !show {
 				if p.Kind == transcript.ToolOutput && !in.IncludeToolOutput && (p.Subagent == "" || in.IncludeSubagents) {
 					v.OmittedToolOutputs++
@@ -482,7 +545,7 @@ func (r *sessionResult) content(turns []api.Turn, in SessionInput) {
 			if !r.fits() {
 				v.Parts = v.Parts[:len(v.Parts)-1]
 				r.Next = &SessionInput{Session: r.Session.ID, FromTurn: t.TurnSeq, Turns: in.Turns - i, Offset: n,
-					IncludeToolOutput: in.IncludeToolOutput, IncludeSubagents: in.IncludeSubagents}
+					IncludeToolOutput: in.IncludeToolOutput, IncludeSubagents: in.IncludeSubagents, IncludeToolInput: in.IncludeToolInput}
 				r.Notes = append(r.Notes, fmt.Sprintf("This answer is full and stops at part %d of turn %d: call barcamp_session with %s for the rest.",
 					n, t.TurnSeq, r.Next.args()))
 				r.notes(left)
@@ -492,7 +555,7 @@ func (r *sessionResult) content(turns []api.Turn, in SessionInput) {
 	}
 	if len(turns) > len(shown) {
 		r.Next = &SessionInput{Session: r.Session.ID, FromTurn: turns[len(shown)].TurnSeq, Turns: in.Turns,
-			IncludeToolOutput: in.IncludeToolOutput, IncludeSubagents: in.IncludeSubagents}
+			IncludeToolOutput: in.IncludeToolOutput, IncludeSubagents: in.IncludeSubagents, IncludeToolInput: in.IncludeToolInput}
 		r.Notes = append(r.Notes, "More turns follow: call barcamp_session with "+r.Next.args()+".")
 	}
 	r.notes(left)
@@ -515,7 +578,7 @@ func (r *sessionResult) part(p transcript.Part, n, partOffset int, in SessionInp
 		return pv, true
 	}
 	switch {
-	case p.Kind == transcript.ToolCall:
+	case p.Kind == transcript.ToolCall && !in.IncludeToolInput && in.Chunk == "":
 		pv.Text = p.Summary()
 	case p.Kind == transcript.ToolOutput && !in.IncludeToolOutput:
 		left.toolOutputs++
@@ -526,9 +589,21 @@ func (r *sessionResult) part(p transcript.Part, n, partOffset int, in SessionInp
 			capBytes = maxOutputBytes
 		}
 		text := p.Text
+		if p.Kind == transcript.ToolCall {
+			text = p.Tool + " " + text
+		}
 		if partOffset > 0 {
 			pv.FromByte = transcript.RuneStart(text, partOffset)
 			text = text[pv.FromByte:]
+		}
+		if in.Tail && p.Kind == transcript.ToolOutput && len(text) > capBytes {
+			// the end of the output, where logs say what failed
+			start := transcript.RuneStart(text, len(text)-capBytes)
+			pv.FromByte += start
+			// a negative cut counts the bytes before the shown end
+			pv.Text, pv.CutBytes = text[start:], -start
+			left.cut = true
+			return pv, true
 		}
 		pv.Text, pv.CutBytes = transcript.Cut(text, capBytes)
 		left.cut = left.cut || pv.CutBytes > 0
@@ -545,6 +620,7 @@ func (r *sessionResult) notes(left leftOut) {
 		r.Notes = append(r.Notes, fmt.Sprintf("%d subagents are shown as one line each (kind subagent): repeat the call with include_subagents=true to see their parts.", left.subagents))
 	}
 	if left.cut {
-		r.Notes = append(r.Notes, "Parts with cut_bytes are cut: the rest of part n of turn t comes with from_turn=t, offset=n, turns=1, part_offset=from_byte plus the bytes of its text.")
+		r.Notes = append(r.Notes, "Parts with cut_bytes are cut: call barcamp_session with the part's rest arguments for the rest. "+
+			"A negative cut_bytes (tail=true) counts the bytes before the shown end.")
 	}
 }

@@ -20,10 +20,10 @@ func collectMessages(rows pgx.Rows, err error) ([]Message, error) {
 // ListThreadMessages returns up to limit messages of a thread in a room
 // (the thread's first message and its replies), newest first, with a seq
 // below before (0 for the newest).
-func (s *Store) ListThreadMessages(ctx context.Context, roomID, threadID string, before int64, limit int) ([]Message, error) {
+func (s *Store) ListThreadMessages(ctx context.Context, roomID, threadID string, before, after int64, limit int) ([]Message, error) {
 	return collectMessages(s.pool.Query(ctx, `SELECT `+messageColumns+` FROM messages
-		WHERE room_id = $1 AND (id = $2 OR thread_id = $2) AND ($3 = 0 OR seq < $3)
-		ORDER BY seq DESC LIMIT $4`, roomID, threadID, before, limit))
+		WHERE room_id = $1 AND (id = $2 OR thread_id = $2) AND ($3 = 0 OR seq < $3) AND seq > $5
+		ORDER BY seq DESC LIMIT $4`, roomID, threadID, before, limit, after))
 }
 
 // ListMessagesByAuthor returns up to limit messages a person or their

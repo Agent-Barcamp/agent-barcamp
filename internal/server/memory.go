@@ -176,6 +176,15 @@ func (s *Server) handleUploadTurn(w http.ResponseWriter, r *http.Request, id aut
 		}
 		keys[e.Key] = true
 	}
+	prefs, err := s.Store.GetPreferences(r.Context(), sess.Owner.Person)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if !prefs.Memory {
+		writeError(w, http.StatusConflict, "memory_off", "the person turned memory off (preferences): no turn of theirs is stored")
+		return
+	}
 	if err := s.redactUpload(r.Context(), req.Entries); err != nil {
 		s.fail(w, r, err)
 		return

@@ -59,20 +59,44 @@ func (s *Store) GetSession(ctx context.Context, id string) (Session, error) {
 	return getSession(ctx, s.pool, id)
 }
 
-// SessionNames returns the names of sessions as their readers see them,
-// from the attributes visible to readers (api.SessionName).
-func (s *Store) SessionNames(ctx context.Context, ids []string) (map[string]string, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, attributes FROM sessions WHERE id = ANY($1::uuid[])`, ids)
+// SessionLabel is how readers see a session in lists: its name and state.
+type SessionLabel struct {
+	Name  string
+	State api.SessionState
+}
+
+// SessionLabels returns the names of sessions as their readers see them,
+// from the attributes visible to readers (api.SessionName), and their
+// states.
+func (s *Store) SessionLabels(ctx context.Context, ids []string) (map[string]SessionLabel, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id, attributes, state FROM sessions WHERE id = ANY($1::uuid[])`, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]SessionLabel{}
+	var (
+		id    string
+		attrs []api.Attribute
+		state api.SessionState
+	)
+	_, err = pgx.ForEachRow(rows, []any{&id, &attrs, &state}, func() error {
+		out[id] = SessionLabel{Name: api.SessionName(api.ReaderAttributes(attrs), id), State: state}
+		return nil
+	})
+	return out, err
+}
+
+// MessageThreads returns the thread roots of those of the messages that
+// are replies.
+func (s *Store) MessageThreads(ctx context.Context, ids []string) (map[string]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id, thread_id FROM messages WHERE id = ANY($1::uuid[]) AND thread_id IS NOT NULL`, ids)
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]string{}
-	var (
-		id    string
-		attrs []api.Attribute
-	)
-	_, err = pgx.ForEachRow(rows, []any{&id, &attrs}, func() error {
-		out[id] = api.SessionName(api.ReaderAttributes(attrs), id)
+	var id, thread string
+	_, err = pgx.ForEachRow(rows, []any{&id, &thread}, func() error {
+		out[id] = thread
 		return nil
 	})
 	return out, err
@@ -87,10 +111,11 @@ type NewSession struct {
 	Attributes       []api.Attribute
 }
 
-// keptAttributes returns the attributes a session keeps: a private session
-// keeps none derived from its transcript.
-func keptAttributes(attrs []api.Attribute, private bool) ([]byte, error) {
-	if private {
+// keptAttributes returns the attributes a session keeps: a private session,
+// and one with a turn held for review, keep none derived from the
+// transcript, so that its name never shows what the turn holds.
+func keptAttributes(attrs []api.Attribute, withoutTranscript bool) ([]byte, error) {
+	if withoutTranscript {
 		attrs = api.WithoutTranscript(attrs)
 	}
 	if attrs == nil {
@@ -123,8 +148,12 @@ func (s *Store) RegisterSession(ctx context.Context, ws Workstation, n NewSessio
 		if out, err = getSession(ctx, tx, id); err != nil {
 			return err
 		}
-		if out.Private {
-			// a revived private session
+		held, err := hasHeldTurn(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if out.Private || held {
+			// a revived private session, or one with a held turn
 			if out, err = updateSession(ctx, tx, out, SessionUpdate{Attributes: &n.Attributes}); err != nil {
 				return err
 			}
@@ -132,6 +161,40 @@ func (s *Store) RegisterSession(ctx context.Context, ws Workstation, n NewSessio
 		return s.presenceEvent(ctx, tx, out)
 	})
 	return out, err
+}
+
+// hasHeldTurn reports whether the server's re-scan holds a turn of the
+// session for review.
+func hasHeldTurn(ctx context.Context, tx pgx.Tx, sessionID string) (bool, error) {
+	var held bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM turns WHERE session_id = $1 AND scan_state = 'hit')`,
+		sessionID).Scan(&held)
+	return held, err
+}
+
+// withholdTranscriptAttributes drops a session's attributes derived from
+// the transcript once a turn of it is held, and tells those who see it.
+func (s *Store) withholdTranscriptAttributes(ctx context.Context, tx pgx.Tx, sessionID string) error {
+	before, err := getSession(ctx, tx, sessionID)
+	if err != nil {
+		return err
+	}
+	kept := api.WithoutTranscript(before.Attributes)
+	if len(kept) == len(before.Attributes) {
+		return nil
+	}
+	data, err := keptAttributes(kept, true)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE sessions SET attributes = $2 WHERE id = $1`, sessionID, data); err != nil {
+		return err
+	}
+	after, err := getSession(ctx, tx, sessionID)
+	if err != nil {
+		return err
+	}
+	return s.presenceEvent(ctx, tx, after)
 }
 
 // SessionUpdate changes a session; nil fields stay. Attributes are
@@ -156,7 +219,11 @@ func updateSession(ctx context.Context, tx pgx.Tx, before Session, upd SessionUp
 	if upd.Attributes != nil {
 		attrs = *upd.Attributes
 	}
-	kept, err := keptAttributes(attrs, private)
+	held, err := hasHeldTurn(ctx, tx, before.ID)
+	if err != nil {
+		return Session{}, err
+	}
+	kept, err := keptAttributes(attrs, private || held)
 	if err != nil {
 		return Session{}, err
 	}

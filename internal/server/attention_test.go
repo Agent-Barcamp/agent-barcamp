@@ -46,6 +46,9 @@ func inboxIDs(in api.Inbox) []string {
 
 func TestInbox(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
+	// questions to sessions reach the person at once here; TestInboxScope
+	// covers the escalation
+	r.srv.escalateAfter = 0
 	alice := r.client(t, "dev:alice:acme-devs")
 	bob := r.client(t, "dev:bob:acme-devs")
 	carol := r.client(t, "dev:carol:acme-devs")
@@ -142,6 +145,7 @@ func TestInboxHeldTurnsAndEvents(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go r.srv.scanLoop(ctx)
+	r.srv.escalateAfter = 0
 
 	alice := r.client(t, "dev:alice:acme-devs").enrol("laptop")
 	bob := r.client(t, "dev:bob:acme-devs").enrol("desk")

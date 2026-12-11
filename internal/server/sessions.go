@@ -44,7 +44,19 @@ func (s *Server) handleRegisterSession(w http.ResponseWriter, r *http.Request, i
 		s.fail(w, r, err)
 		return
 	}
-	refused := s.autoJoin(r.Context(), s.reader(r.Context(), id), sess, req.AutoJoin)
+	prefs, err := s.Store.GetPreferences(r.Context(), id.Person)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var refused []api.RefusedRoom
+	if prefs.Chat {
+		refused = s.autoJoin(r.Context(), s.reader(r.Context(), id), sess, req.AutoJoin)
+	} else {
+		for _, ref := range req.AutoJoin {
+			refused = append(refused, api.RefusedRoom{RoomRef: ref, Code: "chat_off", Reason: chatOffReason})
+		}
+	}
 	stored, err := s.Store.SessionRooms(r.Context(), sess.ID)
 	if err != nil {
 		s.fail(w, r, err)
@@ -55,7 +67,17 @@ func (s *Server) handleRegisterSession(w http.ResponseWriter, r *http.Request, i
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, api.RegisterSessionResponse{Session: sess.Session, Rooms: rooms, Refused: refused})
+	ids := make([]string, len(rooms))
+	for i, room := range rooms {
+		ids[i] = room.ID
+	}
+	warnings, err := s.recentWarnings(r.Context(), ids)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, api.RegisterSessionResponse{Session: sess.Session, Rooms: rooms, Refused: refused,
+		RecentWarnings: warnings, Preferences: apiPreferences(prefs)})
 }
 
 // legacyRegistration maps the request of a helper before 0.5.0, which
@@ -148,8 +170,15 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request, id 
 		s.fail(w, r, err)
 		return
 	}
-	if updated.EndedAt == nil {
-		s.autoJoin(r.Context(), s.reader(r.Context(), id), updated, req.AutoJoin)
+	if updated.EndedAt == nil && len(req.AutoJoin) > 0 {
+		off, err := s.chatOff(r.Context(), id.Person)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if !off {
+			s.autoJoin(r.Context(), s.reader(r.Context(), id), updated, req.AutoJoin)
+		}
 	}
 	writeJSON(w, http.StatusOK, updated.Session)
 }

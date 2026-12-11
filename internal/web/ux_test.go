@@ -70,8 +70,10 @@ func TestHomeNow(t *testing.T) {
 	aSess, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
 	bSess, _ := a.register(bobDev, "b1", "acme/api", "Metrics for rejected requests")
 	_, web := a.register(bobDev, "b2", "acme/web", "Web front end")
+	// a question to alice's session alone stays with the session for ten
+	// minutes; this one also asks alice
 	direct := a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, ToSessionID: aSess.ID, Kind: api.KindQuestion,
-		Body: "Is the limiter **per key**?"})
+		Body: "Is the limiter **per key**?", Mentions: []string{"alice"}})
 	mention := a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, RoomID: room.ID, Kind: api.KindQuestion,
 		Body: "Who owns refill?", Mentions: []string{"alice"}})
 	a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, RoomID: room.ID, Kind: api.KindNote, Body: "Load test is green"})

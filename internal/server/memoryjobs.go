@@ -44,6 +44,7 @@ func (s *Server) StartJobs(ctx context.Context) {
 	}
 	go s.refreshLoop(ctx)
 	go s.indexLoop(ctx)
+	go s.escalateLoop(ctx)
 }
 
 // scanLoop re-scans uploaded turns until ctx ends, woken by uploads and
@@ -89,7 +90,7 @@ func (s *Server) scanOnce(ctx context.Context) (bool, error) {
 		}
 		return true, err
 	}
-	quarantined, err := s.Store.FinishScan(ctx, turn, scan.Rules(findings))
+	quarantined, err := s.Store.FinishScanAt(ctx, turn, scan.Rules(findings), locateFindings(entries, findings))
 	if err != nil {
 		return true, err
 	}

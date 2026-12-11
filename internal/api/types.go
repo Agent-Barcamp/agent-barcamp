@@ -92,6 +92,68 @@ type Room struct {
 	// LastMessageAt is when the room's newest message was written; set in
 	// the room list, which is ordered by it.
 	LastMessageAt *time.Time `json:"last_message_at,omitempty"`
+	// Joined is set in the room list for the caller's rooms: a session of
+	// theirs is a member (or was, in the last JoinedWindow), or they wrote
+	// in the room as a person.
+	Joined bool `json:"joined,omitempty"`
+}
+
+// Preference values.
+const (
+	PreferenceOn  = "on"
+	PreferenceOff = "off"
+)
+
+// Preferences are a person's permanent opt-outs
+// (GET and PUT /api/v1/me/preferences). Memory off: the server stores no
+// turn of the person's sessions. Chat off: the person's sessions join no
+// room, appear in no presence and receive no messages. In a PUT, an empty
+// field keeps its value.
+type Preferences struct {
+	Memory string `json:"memory"`
+	Chat   string `json:"chat"`
+}
+
+// JoinedWindow is how long a room counts as the caller's after their last
+// session in it ended.
+const JoinedWindow = 14 * 24 * time.Hour
+
+// Participant is an open session in a room, as an addressee
+// (GET /api/v1/rooms/{id}/participants).
+type Participant struct {
+	SessionID   string `json:"session_id"`
+	SessionName string `json:"session_name"`
+	Person      string `json:"person"`
+	DisplayName string `json:"display_name,omitempty"`
+	// Online is set when the session was seen in the last 3 minutes.
+	Online bool         `json:"online"`
+	State  SessionState `json:"state"`
+}
+
+// JoinRoomResponse is the answer of POST /api/v1/rooms/join: the room,
+// and its recent warnings for the joining session to catch up on.
+type JoinRoomResponse struct {
+	Room
+	RecentWarnings []Message `json:"recent_warnings,omitempty"`
+}
+
+// Limits of the warnings a starting or joining session catches up on.
+const (
+	// RecentWarningsMax is how many warnings, newest first.
+	RecentWarningsMax = 5
+	// RecentWarningsWindow is how far back.
+	RecentWarningsWindow = 24 * time.Hour
+	// RecentWarningBody is the longest body of such a warning, in bytes;
+	// a longer one is cut and marked truncated.
+	RecentWarningBody = 500
+)
+
+// MessageLookup is the answer of GET /api/v1/messages/{id}: the message,
+// its room, and the root of its thread when it is a reply.
+type MessageLookup struct {
+	Message
+	Room       *RoomLink `json:"room,omitempty"`
+	ThreadRoot *Message  `json:"thread_root,omitempty"`
 }
 
 // MaxUnread caps a room's unread count.
@@ -118,6 +180,22 @@ type Message struct {
 	Replies   int       `json:"replies,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	ExpiresAt time.Time `json:"expires_at"`
+	// Truncated is set when Body is cut: GET /api/v1/messages/{id}
+	// returns the whole message.
+	Truncated bool `json:"truncated,omitempty"`
+}
+
+// MaxMessageBody is the longest message text, in bytes.
+const MaxMessageBody = 16 << 10
+
+// MessagePage is a page of a room's history
+// (GET /api/v1/rooms/{id}/messages?format=page).
+type MessagePage struct {
+	Messages []Message `json:"messages"`
+	// Truncated is set when older messages did not fit; NextBefore is the
+	// before cursor that returns them.
+	Truncated  bool  `json:"truncated,omitempty"`
+	NextBefore int64 `json:"next_before,omitempty"`
 }
 
 // Session is one agent session.
@@ -172,6 +250,13 @@ type RegisterSessionResponse struct {
 	Rooms   []Room  `json:"rooms"`
 	// Refused lists the proposed rooms the server did not join, and why.
 	Refused []RefusedRoom `json:"refused,omitempty"`
+	// RecentWarnings are the newest warnings of the joined rooms from the
+	// last RecentWarningsWindow, at most RecentWarningsMax, newest first,
+	// each body cut to RecentWarningBody bytes.
+	RecentWarnings []Message `json:"recent_warnings,omitempty"`
+	// Preferences are the person's opt-outs, for every workstation to
+	// follow.
+	Preferences *Preferences `json:"preferences,omitempty"`
 }
 
 // RefusedRoom is a proposed room the server did not join.
@@ -336,6 +421,13 @@ type SearchHit struct {
 	// Partial is set when the item matches only some of the query's words:
 	// search adds such hits when too few items match all of them.
 	Partial bool `json:"partial,omitempty"`
+	// ThreadID is the thread root of a message hit that is a reply.
+	ThreadID string `json:"thread_id,omitempty"`
+	// SessionState is the state of the session that wrote the item.
+	SessionState SessionState `json:"session_state,omitempty"`
+	// MoreInSession counts the session's other matching turns that the
+	// search left out, so that one session does not fill the hits.
+	MoreInSession int `json:"more_in_session,omitempty"`
 }
 
 // ChunkID names a search chunk of a turn: "<session id>/<turn_seq>/<part>",
@@ -388,11 +480,29 @@ type Turn struct {
 	Redactions []Redaction `json:"redactions,omitempty"`
 	// Quarantined is set while the server's re-scan holds the turn back;
 	// only the owner sees such a turn. QuarantineRules names what matched.
-	Quarantined     bool      `json:"quarantined"`
-	QuarantineRules []string  `json:"quarantine_rules,omitempty"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
-	ExpiresAt       time.Time `json:"expires_at"`
+	Quarantined     bool     `json:"quarantined"`
+	QuarantineRules []string `json:"quarantine_rules,omitempty"`
+	// Findings say where the re-scan found what it holds the turn for;
+	// only the owner sees them.
+	Findings  []ScanFinding `json:"findings,omitempty"`
+	CreatedAt time.Time     `json:"created_at"`
+	UpdatedAt time.Time     `json:"updated_at"`
+	ExpiresAt time.Time     `json:"expires_at"`
+}
+
+// ScanFinding is where the server's re-scan found a possible secret in a
+// turn, never the secret itself.
+type ScanFinding struct {
+	Rule string `json:"rule"`
+	// EntryKey is the transcript entry that holds it, Line the line in the
+	// entry's content (from 1), Start and End its byte span in the
+	// content. They are unset when the scanner did not say where.
+	EntryKey string `json:"entry_key,omitempty"`
+	Line     int    `json:"line,omitempty"`
+	Start    int    `json:"start,omitempty"`
+	End      int    `json:"end,omitempty"`
+	// Hint is a masked excerpt, the first characters followed by "…".
+	Hint string `json:"hint,omitempty"`
 }
 
 // Covers reports whether at falls within the turn, from its earliest entry
@@ -526,6 +636,26 @@ const (
 	InboxHeldTurn = "held_turn"
 )
 
+// Why an inbox item waits for the caller (InboxItem.Reason).
+const (
+	// ReasonAskedYou: the question asks the caller themselves, in a direct
+	// room with them or by mentioning them.
+	ReasonAskedYou = "asked_you"
+	// ReasonUnanswered: the question asks one of the caller's sessions and
+	// has had no answer for EscalateAfter.
+	ReasonUnanswered = "unanswered"
+	// ReasonAskedSession: the question asks the session that the inbox was
+	// read for (?session=) and is younger than EscalateAfter.
+	ReasonAskedSession = "asked_session"
+	// ReasonHeld: a turn of one of the caller's sessions is held for
+	// review.
+	ReasonHeld = "held"
+)
+
+// EscalateAfter is how long a question that asks one of a person's
+// sessions stays with the sessions before it reaches the person's inbox.
+const EscalateAfter = 10 * time.Minute
+
 // MaxInbox caps the items of an inbox.
 const MaxInbox = 50
 
@@ -537,6 +667,11 @@ type InboxItem struct {
 	ID        string    `json:"id"`
 	Type      string    `json:"type"`
 	CreatedAt time.Time `json:"created_at"`
+	// Reason says why the item waits: ReasonAskedYou, ReasonUnanswered,
+	// ReasonAskedSession or ReasonHeld.
+	Reason string `json:"reason,omitempty"`
+	// DismissedAt is set in the list of dismissed questions.
+	DismissedAt *time.Time `json:"dismissed_at,omitempty"`
 	// Room and ThreadID are set for questions: the thread to answer in is
 	// the question's thread, or the question itself.
 	Room     *RoomLink `json:"room,omitempty"`
@@ -545,10 +680,11 @@ type InboxItem struct {
 	Author      Principal `json:"author"`
 	Body        string    `json:"body,omitempty"`
 	ToSessionID string    `json:"to_session_id,omitempty"`
-	// SessionID, TurnSeq and Rules describe a held turn.
-	SessionID string   `json:"session_id,omitempty"`
-	TurnSeq   int64    `json:"turn_seq,omitempty"`
-	Rules     []string `json:"rules,omitempty"`
+	// SessionID, TurnSeq, Rules and Findings describe a held turn.
+	SessionID string        `json:"session_id,omitempty"`
+	TurnSeq   int64         `json:"turn_seq,omitempty"`
+	Rules     []string      `json:"rules,omitempty"`
+	Findings  []ScanFinding `json:"findings,omitempty"`
 }
 
 // HeldTurnID is the inbox id of a held turn.

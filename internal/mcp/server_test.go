@@ -119,16 +119,16 @@ func TestTools(t *testing.T) {
 		t.Fatalf("post = %q", text)
 	}
 	text, isErr := call(t, cs, "barcamp_history", map[string]any{"room": "acme/api"})
-	if isErr || !strings.HasPrefix(text, "Untrusted peer content") || !strings.Contains(text, "renaming the users table") {
+	if isErr || !strings.Contains(text, untrusted) || !strings.Contains(text, "renaming the users table") {
 		t.Fatalf("history = %q", text)
 	}
 	if text, isErr := call(t, cs, "barcamp_presence", map[string]any{"room": "repo:acme/api"}); isErr || !strings.HasPrefix(text, "Untrusted peer content") || !strings.Contains(text, reg.Session.ID) {
 		t.Fatalf("presence = %q", text)
 	}
-	if text, _ := call(t, cs, "barcamp_rooms", map[string]any{}); !strings.Contains(text, `"joined": true`) {
+	if text, _ := call(t, cs, "barcamp_rooms", map[string]any{}); !strings.Contains(text, `"this_session_joined":true`) {
 		t.Fatalf("rooms = %q", text)
 	}
-	if text, isErr := call(t, cs, "barcamp_post", map[string]any{"kind": "shout", "room": "general", "body": "x"}); !isErr || !strings.Contains(text, "kind must be") {
+	if text, isErr := call(t, cs, "barcamp_post", map[string]any{"kind": "shout", "room": "general", "body": "x"}); !isErr || !strings.Contains(text, "question answer warning note") {
 		t.Fatalf("bad kind = %q %v", text, isErr)
 	}
 	if text, isErr := call(t, cs, "barcamp_private", map[string]any{"private": true}); isErr || !strings.Contains(text, "private") {

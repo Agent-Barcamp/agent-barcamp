@@ -2,8 +2,11 @@ package server
 
 import (
 	"errors"
+	"fmt"
+	"math"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +19,19 @@ import (
 // of a room, leaving out the author's session and sessions with urgency none:
 // direct messages and mentions wake, warnings arrive at the turn boundary.
 func urgencies(room store.Room, members []store.Session, msg store.Message) []api.Delivery {
+	return threadUrgencies("")(room, members, msg)
+}
+
+// threadUrgencies is urgencies for a message in a thread whose root is a
+// question asked by session asker (empty for none): an answer there also
+// wakes the asker.
+func threadUrgencies(asker string) store.DeliveryFunc {
+	return func(room store.Room, members []store.Session, msg store.Message) []api.Delivery {
+		return deliveries(room, members, msg, asker)
+	}
+}
+
+func deliveries(room store.Room, members []store.Session, msg store.Message, asker string) []api.Delivery {
 	var out []api.Delivery
 	for _, m := range members {
 		if m.ID == msg.Author.SessionID {
@@ -25,6 +41,7 @@ func urgencies(room store.Room, members []store.Session, msg store.Message) []ap
 		switch {
 		case room.Kind == api.RoomDirect,
 			msg.ToSessionID == m.ID && (msg.Kind == api.KindQuestion || msg.Kind == api.KindAnswer),
+			msg.Kind == api.KindAnswer && asker == m.ID,
 			slices.Contains(msg.Mentions, m.ID):
 			u = api.UrgencyWake
 		case msg.Kind == api.KindWarning:
@@ -71,8 +88,14 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request, id au
 		writeError(w, http.StatusBadRequest, "bad_request", "kind must be question, answer, warning or note")
 		return
 	}
-	if strings.TrimSpace(req.Body) == "" || len(req.Body) > maxMessageBody {
-		writeError(w, http.StatusBadRequest, "bad_request", "body must be non-empty and at most 64 KiB")
+	if strings.TrimSpace(req.Body) == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "body is empty")
+		return
+	}
+	if len(req.Body) > api.MaxMessageBody {
+		writeError(w, http.StatusRequestEntityTooLarge, "too_large", fmt.Sprintf(
+			"the body has %d bytes, at most 16 KiB (%d bytes) are allowed: shorten it, or post the gist and point to where the rest is",
+			len(req.Body), api.MaxMessageBody))
 		return
 	}
 	if (req.RoomID == "") == (req.ToSessionID == "") {
@@ -96,6 +119,18 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request, id au
 			return
 		}
 		author.SessionID = sess.ID
+		retry, err := s.Store.PostRetryAfter(r.Context(), sess.ID, s.postRate, time.Minute)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if retry > 0 {
+			secs := int(math.Ceil(retry.Seconds()))
+			w.Header().Set("Retry-After", strconv.Itoa(secs))
+			writeError(w, http.StatusTooManyRequests, "rate_limited", fmt.Sprintf(
+				"this session posted %d messages in the last minute, the most it may: retry in %d seconds", s.postRate, secs))
+			return
+		}
 	}
 
 	var room store.Room
@@ -111,19 +146,15 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request, id au
 		}
 	}
 
+	asker := ""
 	if req.ThreadID != "" {
-		badThread := !validID(req.ThreadID)
-		if !badThread {
-			parent, err := s.Store.GetMessage(r.Context(), req.ThreadID)
-			if err != nil && !errors.Is(err, store.ErrNotFound) {
-				s.fail(w, r, err)
-				return
-			}
-			badThread = err != nil || parent.RoomID != room.ID
-		}
-		if badThread {
-			writeError(w, http.StatusBadRequest, "bad_request", "thread_id is not a message of this room")
+		root, ok := s.threadRoot(w, r, room, req)
+		if !ok {
 			return
+		}
+		req.ThreadID = root.ID
+		if root.Kind == api.KindQuestion && root.Author.SessionID != author.SessionID {
+			asker = root.Author.SessionID
 		}
 	}
 
@@ -131,7 +162,7 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request, id au
 		RoomID: room.ID, Author: author, Kind: req.Kind, Body: req.Body, ThreadID: req.ThreadID,
 		Mentions: req.Mentions, ToSessionID: req.ToSessionID, ExpiresAt: s.expiry(room.Kind, time.Now()),
 		IdempotencyKey: key,
-	}, urgencies)
+	}, threadUrgencies(asker))
 	if errors.Is(err, store.ErrRoomClosed) {
 		writeError(w, http.StatusConflict, "room_closed", "the room is closed")
 		return
@@ -144,6 +175,43 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request, id au
 		s.Metrics.messagesPosted.Inc()
 	}
 	writeJSON(w, http.StatusOK, msg.Message)
+}
+
+// threadRoot returns the root of the thread a post replies to: the message
+// thread_id names, or the root of its thread when that message is itself a
+// reply, as threads do not nest. It answers the request itself when it
+// returns false.
+func (s *Server) threadRoot(w http.ResponseWriter, r *http.Request, room store.Room, req api.PostMessageRequest) (store.Message, bool) {
+	var parent store.Message
+	err := store.ErrNotFound
+	if validID(req.ThreadID) {
+		parent, err = s.Store.GetMessage(r.Context(), req.ThreadID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			s.fail(w, r, err)
+			return store.Message{}, false
+		}
+	}
+	if err != nil || parent.RoomID != room.ID {
+		msg := "thread_id is not a message of this room"
+		if req.ToSessionID != "" {
+			msg += ": to answer in a room's thread, post to that room (room_id) and mention the asking session instead of to_session_id"
+		}
+		writeError(w, http.StatusBadRequest, "bad_request", msg)
+		return store.Message{}, false
+	}
+	if parent.ThreadID == "" {
+		return parent, true
+	}
+	root, err := s.Store.GetMessage(r.Context(), parent.ThreadID)
+	if errors.Is(err, store.ErrNotFound) {
+		// the root was deleted: its replies stay one thread
+		root, err = store.Message{Message: api.Message{ID: parent.ThreadID, RoomID: room.ID}}, nil
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return store.Message{}, false
+	}
+	return root, true
 }
 
 // directRoom returns the direct room between the author (their session, or
@@ -169,6 +237,14 @@ func (s *Server) directRoom(w http.ResponseWriter, r *http.Request, id auth.Iden
 	}
 	if sess.ID == author.SessionID {
 		writeError(w, http.StatusBadRequest, "bad_request", "a session cannot message itself")
+		return store.Room{}, false
+	}
+	if off, err := s.chatOff(r.Context(), sess.Owner.Person); err != nil || off {
+		if err != nil {
+			s.fail(w, r, err)
+		} else {
+			writeError(w, http.StatusConflict, "chat_off", "the session's person turned chat off: it receives no messages")
+		}
 		return store.Room{}, false
 	}
 	var room store.Room
@@ -214,7 +290,18 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request, id aut
 		writeError(w, http.StatusNotFound, "not_found", "no such message")
 		return
 	}
-	writeJSON(w, http.StatusOK, msg.Message)
+	out := api.MessageLookup{Message: msg.Message, Room: roomLink(room)}
+	if msg.ThreadID != "" {
+		root, err := s.Store.GetMessage(ctx, msg.ThreadID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			s.fail(w, r, err)
+			return
+		}
+		if err == nil {
+			out.ThreadRoot = &root.Message
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleDeleteMessage(w http.ResponseWriter, r *http.Request, id auth.Identity) {

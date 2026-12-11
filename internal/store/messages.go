@@ -157,6 +157,20 @@ func (s *Store) PostMessage(ctx context.Context, n NewMessage, deliver DeliveryF
 	return out, false, nil
 }
 
+// PostRetryAfter returns how long a session must wait before it may post
+// again when it posted limit messages within window already, and 0 when it
+// may post now.
+func (s *Store) PostRetryAfter(ctx context.Context, sessionID string, limit int, window time.Duration) (time.Duration, error) {
+	var wait *time.Duration
+	err := s.pool.QueryRow(ctx, `SELECT created_at + $3::interval - now() FROM messages
+		WHERE author_session = $1 AND created_at > now() - $3::interval
+		ORDER BY created_at DESC OFFSET $2 - 1 LIMIT 1`, sessionID, limit, window.String()).Scan(&wait)
+	if errors.Is(err, pgx.ErrNoRows) || wait == nil {
+		return 0, nil
+	}
+	return max(*wait, time.Second), err
+}
+
 // GetMessage returns a message.
 func (s *Store) GetMessage(ctx context.Context, id string) (Message, error) {
 	return scanMessage(s.pool.QueryRow(ctx, `SELECT `+messageColumns+` FROM messages
@@ -164,10 +178,11 @@ func (s *Store) GetMessage(ctx context.Context, id string) (Message, error) {
 }
 
 // ListMessages returns up to limit messages of a room, newest first, with a
-// seq below before (0 for the newest).
-func (s *Store) ListMessages(ctx context.Context, roomID string, before int64, limit int) ([]Message, error) {
+// seq below before (0 for the newest) and above after.
+func (s *Store) ListMessages(ctx context.Context, roomID string, before, after int64, limit int) ([]Message, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+messageColumns+` FROM messages
-		WHERE room_id = $1 AND retracted_at IS NULL AND ($2 = 0 OR seq < $2) ORDER BY seq DESC LIMIT $3`, roomID, before, limit)
+		WHERE room_id = $1 AND retracted_at IS NULL AND ($2 = 0 OR seq < $2) AND seq > $4 ORDER BY seq DESC LIMIT $3`,
+		roomID, before, limit, after)
 	if err != nil {
 		return nil, err
 	}

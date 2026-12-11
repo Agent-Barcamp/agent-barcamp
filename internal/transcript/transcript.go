@@ -156,7 +156,13 @@ type Outline struct {
 	// entries.
 	Subagents       int `json:"subagents,omitempty"`
 	SubagentEntries int `json:"subagent_entries,omitempty"`
+	// Outcome is the start of the turn's last assistant text, what it
+	// came to, at most maxOutcome characters on one line.
+	Outcome string `json:"outcome,omitempty"`
 }
+
+// maxOutcome is the longest Outline.Outcome in characters.
+const maxOutcome = 200
 
 // Subagent is one subagent's share of a turn.
 type Subagent struct {
@@ -220,6 +226,8 @@ func OutlineOf(t api.Turn) Outline {
 		switch {
 		case p.Kind == Prompt && p.Subagent == "" && o.Prompt == "":
 			o.Prompt = FirstLine(p.Text, maxPromptLine)
+		case p.Kind == Text && p.Subagent == "":
+			o.Outcome = Ellipsis(strings.Join(strings.Fields(p.Text), " "), maxOutcome)
 		case p.Kind == ToolCall:
 			o.ToolCalls++
 			if strings.HasSuffix(p.Tool, "barcamp_post") {

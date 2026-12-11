@@ -49,7 +49,7 @@ type Turn struct {
 }
 
 const turnColumns = `t.id, t.session_id, t.turn_seq, t.person, t.created_at, t.updated_at, t.entry_keys,
-	t.redactions, t.body, t.body_key, t.scan_state, t.scan_attempts, t.quarantine_rules`
+	t.redactions, t.body, t.body_key, t.scan_state, t.scan_attempts, t.quarantine_rules, t.quarantine_findings`
 
 func scanTurn(row pgx.Row) (Turn, error) {
 	var (
@@ -58,7 +58,7 @@ func scanTurn(row pgx.Row) (Turn, error) {
 		key        *string
 	)
 	err := row.Scan(&t.ID, &t.SessionID, &t.TurnSeq, &t.Owner.Person, &t.CreatedAt, &t.UpdatedAt, &t.EntryKeys,
-		&redactions, &t.body, &key, &t.ScanState, &t.ScanAttempts, &t.QuarantineRules)
+		&redactions, &t.body, &key, &t.ScanState, &t.ScanAttempts, &t.QuarantineRules, &t.Findings)
 	if err != nil {
 		return Turn{}, notFound(err)
 	}
@@ -66,6 +66,9 @@ func scanTurn(row pgx.Row) (Turn, error) {
 	t.Quarantined = t.ScanState == ScanHit
 	if len(t.QuarantineRules) == 0 {
 		t.QuarantineRules = nil
+	}
+	if !t.Quarantined || len(t.Findings) == 0 {
+		t.Findings = nil
 	}
 	if err := json.Unmarshal(redactions, &t.Redactions); err != nil {
 		return Turn{}, err
@@ -419,7 +422,7 @@ func (s *Store) ReleaseTurn(ctx context.Context, sessionID string, turnSeq int64
 		if state != ScanHit {
 			return ErrNotQuarantined
 		}
-		if _, err := tx.Exec(ctx, `UPDATE turns SET scan_state = 'released', quarantine_rules = '{}'
+		if _, err := tx.Exec(ctx, `UPDATE turns SET scan_state = 'released', quarantine_rules = '{}', quarantine_findings = '[]'
 			WHERE session_id = $1 AND turn_seq = $2`, sessionID, turnSeq); err != nil {
 			return err
 		}
@@ -453,19 +456,32 @@ func (s *Store) ClaimScan(ctx context.Context, lease time.Duration) (Turn, bool,
 // turn.quarantined to the owner. It reports whether the turn was
 // quarantined.
 func (s *Store) FinishScan(ctx context.Context, claimed Turn, rules []string) (bool, error) {
+	return s.FinishScanAt(ctx, claimed, rules, nil)
+}
+
+// FinishScanAt is FinishScan with findings that say where the scanner
+// found what it found.
+func (s *Store) FinishScanAt(ctx context.Context, claimed Turn, rules []string, findings []api.ScanFinding) (bool, error) {
 	quarantined := false
 	err := s.tx(ctx, func(tx pgx.Tx) error {
 		state := ScanClean
 		if len(rules) > 0 {
 			state = ScanHit
 		}
-		tag, err := tx.Exec(ctx, `UPDATE turns SET scan_state = $4, quarantine_rules = $5, scan_lease = NULL
+		if findings == nil || state != ScanHit {
+			findings = []api.ScanFinding{}
+		}
+		tag, err := tx.Exec(ctx, `UPDATE turns SET scan_state = $4, quarantine_rules = $5, scan_lease = NULL,
+				quarantine_findings = $7
 			WHERE session_id = $1 AND turn_seq = $2 AND created_at = $3 AND updated_at = $6 AND scan_state = 'pending'`,
-			claimed.SessionID, claimed.TurnSeq, claimed.CreatedAt, state, nonNil(rules), claimed.UpdatedAt)
+			claimed.SessionID, claimed.TurnSeq, claimed.CreatedAt, state, nonNil(rules), claimed.UpdatedAt, findings)
 		if err != nil || tag.RowsAffected() == 0 || state != ScanHit {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM summaries WHERE session_id = $1`, claimed.SessionID); err != nil {
+			return err
+		}
+		if err := s.withholdTranscriptAttributes(ctx, tx, claimed.SessionID); err != nil {
 			return err
 		}
 		quarantined = true

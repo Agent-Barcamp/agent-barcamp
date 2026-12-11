@@ -41,6 +41,8 @@ type InboxItem struct {
 	ID          string       `json:"id"`
 	Type        string       `json:"type"`
 	CreatedAt   time.Time    `json:"created_at"`
+	Reason      string       `json:"reason,omitempty"`
+	DismissedAt *time.Time   `json:"dismissed_at,omitempty"`
 	Room        *InboxRoom   `json:"room,omitempty"`
 	ThreadID    string       `json:"thread_id,omitempty"`
 	Author      *InboxAuthor `json:"author,omitempty"`
@@ -101,55 +103,94 @@ func sessionName(sess *api.Session) string {
 	return sess.ID[:min(len(sess.ID), 8)]
 }
 
+// SetEscalateAfter sets how long a question that asks only one of a
+// person's sessions stays out of the person's inbox, as the real server's
+// ten minutes (api.EscalateAfter) do. The fake's default is 0: such
+// questions reach the inbox at once.
+func (s *Server) SetEscalateAfter(d time.Duration) { s.mu.Lock(); s.escalateAfter = d; s.mu.Unlock() }
+
+// inboxScope selects an inbox as the real server's query parameters do.
+type inboxScope struct {
+	// session lets in every question that asks this session.
+	session string
+	// dismissed lists the dismissed questions instead.
+	dismissed bool
+}
+
+// answeredLocked reports whether a question has an answer after it in its
+// thread by someone other than its asker.
+func (s *Server) answeredLocked(q *api.Message) bool {
+	thread := q.ThreadID
+	if thread == "" {
+		thread = q.ID
+	}
+	for _, m := range s.messages {
+		if m.Kind == api.KindAnswer && m.ThreadID == thread && m.Seq > q.Seq && m.Author.Person != q.Author.Person {
+			return true
+		}
+	}
+	return false
+}
+
 // inboxLocked is person's inbox, newest first.
-func (s *Server) inboxLocked(person string) []InboxItem {
+func (s *Server) inboxLocked(person string, scope inboxScope) []InboxItem {
 	mine := map[string]bool{}
 	for id, sess := range s.sessions {
 		if sess.Owner.Person == person {
 			mine[id] = true
 		}
 	}
-	answered := map[string]bool{}
-	for _, m := range s.messages {
-		if m.Kind == api.KindAnswer && m.ThreadID != "" && m.Author.Person == person {
-			answered[m.ThreadID] = true
-		}
-	}
+	now := time.Now()
 	items := []InboxItem{}
 	for _, m := range s.messages {
 		thread := m.ThreadID
 		if thread == "" {
 			thread = m.ID
 		}
-		if m.Kind != api.KindQuestion || m.Author.Person == person || answered[thread] || s.dismissed[person][m.ID] {
+		dismissedAt, dismissed := s.dismissed[person][m.ID]
+		if m.Kind != api.KindQuestion || m.Author.Person == person || s.answeredLocked(m) || dismissed != scope.dismissed {
 			continue
 		}
 		room := s.rooms[m.RoomID]
+		asks := func(session string) bool {
+			return (room.Kind == api.RoomDirect && s.members[m.RoomID][session]) || slices.Contains(m.Mentions, session)
+		}
 		to := ""
-		for id := range s.members[m.RoomID] {
-			if mine[id] && room.Kind == api.RoomDirect {
+		for id := range mine {
+			if asks(id) {
 				to = id
 			}
 		}
-		for _, id := range m.Mentions {
-			if mine[id] {
-				to = id
-			}
-		}
-		if to == "" && !slices.Contains(m.Mentions, person) {
+		reason := api.ReasonAskedYou
+		switch {
+		case slices.Contains(m.Mentions, person):
+		case to == "":
+			continue
+		case now.Sub(m.CreatedAt) >= s.escalateAfter:
+			reason = api.ReasonUnanswered
+		case scope.session != "" && mine[scope.session] && asks(scope.session):
+			reason = api.ReasonAskedSession
+		default:
 			continue
 		}
 		author := &InboxAuthor{Person: m.Author.Person, DisplayName: m.Author.DisplayName, SessionID: m.Author.SessionID}
 		if sess, ok := s.sessions[m.Author.SessionID]; ok {
 			author.SessionName = sessionName(sess)
 		}
-		items = append(items, InboxItem{
-			ID: m.ID, Type: InboxQuestion, CreatedAt: m.CreatedAt,
+		item := InboxItem{
+			ID: m.ID, Type: InboxQuestion, CreatedAt: m.CreatedAt, Reason: reason,
 			Room:     &InboxRoom{ID: room.ID, Kind: room.Kind, Key: room.Key},
 			ThreadID: thread, Author: author, Body: m.Body, ToSessionID: to,
-		})
+		}
+		if dismissed {
+			item.DismissedAt = &dismissedAt
+		}
+		items = append(items, item)
 	}
 	for key := range s.quarantined {
+		if scope.dismissed {
+			break
+		}
 		sessionID, seqText, _ := strings.Cut(key, "/")
 		id := "turn:" + sessionID + ":" + seqText
 		if !mine[sessionID] {
@@ -157,7 +198,7 @@ func (s *Server) inboxLocked(person string) []InboxItem {
 		}
 		seq, _ := strconv.ParseInt(seqText, 10, 64)
 		items = append(items, InboxItem{
-			ID: id, Type: InboxHeldTurn, CreatedAt: s.heldAt[key],
+			ID: id, Type: InboxHeldTurn, CreatedAt: s.heldAt[key], Reason: api.ReasonHeld,
 			SessionID: sessionID, TurnSeq: seq, Rules: []string{"possible-secret"},
 		})
 	}
@@ -181,7 +222,7 @@ func (s *Server) inboxChangedLocked() {
 		people[ws.person] = true
 	}
 	for person := range people {
-		n := len(s.inboxLocked(person))
+		n := len(s.inboxLocked(person, inboxScope{}))
 		if n == s.inboxCounts[person] {
 			continue
 		}
@@ -197,17 +238,24 @@ func (s *Server) serveInboxLocked(w http.ResponseWriter, r *http.Request, c call
 	switch {
 	case r.Method == "GET" && len(parts) == 2:
 		s.inboxReads++
-		items := s.inboxLocked(c.person)
+		q := r.URL.Query()
+		items := s.inboxLocked(c.person, inboxScope{session: q.Get("session"), dismissed: q.Get("dismissed") == "1"})
 		writeJSON(w, 200, Inbox{Items: items, Count: len(items)})
-	case r.Method == "POST" && len(parts) == 4 && parts[3] == "dismiss":
+	case r.Method == "POST" && len(parts) == 4 && (parts[3] == "dismiss" || parts[3] == "restore"):
 		if strings.HasPrefix(parts[2], "turn:") {
 			writeError(w, 400, "bad_request", "a held turn leaves the inbox when it is released or deleted")
 			return
 		}
 		if s.dismissed[c.person] == nil {
-			s.dismissed[c.person] = map[string]bool{}
+			s.dismissed[c.person] = map[string]time.Time{}
 		}
-		s.dismissed[c.person][parts[2]] = true
+		if parts[3] == "dismiss" {
+			if _, ok := s.dismissed[c.person][parts[2]]; !ok {
+				s.dismissed[c.person][parts[2]] = time.Now().UTC()
+			}
+		} else {
+			delete(s.dismissed[c.person], parts[2])
+		}
 		s.inboxChangedLocked()
 		w.WriteHeader(204)
 	default:
