@@ -666,6 +666,14 @@ func (s *Server) turnLocked(w http.ResponseWriter, r *http.Request, c caller, se
 
 func (s *Server) registerLocked(wsID string, req api.RegisterSessionRequest) (api.RegisterSessionResponse, error) {
 	ws := s.workstations[wsID]
+	// like the server, a workstation registering the same harness session
+	// again revives it under its id
+	for id, sess := range s.sessions {
+		if s.sessionWS[id] == wsID && sess.Harness == req.Harness && sess.HarnessSessionID == req.HarnessSessionID {
+			sess.Repo, sess.Attributes, sess.State, sess.EndedAt = req.Repo, req.Attributes, api.StateIdle, nil
+			return api.RegisterSessionResponse{Session: *sess, Rooms: s.joinAllLocked(sess.ID, req.AutoJoin)}, nil
+		}
+	}
 	sess := &api.Session{
 		ID:               s.id("sess"),
 		Owner:            api.Principal{Person: ws.person},
