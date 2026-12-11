@@ -1,13 +1,17 @@
 package server
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/auth"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/blob"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/providers"
@@ -45,6 +49,10 @@ type Config struct {
 	// KubernetesAPI is the API server that reviews service-account tokens;
 	// empty uses the in-cluster address.
 	KubernetesAPI string
+
+	// SessionConfig is the JSON file of the organization's session
+	// attributes and room rules that helpers fetch; empty publishes none.
+	SessionConfig string
 
 	OperatorsGroup string
 	AdminsGroup    string
@@ -167,6 +175,7 @@ func NewFlagSet(cfg *Config) *flag.FlagSet {
 	fs.StringVar(&cfg.ServiceAccountAudience, "service-account-audience", auth.DefaultServiceAccountAudience, "audience in-cluster agents' projected tokens must carry")
 	fs.StringVar(&cfg.KubernetesAPI, "kubernetes-api", "", "Kubernetes API server for TokenReview; empty uses the in-cluster address")
 
+	fs.StringVar(&cfg.SessionConfig, "session-config", "", "JSON file of the session attributes and room rules published to helpers; empty publishes none")
 	fs.StringVar(&cfg.OperatorsGroup, "operators-group", "", "group that reads every task room and the general room")
 	fs.StringVar(&cfg.AdminsGroup, "admins-group", "", "group that may delete anything and revoke any workstation")
 	fs.StringVar(&cfg.GeneralRoom, "general-room", "general", "name of the general room")
@@ -297,6 +306,31 @@ func (c *Config) ServiceAccounts() (auth.ServiceAccountReviewer, error) {
 	return auth.NewTokenReview(auth.TokenReviewConfig{
 		APIServer: c.KubernetesAPI, Audience: c.ServiceAccountAudience, Services: services,
 	})
+}
+
+// LoadSessionConfig reads the session configuration published to helpers;
+// the zero configuration when none is configured. It refuses unknown
+// fields and every source that is not a built-in derivation, because the
+// server must never make a helper run a command or read a variable or
+// file.
+func (c *Config) LoadSessionConfig() (api.SessionConfig, error) {
+	var out api.SessionConfig
+	if c.SessionConfig == "" {
+		return out, nil
+	}
+	data, err := os.ReadFile(c.SessionConfig)
+	if err != nil {
+		return out, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&out); err != nil {
+		return out, fmt.Errorf("%s: %w", c.SessionConfig, err)
+	}
+	if err := out.Validate(); err != nil {
+		return out, fmt.Errorf("%s: %w", c.SessionConfig, err)
+	}
+	return out, nil
 }
 
 // Memory builds the configured object storage, scanner and summarizer;

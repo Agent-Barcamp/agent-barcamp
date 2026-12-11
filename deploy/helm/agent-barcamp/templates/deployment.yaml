@@ -173,6 +173,10 @@ spec:
                   name: {{ required "tasks.jira.tokenSecret.name is required" .Values.tasks.jira.tokenSecret.name }}
                   key: {{ .Values.tasks.jira.tokenSecret.key }}
             {{- end }}
+            {{- if .Values.sessionConfig }}
+            - name: BARCAMP_SESSION_CONFIG
+              value: /etc/agent-barcamp/session.json
+            {{- end }}
             {{- if include "agent-barcamp.inClusterAgents" . }}
             - name: BARCAMP_SERVICES_CONFIG
               value: /etc/agent-barcamp/services.json

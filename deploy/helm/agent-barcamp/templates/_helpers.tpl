@@ -32,7 +32,7 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 
 {{/* Whether the server's ConfigMap has anything to hold. */}}
 {{- define "agent-barcamp.serverConfigMap" -}}
-{{- if or (eq .Values.access.provider "static") (include "agent-barcamp.inClusterAgents" .) }}true{{ end -}}
+{{- if or (eq .Values.access.provider "static") (include "agent-barcamp.inClusterAgents" .) .Values.sessionConfig }}true{{ end -}}
 {{- end -}}
 
 {{/* The services file: the configured services plus the connector's. */}}

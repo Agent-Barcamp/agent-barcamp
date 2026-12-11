@@ -3,6 +3,7 @@ package capture
 import (
 	"encoding/json"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -125,8 +126,19 @@ func codexEntry(r codexRecord, o Options) Entry {
 			}
 		case "function_call":
 			e.Role, e.Content = "assistant", "Tool call "+p.Name+": "+truncate(p.Arguments, limit)
+			if p.Name == "apply_patch" {
+				var args struct {
+					Input string `json:"input"`
+				}
+				if json.Unmarshal([]byte(p.Arguments), &args) == nil {
+					e.Paths = patchPaths(args.Input)
+				}
+			}
 		case "custom_tool_call":
 			e.Role, e.Content = "assistant", "Tool call "+p.Name+": "+truncate(p.Input, limit)
+			if p.Name == "apply_patch" {
+				e.Paths = patchPaths(p.Input)
+			}
 		case "local_shell_call":
 			if p.Action != nil {
 				e.Role, e.Content = "assistant", "Tool call shell: "+truncate(strings.Join(p.Action.Command, " "), limit)
@@ -145,6 +157,18 @@ func codexEntry(r codexRecord, o Options) Entry {
 		}
 	}
 	return e
+}
+
+// patchFile matches the file headers of Codex's apply_patch format.
+var patchFile = regexp.MustCompile(`(?m)^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$`)
+
+// patchPaths returns the files an apply_patch input changes.
+func patchPaths(patch string) []string {
+	var out []string
+	for _, m := range patchFile.FindAllStringSubmatch(patch, -1) {
+		out = append(out, m[1])
+	}
+	return out
 }
 
 // CodexFile returns the file that holds a rollout now: the rollout itself,

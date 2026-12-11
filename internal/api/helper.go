@@ -58,8 +58,7 @@ type HelperSession struct {
 	HarnessSessionID string       `json:"harness_session_id"`
 	SessionID        string       `json:"session_id,omitempty"`
 	Repo             string       `json:"repo,omitempty"`
-	Branch           string       `json:"branch,omitempty"`
-	Ticket           string       `json:"ticket,omitempty"`
+	Attributes       []Attribute  `json:"attributes"`
 	State            SessionState `json:"state"`
 	Private          bool         `json:"private"`
 	// Ambiguous is set when the caller's process runs several sessions and

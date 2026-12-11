@@ -24,7 +24,13 @@ type claudeRecord struct {
 	IsMeta           bool            `json:"isMeta"`
 	IsCompactSummary bool            `json:"isCompactSummary"`
 	Content          json.RawMessage `json:"content"`
-	Message          *struct {
+	// AITitle, CustomTitle and Summary are the session titles of
+	// "ai-title", "custom-title" and "summary" records, which carry no
+	// uuid; see claudeTitle.
+	AITitle     string `json:"aiTitle"`
+	CustomTitle string `json:"customTitle"`
+	Summary     string `json:"summary"`
+	Message     *struct {
 		Role    string          `json:"role"`
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
@@ -148,6 +154,9 @@ func claudeEntry(r claudeRecord, o Options) Entry {
 			}
 		case "tool_use":
 			parts = append(parts, "Tool call "+b.Name+": "+truncate(compactJSON(b.Input), limit))
+			if p := claudeEditedPath(b); p != "" {
+				e.Paths = append(e.Paths, p)
+			}
 		case "tool_result":
 			prefix := "Tool result: "
 			if b.IsError {
@@ -168,6 +177,43 @@ func claudeEntry(r claudeRecord, o Options) Entry {
 	}
 	e.Start = r.Type == "user" && text && !tool && !r.IsCompactSummary && !isPeer(e.Content)
 	return e
+}
+
+// claudeEditedPath returns the file a tool call edits, or "".
+func claudeEditedPath(b claudeBlock) string {
+	switch b.Name {
+	case "Edit", "MultiEdit", "Write", "NotebookEdit":
+	default:
+		return ""
+	}
+	var in struct {
+		FilePath     string `json:"file_path"`
+		NotebookPath string `json:"notebook_path"`
+	}
+	if json.Unmarshal(b.Input, &in) != nil {
+		return ""
+	}
+	if in.FilePath != "" {
+		return in.FilePath
+	}
+	return in.NotebookPath
+}
+
+// setClaudeTitle records the session title a record sets. Current Claude
+// Code writes its generated title as {"type": "ai-title", "aiTitle": ...};
+// "custom-title" records hold a title the person chose with /rename, which
+// wins over generated ones, and "summary" records are what older releases
+// wrote instead of "ai-title". Neither of the last two shows up in recent
+// transcripts, but both are cheap to keep for transcripts that have them.
+func setClaudeTitle(cur *Cursor, r claudeRecord) {
+	switch {
+	case r.Type == "ai-title" && r.AITitle != "":
+		cur.Title = r.AITitle
+	case r.Type == "summary" && r.Summary != "":
+		cur.Title = r.Summary
+	case r.Type == "custom-title" && r.CustomTitle != "":
+		cur.CustomTitle = r.CustomTitle
+	}
 }
 
 // claudeFiles returns the set-aside copies of a transcript, oldest first,
@@ -201,7 +247,13 @@ func ReadClaude(path string, cur *Cursor, o Options) ([]Entry, error) {
 		var out []Entry
 		err := scanFile(file, cur.file(file), claudeKey, func(l line) {
 			var r claudeRecord
-			if json.Unmarshal(trimLine(l.data), &r) != nil || r.UUID == "" || cur.Seen[r.UUID] {
+			if json.Unmarshal(trimLine(l.data), &r) != nil {
+				return
+			}
+			if sub == "" {
+				setClaudeTitle(cur, r)
+			}
+			if r.UUID == "" || cur.Seen[r.UUID] {
 				return
 			}
 			cur.Seen[r.UUID] = true

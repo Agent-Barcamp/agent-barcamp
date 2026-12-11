@@ -524,7 +524,7 @@ func TestStatusAndResolve(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = h.local.Do(context.Background(), "GET", "/v1/status?harness_session_id=s1", nil, &st)
-	if len(st.Rooms) != 2 || st.Rooms[0].Key != "acme/web" {
+	if len(st.Rooms) != 2 || st.Rooms[1].Key != "acme/web" {
 		t.Fatalf("rooms after join = %+v", st.Rooms)
 	}
 	var m api.Message

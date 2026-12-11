@@ -109,13 +109,10 @@ func Segments(s Snapshot, now time.Time, loc *time.Location) []Segment {
 	if !st.Connected {
 		return append([]Segment{head, {Text: "○", Color: Red}, {Text: " disconnected", Color: Red}}, memory...)
 	}
+	// the helper orders the rooms as configured
 	var keys []string
-	for _, kind := range []api.RoomKind{api.RoomRepo, api.RoomTask, api.RoomGeneral} {
-		for _, r := range st.Rooms {
-			if r.Kind == kind {
-				keys = append(keys, r.Key)
-			}
-		}
+	for _, r := range st.Rooms {
+		keys = append(keys, r.Key)
 	}
 	rooms := "no rooms"
 	if len(keys) > 0 {

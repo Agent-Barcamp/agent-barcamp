@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -21,16 +22,19 @@ func (s Session) Presence() api.Presence {
 	return api.Presence{Session: s.Session, LastSeen: s.LastSeen}
 }
 
-const sessionColumns = `s.id, s.person, s.display_name, s.workstation_id, w.name, s.harness, s.harness_session_id,
-	s.repo, s.branch, s.ticket, s.state, s.private, s.started_at, s.ended_at, s.last_seen_at`
+const sessionColumns = `s.id, s.person, s.display_name, s.workstation_id, s.harness, s.harness_session_id,
+	s.repo, s.attributes, s.state, s.private, s.started_at, s.ended_at, s.last_seen_at`
 
-const sessionFrom = ` FROM sessions s JOIN workstations w ON w.id = s.workstation_id`
+const sessionFrom = ` FROM sessions s`
 
 func scanSession(row pgx.Row) (Session, error) {
 	var s Session
-	err := row.Scan(&s.ID, &s.Owner.Person, &s.Owner.DisplayName, &s.WorkstationID, &s.Workstation,
-		&s.Harness, &s.HarnessSessionID, &s.Repo, &s.Branch, &s.Ticket, &s.State, &s.Private,
+	err := row.Scan(&s.ID, &s.Owner.Person, &s.Owner.DisplayName, &s.WorkstationID,
+		&s.Harness, &s.HarnessSessionID, &s.Repo, &s.Attributes, &s.State, &s.Private,
 		&s.StartedAt, &s.EndedAt, &s.LastSeen)
+	if s.Attributes == nil {
+		s.Attributes = []api.Attribute{}
+	}
 	return s, notFound(err)
 }
 
@@ -43,58 +47,111 @@ func (s *Store) GetSession(ctx context.Context, id string) (Session, error) {
 	return getSession(ctx, s.pool, id)
 }
 
+// NewSession is a session to register. Its attributes are normalised
+// (api.NormalizeAttributes).
+type NewSession struct {
+	Harness          api.Harness
+	HarnessSessionID string
+	Repo             string
+	Attributes       []api.Attribute
+}
+
+// keptAttributes returns the attributes a session keeps: a private session
+// keeps none derived from its transcript.
+func keptAttributes(attrs []api.Attribute, private bool) ([]byte, error) {
+	if private {
+		attrs = api.WithoutTranscript(attrs)
+	}
+	if attrs == nil {
+		attrs = []api.Attribute{}
+	}
+	return json.Marshal(attrs)
+}
+
 // RegisterSession creates the session, or revives it when the workstation
 // registers the same harness session again (for example on resume).
-func (s *Store) RegisterSession(ctx context.Context, ws Workstation, req api.RegisterSessionRequest) (Session, error) {
+func (s *Store) RegisterSession(ctx context.Context, ws Workstation, n NewSession) (Session, error) {
+	attrs, err := keptAttributes(n.Attributes, false)
+	if err != nil {
+		return Session{}, err
+	}
 	var out Session
-	err := s.tx(ctx, func(tx pgx.Tx) error {
+	err = s.tx(ctx, func(tx pgx.Tx) error {
 		var id string
 		err := tx.QueryRow(ctx, `INSERT INTO sessions
-			(person, display_name, workstation_id, harness, harness_session_id, repo, branch, ticket)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			(person, display_name, workstation_id, harness, harness_session_id, repo, attributes)
+			VALUES ($1, $2, $3, $4, $5, $6, $7)
 			ON CONFLICT (workstation_id, harness, harness_session_id) DO UPDATE SET
-				repo = excluded.repo, branch = excluded.branch, ticket = excluded.ticket,
+				repo = excluded.repo, attributes = excluded.attributes,
 				state = 'idle', ended_at = NULL, last_seen_at = now()
 			RETURNING id`,
-			ws.Person, ws.DisplayName, ws.ID, string(req.Harness), req.HarnessSessionID,
-			req.Repo, req.Branch, req.Ticket).Scan(&id)
+			ws.Person, ws.DisplayName, ws.ID, string(n.Harness), n.HarnessSessionID, n.Repo, attrs).Scan(&id)
 		if err != nil {
 			return err
 		}
 		if out, err = getSession(ctx, tx, id); err != nil {
 			return err
+		}
+		if out.Private {
+			// a revived private session
+			if out, err = updateSession(ctx, tx, out, SessionUpdate{Attributes: &n.Attributes}); err != nil {
+				return err
+			}
 		}
 		return s.presenceEvent(ctx, tx, out)
 	})
 	return out, err
 }
 
+// SessionUpdate changes a session; nil fields stay. Attributes are
+// normalised and replace the session's attributes.
+type SessionUpdate struct {
+	State      *api.SessionState
+	Private    *bool
+	Attributes *[]api.Attribute
+}
+
+func updateSession(ctx context.Context, tx pgx.Tx, before Session, upd SessionUpdate) (Session, error) {
+	var state *string
+	if upd.State != nil {
+		v := string(*upd.State)
+		state = &v
+	}
+	private := before.Private
+	if upd.Private != nil {
+		private = *upd.Private
+	}
+	attrs := before.Attributes
+	if upd.Attributes != nil {
+		attrs = *upd.Attributes
+	}
+	kept, err := keptAttributes(attrs, private)
+	if err != nil {
+		return Session{}, err
+	}
+	_, err = tx.Exec(ctx, `UPDATE sessions SET
+			state = COALESCE($2, state),
+			ended_at = CASE WHEN $2 = 'ended' THEN COALESCE(ended_at, now()) ELSE ended_at END,
+			private = $3,
+			attributes = $4,
+			last_seen_at = now()
+		WHERE id = $1`, before.ID, state, private, kept)
+	if err != nil {
+		return Session{}, err
+	}
+	return getSession(ctx, tx, before.ID)
+}
+
 // UpdateSession applies the set fields and counts as a heartbeat. A change
 // of state emits a presence event.
-func (s *Store) UpdateSession(ctx context.Context, id string, upd api.UpdateSessionRequest) (Session, error) {
+func (s *Store) UpdateSession(ctx context.Context, id string, upd SessionUpdate) (Session, error) {
 	var out Session
 	err := s.tx(ctx, func(tx pgx.Tx) error {
 		before, err := getSession(ctx, tx, id)
 		if err != nil {
 			return err
 		}
-		var state *string
-		if upd.State != nil {
-			v := string(*upd.State)
-			state = &v
-		}
-		_, err = tx.Exec(ctx, `UPDATE sessions SET
-				state = COALESCE($2, state),
-				ended_at = CASE WHEN $2 = 'ended' THEN COALESCE(ended_at, now()) ELSE ended_at END,
-				private = COALESCE($3, private),
-				branch = COALESCE($4, branch),
-				ticket = COALESCE($5, ticket),
-				last_seen_at = now()
-			WHERE id = $1`, id, state, upd.Private, upd.Branch, upd.Ticket)
-		if err != nil {
-			return err
-		}
-		if out, err = getSession(ctx, tx, id); err != nil {
+		if out, err = updateSession(ctx, tx, before, upd); err != nil {
 			return err
 		}
 		if out.State != before.State {
@@ -108,11 +165,15 @@ func (s *Store) UpdateSession(ctx context.Context, id string, upd api.UpdateSess
 // EndSession ends a session.
 func (s *Store) EndSession(ctx context.Context, id string) (Session, error) {
 	ended := api.StateEnded
-	return s.UpdateSession(ctx, id, api.UpdateSessionRequest{State: &ended})
+	return s.UpdateSession(ctx, id, SessionUpdate{State: &ended})
 }
 
+// presenceEvent records the session's presence. The event reaches the
+// workstations of everyone sharing a room with it, so it carries only the
+// attributes visible to readers.
 func (s *Store) presenceEvent(ctx context.Context, tx pgx.Tx, sess Session) error {
 	p := sess.Presence()
+	p.Session.Attributes = api.ReaderAttributes(p.Session.Attributes)
 	_, err := s.insertEvent(ctx, tx, api.Event{Type: api.EventPresenceChanged, SessionID: sess.ID, Presence: &p},
 		eventRef{SessionID: sess.ID})
 	return err

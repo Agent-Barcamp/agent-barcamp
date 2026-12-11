@@ -208,7 +208,8 @@ func TestCaptureSplitPEMAcrossToolResults(t *testing.T) {
 
 func TestCaptureRetriesWhileOffline(t *testing.T) {
 	srv := fake.New(t)
-	h := startMemHelper(t, srv, time.Millisecond, nil)
+	// retries far enough apart that the failed state holds between two reads
+	h := startMemHelper(t, srv, time.Millisecond, func(c *Config) { c.MinBackoff = 500 * time.Millisecond })
 	srv.FailUploads(503)
 	h.tr.prompt("work offline")
 	h.tr.reply("ok")
@@ -287,6 +288,8 @@ func TestCaptureHoldAndRelease(t *testing.T) {
 		t.Fatalf("released = %+v", turns)
 	}
 	eventually(t, "the upload after release", func() bool { return len(srv.Uploads()) == 1 })
+	// the server records the upload before the helper reads its answer
+	eventually(t, "uploaded", func() bool { return h.turns(t)[0].State == api.TurnUploaded })
 	if err := h.local.Do(context.Background(), "POST", "/v1/turns/m1/1/hold", nil, nil); !errors.As(err, &le) || le.Body.Code != "uploaded" {
 		t.Fatalf("hold after upload = %v", err)
 	}
@@ -503,9 +506,12 @@ func TestCaptureSecretAcrossACheckpointReplacesTheUpload(t *testing.T) {
 	}
 	h := startMemHelper(t, srv, time.Millisecond, func(c *Config) { c.RedactRules = rules })
 	eventually(t, "the event stream", func() bool { return srv.Connects() > 0 })
-	h.do(t, "POST", "/v1/sessions/m1/state", api.HelperStateRequest{State: api.StateBusy})
+	// both records are written before the session is busy: a busy session
+	// without a capture yet is captured at once, which could read only the
+	// prompt
 	h.tr.prompt("print it slowly")
 	h.tr.toolResult("SPLIT-BEGIN first half")
+	h.do(t, "POST", "/v1/sessions/m1/state", api.HelperStateRequest{State: api.StateBusy})
 	h.do(t, "POST", "/v1/sessions/m1/checkpoint", nil)
 	eventually(t, "the checkpoint upload", func() bool { return len(srv.Uploads()) == 1 })
 	if text := uploaded(srv, h.reg.Session.ID)[1]; !strings.Contains(text, "first half") {

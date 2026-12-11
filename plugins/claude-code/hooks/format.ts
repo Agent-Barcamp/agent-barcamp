@@ -1,8 +1,8 @@
-// The status line, as plain data. No engine calls here, so the same code runs
+// The status line and other text of the mod, as plain data. No engine calls here, so the same code runs
 // under `node --test` against plugins/testdata/statusline.json, the cases the
 // helper's own renderer (Codex, the classic statusLine) must match too.
 
-import type { HelperStatus, Snapshot, StatusMemory, StatusRoom } from '../types'
+import type { Attribute, HelperStatus, Snapshot, StatusMemory, StatusRoom } from '../types'
 
 export type Color = 'green' | 'red' | 'yellow' | 'gray'
 
@@ -13,8 +13,6 @@ export type FormatOptions = {
   /** IANA zone for the `✓ 14:02` time; the host's zone when left out. */
   timeZone?: string
 }
-
-const KIND_ORDER = ['repo', 'task', 'general'] as const
 
 /** `100` → `1:40`. */
 export function countdown(seconds: number): string {
@@ -69,10 +67,14 @@ export function memorySegment(
   }
 }
 
-/** The joined rooms in the line's order: repository, ticket, general. */
-export function orderedRooms(status: HelperStatus | null): StatusRoom[] {
-  const rooms = status?.rooms ?? []
-  return KIND_ORDER.flatMap(kind => rooms.filter(room => room.kind === kind))
+/** A session's attributes as `Label: value · …`, in their configured order. */
+export function attributeText(attributes: readonly Attribute[] | undefined): string {
+  return (attributes ?? []).map(a => `${a.label || a.name}: ${a.value}`).join(' · ')
+}
+
+/** The joined rooms in the helper's order, which follows the configured rooms. */
+export function joinedRooms(status: HelperStatus | null): StatusRoom[] {
+  return status?.rooms ?? []
 }
 
 /**
@@ -101,7 +103,7 @@ export function statusSegments(
   if (!status.connected) {
     return [head, { text: '○', color: 'red' }, { text: ' disconnected', color: 'red' }, ...memoryPart]
   }
-  const keys = orderedRooms(status).map(room => room.key)
+  const keys = joinedRooms(status).map(room => room.key)
   return [
     head,
     { text: '●', color: 'green' },

@@ -2,9 +2,12 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 )
 
 func collectMessages(rows pgx.Rows, err error) ([]Message, error) {
@@ -33,8 +36,11 @@ func (s *Store) ListMessagesByAuthor(ctx context.Context, person string, before 
 // SessionFilter selects sessions; empty fields match everything.
 type SessionFilter struct {
 	Repo   string
-	Ticket string
 	Person string
+	// Attributes must all match; see attributeMatch.
+	Attributes []api.AttributeFilter
+	// Own lists the owners whose owner-only attributes the filter matches.
+	Own []string
 	// Before lists sessions that started before it; zero lists the newest.
 	Before time.Time
 	Limit  int
@@ -44,13 +50,33 @@ type SessionFilter struct {
 // started first. The caller filters by permission.
 func (s *Store) ListSessions(ctx context.Context, f SessionFilter) ([]Session, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+sessionColumns+sessionFrom+`
-		WHERE ($1 = '' OR s.repo = $1) AND ($2 = '' OR s.ticket = $2) AND ($3 = '' OR s.person = $3)
+		WHERE ($1 = '' OR s.repo = $1) AND `+attributeMatch("s", "$2", "$6")+` AND ($3 = '' OR s.person = $3)
 			AND ($4::timestamptz IS NULL OR s.started_at < $4)
-		ORDER BY s.started_at DESC, s.id LIMIT $5`, f.Repo, f.Ticket, f.Person, nullTime(f.Before), f.Limit)
+		ORDER BY s.started_at DESC, s.id LIMIT $5`,
+		f.Repo, attributeFilters(f.Attributes), f.Person, nullTime(f.Before), f.Limit, nonNil(f.Own))
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Session, error) { return scanSession(r) })
+}
+
+// attributeMatch is the SQL condition that session s has every attribute
+// of the JSON array of filters in parameter filters. A value visible only
+// to its owner matches only for the owners in the text array parameter
+// own, so a filter cannot probe it.
+func attributeMatch(s, filters, own string) string {
+	return `NOT EXISTS (SELECT 1 FROM jsonb_array_elements(` + filters + `::jsonb) f WHERE NOT (
+		` + s + `.attributes @> jsonb_build_array(f || '{"visibility": "readers"}')
+		OR (` + s + `.person = ANY(` + own + `::text[]) AND ` + s + `.attributes @> jsonb_build_array(f))))`
+}
+
+// attributeFilters encodes filters for attributeMatch.
+func attributeFilters(filters []api.AttributeFilter) string {
+	if filters == nil {
+		filters = []api.AttributeFilter{}
+	}
+	b, _ := json.Marshal(filters)
+	return string(b)
 }
 
 // nullTime turns a zero time into SQL NULL.

@@ -43,6 +43,8 @@ type Deps struct {
 	Fanout fanout.Fanout
 	Access providers.AccessProvider
 	Tasks  providers.TaskProvider
+	// SessionConfig is published to helpers at GET /api/v1/session-config.
+	SessionConfig api.SessionConfig
 	// Enrolment verifies OIDC access tokens at enrolment; nil refuses them.
 	Enrolment auth.TokenVerifier
 	// ServiceAccounts checks in-cluster agents' tokens.
@@ -112,6 +114,7 @@ func (s *Server) Handler() http.Handler {
 	authed("GET /api/v1/workstations", s.handleListWorkstations)
 	authed("DELETE /api/v1/workstations/{id}", s.handleRevokeWorkstation)
 
+	authed("GET /api/v1/session-config", s.handleSessionConfig)
 	authed("POST /api/v1/sessions", s.handleRegisterSession)
 	authed("PATCH /api/v1/sessions/{id}", s.handleUpdateSession)
 	authed("POST /api/v1/sessions/{id}/end", s.handleEndSession)

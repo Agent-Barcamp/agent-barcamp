@@ -6,7 +6,7 @@ import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
-import { countdown, memorySegment, plain, statusSegments } from '../claude-code/hooks/format.ts'
+import { attributeText, countdown, memorySegment, plain, statusSegments } from '../claude-code/hooks/format.ts'
 
 type Case = {
   name: string
@@ -34,6 +34,17 @@ for (const one of cases) {
     assert.equal(memory?.color ?? '', one.memory_color)
   })
 }
+
+test('attributes render in their configured order with their labels', () => {
+  assert.equal(
+    attributeText([
+      { name: 'branch', label: 'Branch', value: 'feat/x' },
+      { name: 'team', value: 'payments' },
+    ]),
+    'Branch: feat/x · team: payments',
+  )
+  assert.equal(attributeText(undefined), '')
+})
 
 test('countdown never goes below zero', () => {
   assert.equal(countdown(-4), '0:00')

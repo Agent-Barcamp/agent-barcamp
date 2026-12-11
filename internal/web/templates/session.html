@@ -4,10 +4,8 @@
 <dl class="meta-list">
   <dt>Person</dt><dd>{{if $s.Owner.DisplayName}}{{$s.Owner.DisplayName}}{{else}}{{$s.Owner.Person}}{{end}}</dd>
   <dt>Harness</dt><dd>{{$s.Harness}}</dd>
-  {{with $s.Workstation}}<dt>Workstation</dt><dd>{{.}}</dd>{{end}}
   {{with $s.Repo}}<dt>Repository</dt><dd><a href="/sessions?repo={{.}}">{{.}}</a></dd>{{end}}
-  {{with $s.Branch}}<dt>Branch</dt><dd>{{.}}</dd>{{end}}
-  {{with $s.Ticket}}<dt>Ticket</dt><dd><a href="/sessions?ticket={{.}}">{{.}}</a></dd>{{end}}
+  {{range $s.Attributes}}<dt>{{or .Label .Name}}</dt><dd><a href="/sessions?attribute={{.Name}}={{.Value}}">{{.Value}}</a>{{if eq .Visibility "owner"}} <span class="meta">only you see this</span>{{end}}</dd>{{end}}
   <dt>State</dt><dd>{{$s.State}}{{if $s.Private}} · private, not captured{{end}}</dd>
   <dt>Started</dt><dd><time datetime="{{iso $s.StartedAt}}">{{when $s.StartedAt}}</time></dd>
   {{with $s.EndedAt}}<dt>Ended</dt><dd><time datetime="{{iso .}}">{{when .}}</time></dd>{{end}}

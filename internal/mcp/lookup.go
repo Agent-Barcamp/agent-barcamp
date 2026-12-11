@@ -82,14 +82,15 @@ func fitting[T any](prefix string, rows []T) (string, int, error) {
 
 // SearchInput is barcamp_search's input.
 type SearchInput struct {
-	Query   string `json:"query" jsonschema:"words, \"quoted phrases\", or, and -excluded words"`
-	Repo    string `json:"repo,omitempty" jsonschema:"only items of this repository (group/project)"`
-	Ticket  string `json:"ticket,omitempty" jsonschema:"only items of this ticket, such as PROJ-123"`
-	Person  string `json:"person,omitempty" jsonschema:"only items this person wrote"`
-	Harness string `json:"harness,omitempty" jsonschema:"only items of sessions of this harness: claude-code or codex"`
-	Since   string `json:"since,omitempty" jsonschema:"only items created at or after this RFC 3339 time"`
-	Until   string `json:"until,omitempty" jsonschema:"only items created before this RFC 3339 time"`
-	Limit   int    `json:"limit,omitempty" jsonschema:"at most this many hits (default 10, at most 50)"`
+	Query string `json:"query" jsonschema:"words, \"quoted phrases\", or, and -excluded words"`
+	Repo  string `json:"repo,omitempty" jsonschema:"only items of this repository (group/project)"`
+	// Attributes filter by the writing session's attributes.
+	Attributes []string `json:"attributes,omitempty" jsonschema:"only items of sessions with all these attributes, each name=value, such as ticket=PROJ-123"`
+	Person     string   `json:"person,omitempty" jsonschema:"only items this person wrote"`
+	Harness    string   `json:"harness,omitempty" jsonschema:"only items of sessions of this harness: claude-code or codex"`
+	Since      string   `json:"since,omitempty" jsonschema:"only items created at or after this RFC 3339 time"`
+	Until      string   `json:"until,omitempty" jsonschema:"only items created before this RFC 3339 time"`
+	Limit      int      `json:"limit,omitempty" jsonschema:"at most this many hits (default 10, at most 50)"`
 }
 
 type searchRow struct {
@@ -119,7 +120,13 @@ func (s *server) search(ctx context.Context, _ *mcp.CallToolRequest, in SearchIn
 		return nil, nil, fmt.Errorf("limit must be between 1 and %d", maxHits)
 	}
 	q := url.Values{"q": {in.Query}, "limit": {strconv.Itoa(limit)}}
-	for k, v := range map[string]string{"repo": in.Repo, "ticket": in.Ticket, "person": in.Person, "harness": in.Harness, "since": in.Since, "until": in.Until} {
+	if _, err := api.ParseAttributeFilters(in.Attributes); err != nil {
+		return nil, nil, err
+	}
+	for _, a := range in.Attributes {
+		q.Add("attribute", a)
+	}
+	for k, v := range map[string]string{"repo": in.Repo, "person": in.Person, "harness": in.Harness, "since": in.Since, "until": in.Until} {
 		if v == "" {
 			continue
 		}

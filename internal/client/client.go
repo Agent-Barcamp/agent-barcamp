@@ -195,6 +195,14 @@ func (c *Client) GetSession(ctx context.Context, id string) (api.Session, error)
 	return out, err
 }
 
+// SessionConfig returns the organization's session configuration that the
+// server publishes.
+func (c *Client) SessionConfig(ctx context.Context) (api.SessionConfig, error) {
+	var out api.SessionConfig
+	err := c.Do(ctx, http.MethodGet, "/api/v1/session-config", nil, &out, nil)
+	return out, err
+}
+
 // Rooms lists the rooms the caller may read.
 func (c *Client) Rooms(ctx context.Context) ([]api.Room, error) {
 	var out []api.Room

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"strings"
 	"time"
@@ -35,6 +36,9 @@ type Entry struct {
 	End bool
 	// Subagent names the subagent whose transcript the record is from.
 	Subagent string
+	// Paths are the files the record's tool calls edit, as the tool named
+	// them.
+	Paths []string
 }
 
 // Options tune how records become text.
@@ -72,6 +76,32 @@ type Cursor struct {
 	Seen map[string]bool `json:"seen,omitempty"`
 	// Ordinal is the highest Codex key already read.
 	Ordinal int64 `json:"ordinal,omitempty"`
+	// Title is the harness's latest generated title of the session and
+	// CustomTitle the latest one the person chose, both unredacted.
+	Title       string `json:"title,omitempty"`
+	CustomTitle string `json:"custom_title,omitempty"`
+}
+
+// SessionTitle returns the session's title: the one the person chose, else
+// the latest generated one.
+func (c Cursor) SessionTitle() string {
+	if c.CustomTitle != "" {
+		return c.CustomTitle
+	}
+	return c.Title
+}
+
+// Clone returns a deep copy of the cursor.
+func (c Cursor) Clone() Cursor {
+	out := Cursor{Ordinal: c.Ordinal, Seen: maps.Clone(c.Seen), Title: c.Title, CustomTitle: c.CustomTitle}
+	if c.Files != nil {
+		out.Files = map[string]*FileCursor{}
+		for k, v := range c.Files {
+			fc := *v
+			out.Files[k] = &fc
+		}
+	}
+	return out
 }
 
 func (c *Cursor) file(path string) *FileCursor {

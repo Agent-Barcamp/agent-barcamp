@@ -152,7 +152,6 @@ func runConnector(ctx context.Context, args []string) int {
 func runAgent(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("agent", flag.ContinueOnError)
 	server := fs.String("server", "", "server whose credential to use, when several are stored (default $AGENT_BARCAMP_SERVER, else the server of config.json)")
-	ticket := fs.String("ticket-pattern", agent.DefaultTicketPattern, "regular expression that finds the ticket key in a branch name")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -161,7 +160,7 @@ func runAgent(ctx context.Context, args []string) int {
 		fmt.Fprintf(os.Stderr, "agent-barcamp agent: %v\n", err)
 		return 1
 	}
-	a, err := agent.New(agent.Config{Paths: paths, Server: *server, TicketPattern: *ticket, Log: os.Stderr})
+	a, err := agent.New(agent.Config{Paths: paths, Server: *server, Log: os.Stderr})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "agent-barcamp agent: %v\n", err)
 		return 2

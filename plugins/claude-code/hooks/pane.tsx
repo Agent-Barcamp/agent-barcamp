@@ -15,7 +15,7 @@ import {
   search,
   switchTab,
 } from './actions'
-import { clockTime, countdown, orderedRooms, plain, statusSegments } from './format'
+import { attributeText, clockTime, countdown, joinedRooms, plain, statusSegments } from './format'
 import { getPane, getPostKind, getSnapshot, getTab, setPostKind } from './session'
 
 const TABS: readonly { id: Tab; label: string; hotkey: string }[] = [
@@ -87,7 +87,7 @@ export async function drawPane($: EngineInterface, e: RenderInput) {
 
 async function rooms($: EngineInterface, e: RenderInput, current: Snapshot, messages: Message[]) {
   const { Box, Text, Button, Input, Select } = $.ui.resolve(e)
-  const joined = orderedRooms(current.status)
+  const joined = joinedRooms(current.status)
   if (joined.length === 0) return <Text dimColor>This session has joined no room yet.</Text>
   const open = await currentRoom($, current.status)
   const kind = await getPostKind($)
@@ -154,7 +154,7 @@ function online($: EngineInterface, e: RenderInput, presence: Presence[]) {
           {sessions.map(({ session }) => (
             <Text>
               {'  '}
-              {[session.harness, session.repo, session.branch].filter(Boolean).join(' · ')}{' '}
+              {[session.harness, session.repo, attributeText(session.attributes)].filter(Boolean).join(' · ')}{' '}
               <Text color={session.state === 'busy' ? 'warning' : 'success'}>{session.state}</Text>
             </Text>
           ))}
@@ -226,7 +226,7 @@ function searchTab($: EngineInterface, e: RenderInput, query: string, hits: Sear
       />
       {hits.map(hit => (
         <Text>
-          <Text dimColor>{`[${hit.type}] ${[hit.repo, hit.ticket].filter(Boolean).join(' · ')} `}</Text>
+          <Text dimColor>{`[${hit.type}] ${hit.repo ?? ''} `}</Text>
           <Text weight="semibold">{hit.owner.display_name ?? hit.owner.person}</Text>
           {`: ${hit.snippet}`}
         </Text>

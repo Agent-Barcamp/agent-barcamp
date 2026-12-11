@@ -24,24 +24,27 @@ func (s *Server) handleRegisterSession(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	req.Repo = strings.Trim(req.Repo, "/")
-	if req.Ticket == "" {
-		req.Ticket = providers.TicketFromBranch(s.Tasks, req.Branch)
-	}
 	ws, err := s.Store.GetWorkstation(r.Context(), id.WorkstationID)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	sess, err := s.Store.RegisterSession(r.Context(), ws, req)
+	if req.Attributes == nil {
+		req.Attributes, req.AutoJoin = s.legacyRegistration(ws, req)
+	}
+	attrs, err := api.NormalizeAttributes(req.Attributes)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	sess, err := s.Store.RegisterSession(r.Context(), ws, store.NewSession{
+		Harness: req.Harness, HarnessSessionID: req.HarnessSessionID, Repo: req.Repo, Attributes: attrs,
+	})
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	s.autoJoin(r.Context(), s.reader(r.Context(), id), sess)
-	s.writeSessionRooms(w, r, sess)
-}
-
-func (s *Server) writeSessionRooms(w http.ResponseWriter, r *http.Request, sess store.Session) {
+	refused := s.autoJoin(r.Context(), s.reader(r.Context(), id), sess, req.AutoJoin)
 	stored, err := s.Store.SessionRooms(r.Context(), sess.ID)
 	if err != nil {
 		s.fail(w, r, err)
@@ -52,7 +55,63 @@ func (s *Server) writeSessionRooms(w http.ResponseWriter, r *http.Request, sess 
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, api.RegisterSessionResponse{Session: sess.Session, Rooms: rooms})
+	writeJSON(w, http.StatusOK, api.RegisterSessionResponse{Session: sess.Session, Rooms: rooms, Refused: refused})
+}
+
+// legacyRegistration maps the request of a helper before 0.5.0, which
+// sends a branch and a ticket instead of attributes, to the attributes and
+// rooms it got then: the workstation's name, the branch and the ticket
+// (from the branch by the task provider's pattern when not sent), and the
+// rooms of the repository, the ticket and general. Accepted until 0.7.0.
+func (s *Server) legacyRegistration(ws store.Workstation, req api.RegisterSessionRequest) ([]api.Attribute, []api.RoomRef) {
+	ticket := req.Ticket
+	if ticket == "" {
+		ticket = providers.TicketFromBranch(s.Tasks, req.Branch)
+	}
+	attrs := []api.Attribute{
+		{Name: "workstation", Label: "Workstation", Value: ws.Name},
+		{Name: "branch", Label: "Branch", Value: req.Branch},
+		{Name: "ticket", Label: "Ticket", Value: ticket},
+	}
+	return attrs, legacyRooms(req.Repo, ticket)
+}
+
+func legacyRooms(repo, ticket string) []api.RoomRef {
+	return []api.RoomRef{{Kind: api.RoomRepo, Key: repo}, {Kind: api.RoomTask, Key: ticket}, {Kind: api.RoomGeneral}}
+}
+
+// legacyUpdate maps a heartbeat of a helper before 0.5.0 that reports a
+// new branch or ticket: the attributes change in place, and a new ticket
+// joins its room. Accepted until 0.7.0.
+func (s *Server) legacyUpdate(sess store.Session, req *api.UpdateSessionRequest) {
+	if req.Branch == nil && req.Ticket == nil {
+		return
+	}
+	attrs := append([]api.Attribute(nil), sess.Attributes...)
+	set := func(name, label, value string) {
+		for i := range attrs {
+			if attrs[i].Name == name {
+				attrs[i].Value = value
+				return
+			}
+		}
+		attrs = append(attrs, api.Attribute{Name: name, Label: label, Value: value})
+	}
+	ticket := api.AttributeValue(attrs, "ticket")
+	if req.Branch != nil {
+		set("branch", "Branch", *req.Branch)
+		if t := providers.TicketFromBranch(s.Tasks, *req.Branch); t != "" {
+			ticket = t
+		}
+	}
+	if req.Ticket != nil {
+		ticket = *req.Ticket
+	}
+	if ticket != api.AttributeValue(attrs, "ticket") {
+		set("ticket", "Ticket", ticket)
+		req.AutoJoin = legacyRooms(sess.Repo, ticket)
+	}
+	req.Attributes = &attrs
 }
 
 func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request, id auth.Identity) {
@@ -72,18 +131,25 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request, id 
 			return
 		}
 	}
-	if req.Branch != nil && req.Ticket == nil {
-		if t := providers.TicketFromBranch(s.Tasks, *req.Branch); t != "" && t != sess.Ticket {
-			req.Ticket = &t
-		}
+	if req.Attributes == nil {
+		s.legacyUpdate(sess, &req)
 	}
-	updated, err := s.Store.UpdateSession(r.Context(), sess.ID, req)
+	upd := store.SessionUpdate{State: req.State, Private: req.Private}
+	if req.Attributes != nil {
+		attrs, err := api.NormalizeAttributes(*req.Attributes)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		upd.Attributes = &attrs
+	}
+	updated, err := s.Store.UpdateSession(r.Context(), sess.ID, upd)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	if updated.Ticket != sess.Ticket && updated.EndedAt == nil {
-		s.autoJoin(r.Context(), s.reader(r.Context(), id), updated)
+	if updated.EndedAt == nil {
+		s.autoJoin(r.Context(), s.reader(r.Context(), id), updated, req.AutoJoin)
 	}
 	writeJSON(w, http.StatusOK, updated.Session)
 }
@@ -121,5 +187,32 @@ func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request, id aut
 		writeError(w, http.StatusNotFound, "not_found", "no such session")
 		return
 	}
-	writeJSON(w, http.StatusOK, sess.Session)
+	writeJSON(w, http.StatusOK, visibleSession(id, sess))
+}
+
+// visibleSession returns the session as the caller may see it: someone
+// other than its owner sees only the attributes visible to readers.
+func visibleSession(id auth.Identity, sess store.Session) api.Session {
+	out := sess.Session
+	if !id.Owns(out.Owner.Person) {
+		out.Attributes = api.ReaderAttributes(out.Attributes)
+	}
+	return out
+}
+
+// attributeParams parses the attribute=<name>=<value> query parameters.
+// It answers the request itself when it returns false.
+func attributeParams(w http.ResponseWriter, r *http.Request) ([]api.AttributeFilter, bool) {
+	filters, err := api.ParseAttributeFilters(r.URL.Query()["attribute"])
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return nil, false
+	}
+	return filters, true
+}
+
+// handleSessionConfig publishes the organization's session configuration
+// to helpers.
+func (s *Server) handleSessionConfig(w http.ResponseWriter, _ *http.Request, _ auth.Identity) {
+	writeJSON(w, http.StatusOK, s.SessionConfig)
 }

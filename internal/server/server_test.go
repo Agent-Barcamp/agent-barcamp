@@ -70,7 +70,7 @@ func TestSessionsAutoJoin(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
 	alice := r.client(t, "dev:alice:acme-devs")
 	res := alice.register("h1", "acme/api", "feat/PROJ-7-thing")
-	if res.Session.Ticket != "PROJ-7" || res.Session.Owner.Person != "alice" || res.Session.Workstation != "dev" {
+	if api.AttributeValue(res.Session.Attributes, "ticket") != "PROJ-7" || res.Session.Owner.Person != "alice" {
 		t.Fatalf("session %+v", res.Session)
 	}
 	if got := roomKeys(res.Rooms); !slices.Equal(got, []string{"repo:acme/api", "task:PROJ-7"}) {
@@ -88,12 +88,13 @@ func TestSessionsAutoJoin(t *testing.T) {
 		t.Fatalf("operator rooms %v", got)
 	}
 
-	// Heartbeat, state change and ticket change through the branch.
+	// Heartbeat, state change and a new ticket with its room.
 	busy := api.StateBusy
-	branch := "feat/PROJ-8"
+	attrs := []api.Attribute{{Name: "branch", Value: "feat/PROJ-8"}, {Name: "ticket", Value: "PROJ-8"}}
 	var sess api.Session
-	alice.must(http.StatusOK, "PATCH", "/api/v1/sessions/"+res.Session.ID, api.UpdateSessionRequest{State: &busy, Branch: &branch}, &sess)
-	if sess.State != busy || sess.Ticket != "PROJ-8" {
+	alice.must(http.StatusOK, "PATCH", "/api/v1/sessions/"+res.Session.ID, api.UpdateSessionRequest{State: &busy, Attributes: &attrs,
+		AutoJoin: []api.RoomRef{{Kind: api.RoomRepo, Key: "acme/api"}, {Kind: api.RoomTask, Key: "PROJ-8"}}}, &sess)
+	if sess.State != busy || api.AttributeValue(sess.Attributes, "ticket") != "PROJ-8" {
 		t.Fatalf("patched %+v", sess)
 	}
 	var rooms []api.Room

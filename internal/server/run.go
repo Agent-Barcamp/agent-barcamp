@@ -38,6 +38,10 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("in-cluster agents: %w", err)
 	}
+	sessionConfig, err := cfg.LoadSessionConfig()
+	if err != nil {
+		return fmt.Errorf("session configuration: %w", err)
+	}
 	pool, err := store.Connect(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return err
@@ -71,7 +75,7 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 		return err
 	}
 	deps := Deps{
-		Store: st, Fanout: fan, Access: access, Tasks: tasks, Enrolment: enrol,
+		Store: st, Fanout: fan, Access: access, Tasks: tasks, SessionConfig: sessionConfig, Enrolment: enrol,
 		ServiceAccounts: serviceAccounts, Scanner: scanner, Summarizer: summarizer, Metrics: NewMetrics(), Log: log,
 	}
 	if objects != nil {

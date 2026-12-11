@@ -186,7 +186,7 @@ func TestStatuslineResource(t *testing.T) {
 // The tree's text is the plain line every renderer prints.
 func TestStatuslineTreeText(t *testing.T) {
 	segs := statusline.Segments(statusline.Snapshot{Reason: statusline.ReasonOK, At: time.Now(), Status: &api.Status{
-		Connected: true, Online: 4, Rooms: []api.StatusRoom{{Kind: api.RoomGeneral, Key: "general"}, {Kind: api.RoomRepo, Key: "acme/api"}},
+		Connected: true, Online: 4, Rooms: []api.StatusRoom{{Kind: api.RoomRepo, Key: "acme/api"}, {Kind: api.RoomGeneral, Key: "general"}},
 		Memory: api.MemoryStatus{State: api.MemoryFailed, Queued: 2},
 	}}, time.Now(), time.UTC)
 	data, _ := json.Marshal(StatuslineTree(segs, "", ""))

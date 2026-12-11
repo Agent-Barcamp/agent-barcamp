@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -207,11 +208,22 @@ func (c *client) enrol(name string) *client {
 	return &client{t: c.t, base: c.base, token: res.Credential}
 }
 
+// ticketKey is the ticket of the example session configuration
+// (docs/session-attributes.md).
+var ticketKey = regexp.MustCompile(`[A-Z][A-Z0-9]+-\d+`)
+
+// register registers a session as a helper with the example session
+// configuration does: branch and ticket attributes, and the rooms of the
+// repository, the ticket and general.
 func (c *client) register(harnessID, repo, branch string) api.RegisterSessionResponse {
 	c.t.Helper()
+	ticket := ticketKey.FindString(branch)
 	var res api.RegisterSessionResponse
 	c.must(http.StatusOK, "POST", "/api/v1/sessions", api.RegisterSessionRequest{
-		Harness: api.HarnessClaudeCode, HarnessSessionID: harnessID, Repo: repo, Branch: branch}, &res)
+		Harness: api.HarnessClaudeCode, HarnessSessionID: harnessID, Repo: repo,
+		Attributes: []api.Attribute{{Name: "branch", Value: branch}, {Name: "ticket", Value: ticket}},
+		AutoJoin:   []api.RoomRef{{Kind: api.RoomRepo, Key: repo}, {Kind: api.RoomTask, Key: ticket}, {Kind: api.RoomGeneral}},
+	}, &res)
 	return res
 }
 

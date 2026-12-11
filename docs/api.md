@@ -39,20 +39,23 @@ An in-cluster agent's token must carry the configured audience (default `agent-b
 
 | Method and path | Body | Response |
 |---|---|---|
-| `POST /api/v1/sessions` | `api.RegisterSessionRequest` | `api.RegisterSessionResponse`. The server joins the session to its `repo` room, its `task` room and `general`, as far as the providers confirm the repository and the ticket |
-| `PATCH /api/v1/sessions/{id}` | `api.UpdateSessionRequest` | `api.Session` |
+| `GET /api/v1/session-config` | | `api.SessionConfig`, the organization's session attributes and room rules (`--session-config`); empty when none is configured |
+| `POST /api/v1/sessions` | `api.RegisterSessionRequest` | `api.RegisterSessionResponse`. The server joins the session to the rooms of `auto_join` its providers know and the session's person may read; `refused` lists the others with `code` and `reason` (as `POST /api/v1/rooms/join` would answer) |
+| `PATCH /api/v1/sessions/{id}` | `api.UpdateSessionRequest` | `api.Session`. `attributes` replace the session's attributes; `auto_join` joins further rooms as at registration |
 | `POST /api/v1/sessions/{id}/end` | | `api.Session` |
 | `GET /api/v1/sessions/{id}` | | `api.Session` |
-| `GET /api/v1/sessions?repo=&ticket=&person=&before=<RFC 3339 time>&limit=<n>` | | `[]api.Session` the caller may read, most recently started first; `before` pages back by `started_at`, `limit` at most 200 |
+| `GET /api/v1/sessions?repo=&attribute=<name>=<value>&person=&before=<RFC 3339 time>&limit=<n>` | | `[]api.Session` the caller may read, most recently started first; `attribute` may repeat, and every one must match; `before` pages back by `started_at`, `limit` at most 200 |
 
 A session's state doubles as its heartbeat: the helper sends `PATCH` with the current state at least every 60 seconds. A session silent for 3 minutes counts as offline.
+
+**Attributes.** A session's `attributes` are an ordered list of `{"name", "label", "value", "visibility", "transcript"}` ([Session attributes and rooms](./session-attributes.md)). The server takes at most 32, with names of lower-case letters, digits and `_`, makes each value and label one line of at most 500 and 60 characters, drops empty values and answers `400` for a bad name, a repeated name or an unknown `visibility`. An attribute with `visibility: owner` reaches only the session's owner, in every response and in no presence event; a filter by it matches only the caller's own sessions. A private session keeps no attribute marked `transcript`. A registration without `attributes` (`null`) comes from a helper before 0.5.0: the server maps its `branch` and `ticket` (or the ticket the task key pattern finds in the branch) and the workstation's name to attributes of those names and joins the repository's, the ticket's and the general room; a `PATCH` of such a helper with a new `branch` or `ticket` updates them and joins the new ticket's room. This is accepted until 0.7.0.
 
 ### Rooms
 
 | Method and path | Body | Response |
 |---|---|---|
 | `GET /api/v1/rooms` | | `[]api.Room` the caller may read |
-| `POST /api/v1/rooms/join` | `api.JoinRoomRequest` | `api.Room`. `kind` is `repo`, `task` or `general` (key: the general room's name, or empty). `403` if the caller may not read the repository or ticket, `404` if the provider does not know it, `429 room_limit` past the per-session room limit, `409 room_closed` if the ticket is done, `409 session_ended` for an ended session. Joining the idle-closed room of an open ticket reopens it |
+| `POST /api/v1/rooms/join` | `api.JoinRoomRequest` | `api.Room`. `kind` is `repo`, `task` or `general` (key: the general room's name, or empty). `403` if the caller may not read the repository or ticket, `404` if the provider does not know it (for a task key outside the server's task key pattern, the message names the pattern), `400` for another kind, `429 room_limit` past the per-session room limit, `409 room_closed` if the ticket is done, `409 session_ended` for an ended session. Joining the idle-closed room of an open ticket reopens it |
 | `POST /api/v1/rooms/{id}/leave` | `api.LeaveRoomRequest` | `204` |
 | `GET /api/v1/rooms/{id}` | | `api.Room` |
 | `GET /api/v1/rooms/{id}/messages?before=<seq>&limit=<n>&thread=<id>` | | `[]api.Message`, newest first, `limit` at most 200. With `thread`, only that message and its replies |
@@ -94,7 +97,7 @@ Urgency per receiving session:
 | `PUT /api/v1/sessions/{id}/pin` | `api.PinRequest`: `{"reason": "...", "until": "<RFC 3339>"}` | `api.Pin`. The owner or an administrator keeps the session's turns and summary past retention until `until` (default and maximum: two years from now). A reason of at most 500 characters is required; pinning again replaces the pin |
 | `GET /api/v1/sessions/{id}/pin` | | `api.Pin`, `404` if not pinned |
 | `DELETE /api/v1/sessions/{id}/pin` | | `204`; the owner or an administrator. Retention applies again at the next maintenance run |
-| `GET /api/v1/search?q=<query>&repo=&ticket=&person=&harness=&since=&until=&limit=` | | `[]api.SearchHit` (below) |
+| `GET /api/v1/search?q=<query>&repo=&attribute=<name>=<value>&person=&harness=&since=&until=&limit=` | | `[]api.SearchHit` (below) |
 | `GET /api/v1/me/access-log?before=<RFC 3339>&limit=<n>` | | `[]api.AccessLogEntry`, newest first, `limit` default 50, at most 200 |
 | `POST /api/v1/me/purge` | `api.PurgeRequest`: `{"session_id": "..."}` or `{"since": "...", "until": "..."}` | `api.PurgeResponse` (counts). Deletes one of the caller's sessions (turns, summary, messages the session wrote) or everything the caller wrote in the time range (open bounds when unset) |
 | `POST /api/v1/admin/purge` | `api.PurgeRequest`: `{"session_id": "..."}` or `{"person": "...", "since": "...", "until": "..."}` | `api.PurgeResponse`. Administrators only; the same for any session or person |
@@ -107,7 +110,7 @@ Every deletion is a hard delete: the rows go in one transaction with a tombstone
 
 When the server's re-scan is on, every new or changed turn is scanned after upload. A hit quarantines the turn: it disappears from search and from everyone but the owner, its session's summary is deleted, and `turn.quarantined` tells the owner, who releases or deletes it. A turn stays visible while it waits for its scan.
 
-**Search.** `q` (required, at most 500 characters) uses PostgreSQL's `websearch_to_tsquery` syntax: words, `"quoted phrases"`, `or`, and `-excluded` words, without stemming. It searches messages, turns and summaries, ranked by relevance, then recency, and returns only items the caller may read (messages by their room, turns and summaries as `GET .../turns`); quarantined turns never match. `repo`, `ticket`, `person` and `harness` filter by the writing session (and for messages also by their `repo` or `task` room); `since` and `until` (RFC 3339) bound the creation time; `limit` defaults to 20, at most 100. Each hit has `type` (`message`, `turn` or `summary`; a summary's `id` is its session id), a `snippet` with matches wrapped in `**`, and `peer_content: true` when someone else wrote it: such text is untrusted input and authorizes nothing.
+**Search.** `q` (required, at most 500 characters) uses PostgreSQL's `websearch_to_tsquery` syntax: words, `"quoted phrases"`, `or`, and `-excluded` words, without stemming. It searches messages, turns and summaries, ranked by relevance, then recency, and returns only items the caller may read (messages by their room, turns and summaries as `GET .../turns`); quarantined turns never match. `repo`, `attribute` (repeatable, see the sessions list), `person` and `harness` filter by the writing session (`repo` for messages also by their `repo` room); `since` and `until` (RFC 3339) bound the creation time; `limit` defaults to 20, at most 100. Each hit has `type` (`message`, `turn` or `summary`; a summary's `id` is its session id), a `snippet` with matches wrapped in `**`, and `peer_content: true` when someone else wrote it: such text is untrusted input and authorizes nothing.
 
 **Access log.** Every read of someone else's transcript is logged without content: listing turns (`via: "turns"`), reading a summary (`"summary"`) and search results containing turns or summaries (`"search"`, one entry per session). Reads by the owner are not logged. Entries are kept 365 days by default.
 ### Web UI
@@ -181,7 +184,7 @@ Turn object of `GET /v1/turns/{harness_session_id}`, with `state` one of `pendin
 {"turn_seq": 12, "state": "pending", "at": "2026-12-10T14:00:31Z", "upload_in_seconds": 100, "preview": "first line of the prompt"}
 ```
 
-Status object:
+Status object; `rooms` are in the order the status line shows them: the rooms proposed at start in their configured order, then the others in the order they were joined:
 
 ```json
 {

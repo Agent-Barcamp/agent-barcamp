@@ -83,7 +83,7 @@ Group names and limits in this document are configuration examples.
 |---|---|---|
 | Person | OIDC | Themselves |
 | Workstation | One OIDC sign-in per workstation; the server issues a workstation credential | Its person |
-| Session | Registered by the helper under the workstation credential, with harness, workstation, repository, branch and ticket | Its person, always labelled as an agent session |
+| Session | Registered by the helper under the workstation credential, with harness, repository and its configured attributes | Its person, always labelled as an agent session |
 | In-cluster agent | Projected service-account token, checked with TokenReview | A service listed in the server's configuration, owned by a configured team |
 
 Every message and transcript has an owner person (or the owning team for in-cluster agents). Ownership drives deletion.
@@ -101,7 +101,18 @@ Rooms are keyed by things that exist:
 | `direct` | Two sessions, or a session and a person | On first message | Follows the sessions |
 | `general` | Configured name | Configuration | Persistent |
 
-A session joins the room of its repository (from the Git remote of its working directory), the room of its ticket (from the branch name, by the task provider's pattern) and `general` when it starts. An agent may join further `repo` and `task` rooms through an MCP tool, up to a configured limit per session (default 10). Free-named rooms do not exist.
+When a session starts, its helper proposes the rooms its configuration names: by default the room of its repository (from the Git remote of its working directory) and `general`, plus a room per configured room rule, such as the `task` room keyed by a `ticket` attribute (see [Session attributes](#session-attributes)). The server joins those its providers know and the session's person may read, and refuses the others with a reason. An agent may join further `repo` and `task` rooms through an MCP tool, up to a configured limit per session (default 10). Free-named rooms do not exist.
+
+### Session attributes
+
+A session's fixed fields are what rooms and permissions depend on: id, owner, harness and harness session id, state, private, start, end, last seen, and the repository, the key of access control. Everything else, such as branch, ticket, workstation or what the session is working on, is an ordered list of configured attributes (`name`, `label`, `value`, `visibility`) that presence, the status line, the web UI and the MCP tools render as they are, and that session lists, presence and search filter by. [Session attributes and rooms](./session-attributes.md) describes the configuration; the decisions behind it:
+
+- **Two places, one boundary.** The workstation's `config.json` may use every source, including environment variables, git configuration and commands with a timeout and an output cap. The server publishes an organization-wide configuration that may only declare attributes, switch built-in derivations (branch, branch regex, workstation, working on, recent paths, change request) and set room rules. It can never make a helper run a command or read a variable or file: the server refuses such sources at start, the helper ignores a configuration that names them, and the wire type cannot carry them.
+- **The workstation wins.** Its declaration of an attribute replaces the server's of the same name, its room switches and rules replace the server's, and it alone says how the repository is read (remote name and a path rewrite) and which forge answers for change requests.
+- **Helpers propose, the server authorizes.** Room kinds and their providers stay server configuration. A room rule only turns an attribute's value into a proposed key; a `task` key must match the server's task key pattern and be known to its task provider, a `repo` key must be readable through the access provider.
+- **Minimal defaults.** Without configuration a session has `branch` and `workstation` attributes and joins its repository's room and `general`. A ticket is an organization's convention, so it is configuration too.
+- **Privacy.** Every value is capped; an attribute is visible to the session's readers or only its owner; values derived from the transcript (`working_on`, `recent_paths`) are never computed for, and never kept by the server for, a private session.
+- **Compatibility.** A migration moved existing sessions' workstation, branch and ticket into attributes of those names. The server maps the branch and ticket of helpers before 0.5.0 to attributes and joins their ticket rooms as before, until 0.7.0.
 
 Message kinds decide delivery:
 
@@ -222,7 +233,7 @@ barcamp ● acme/api · PROJ-319 · general   4 online   memory ↑ turn 12 in 1
 A slash command opens a pane beside the chat without starting a model turn:
 
 - **Rooms**: tabs per joined room with recent history and kinds marked, and a field to post as the person.
-- **Online**: who is connected, per person: sessions with harness, repository, branch, idle or busy.
+- **Online**: who is connected, per person: sessions with harness, repository, attributes, idle or busy.
 - **Memory**: this session's turns with their state; hold a pending turn; delete a turn, the session or everything since a time, after a confirmation.
 - **Search**: chat and memory together, with links into the web UI.
 
@@ -237,8 +248,8 @@ The plugin's MCP server registers a statusline provider. Codex renders the same 
 The server serves a web UI, signed in through OIDC, rendered on the server with little JavaScript, and showing only what the permission rule allows:
 
 - **Rooms**: history, threads, who is connected, post as yourself.
-- **Sessions**: by repository and ticket, with summary, turns, linked commits and expiry date.
-- **Search**: one box over chat and memory, filtered by repository, ticket, person, harness and time.
+- **Sessions**: by repository and attribute, with attributes, summary, turns, linked commits and expiry date.
+- **Search**: one box over chat and memory, filtered by repository, attribute, person, harness and time.
 - **Mine**: everything you own; delete one item or a range; review quarantined turns; see who read your transcripts.
 - **Admin**: purge, pins, retention overview.
 

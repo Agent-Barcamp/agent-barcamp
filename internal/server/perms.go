@@ -5,11 +5,14 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/auth"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/providers"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/store"
 )
 
@@ -186,6 +189,7 @@ func (s *Server) ownSession(w http.ResponseWriter, r *http.Request, id auth.Iden
 var (
 	errForbidden = errors.New("forbidden")
 	errUnknown   = errors.New("unknown to the provider")
+	errBadKind   = errors.New("rooms of this kind cannot be joined")
 )
 
 // joinRoom joins a session to the room of kind and key after checking that
@@ -228,7 +232,7 @@ func (s *Server) joinRoom(ctx context.Context, rd *reader, sess store.Session, k
 			return room, err
 		}
 	default:
-		return room, errUnknown
+		return room, errBadKind
 	}
 	return room, s.Store.Join(ctx, room, sess, s.cfg.RoomLimit)
 }
@@ -279,28 +283,61 @@ func (s *Server) taskRoom(ctx context.Context, rd *reader, sess store.Session, k
 	return room, nil
 }
 
-// autoJoin joins a newly registered session to the rooms of its repository,
-// its ticket and the general room, as far as providers and permissions
-// allow. Provider failures are logged and skipped: registration must not
-// fail because a provider is down.
-func (s *Server) autoJoin(ctx context.Context, rd *reader, sess store.Session) {
-	try := func(kind api.RoomKind, key string) {
-		if key == "" {
-			return
-		}
-		_, err := s.joinRoom(ctx, rd, sess, kind, key)
+// joinRefusal explains why joining the room of kind and key failed with
+// err: the HTTP status, an error code and a reason for people. ok is false
+// for errors that are not refusals.
+func (s *Server) joinRefusal(kind api.RoomKind, key string, err error) (status int, code, reason string, ok bool) {
+	switch {
+	case errors.Is(err, errBadKind):
+		return http.StatusBadRequest, "bad_request", "rooms of kind " + strconv.Quote(string(kind)) +
+			" cannot be joined; kind must be repo, task or general", true
+	case errors.Is(err, errForbidden):
+		return http.StatusForbidden, "forbidden", "you may not read this " + string(kind), true
+	case errors.Is(err, errUnknown) && kind == api.RoomTask && !providers.ValidKey(s.Tasks, key):
+		return http.StatusNotFound, "not_found", "the server's task provider takes keys matching " +
+			s.Tasks.KeyPattern().String() + ", and " + strconv.Quote(key) + " does not", true
+	case errors.Is(err, errUnknown):
+		return http.StatusNotFound, "not_found", "the provider does not know this " + string(kind), true
+	case errors.Is(err, store.ErrRoomLimit):
+		return http.StatusTooManyRequests, "room_limit",
+			"the session joined " + strconv.Itoa(s.cfg.RoomLimit) + " repo and task rooms; leave one first", true
+	case errors.Is(err, store.ErrRoomClosed):
+		return http.StatusConflict, "room_closed", "the ticket is done and its room closed", true
+	}
+	return 0, "", "", false
+}
+
+// autoJoin joins a session to the rooms its helper proposes, as far as
+// the server's providers know their keys and permissions allow, and
+// returns the refused ones. Rooms with an empty key are skipped, except
+// general, whose key defaults to the configured name. Provider failures
+// are logged and skipped: registration must not fail because a provider
+// is down.
+func (s *Server) autoJoin(ctx context.Context, rd *reader, sess store.Session, rooms []api.RoomRef) []api.RefusedRoom {
+	var refused []api.RefusedRoom
+	for _, ref := range rooms {
+		key := strings.TrimSpace(ref.Key)
 		switch {
-		case err == nil, errors.Is(err, errForbidden), errors.Is(err, errUnknown),
-			errors.Is(err, store.ErrRoomClosed), errors.Is(err, store.ErrRoomLimit):
-		default:
-			s.Log.Warn("automatic room join failed", "session", sess.ID, "kind", kind, "key", key, "err", err)
+		case ref.Kind == api.RoomGeneral && key == "":
+			key = s.cfg.GeneralRoom
+			if !rd.general() {
+				// general is for its group; others skip it silently
+				continue
+			}
+		case key == "":
+			continue
 		}
+		_, err := s.joinRoom(ctx, rd, sess, ref.Kind, key)
+		if err == nil {
+			continue
+		}
+		if _, code, reason, ok := s.joinRefusal(ref.Kind, key, err); ok {
+			refused = append(refused, api.RefusedRoom{RoomRef: api.RoomRef{Kind: ref.Kind, Key: key}, Code: code, Reason: reason})
+			continue
+		}
+		s.Log.Warn("automatic room join failed", "session", sess.ID, "kind", ref.Kind, "key", key, "err", err)
 	}
-	try(api.RoomRepo, sess.Repo)
-	try(api.RoomTask, sess.Ticket)
-	if rd.general() {
-		try(api.RoomGeneral, s.cfg.GeneralRoom)
-	}
+	return refused
 }
 
 // withOnline turns stored rooms into API rooms with their online counts.

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -88,14 +89,19 @@ func gitRepo(t *testing.T, remote, branch string) string {
 		t.Skip("git not installed")
 	}
 	dir := t.TempDir()
-	for _, args := range [][]string{{"init", "-q", "-b", branch}, {"remote", "add", "origin", remote}} {
-		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-		cmd.Env = append(cmd.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v %s", args, err, out)
-		}
-	}
+	gitIn(t, dir, "init", "-q", "-b", branch)
+	gitIn(t, dir, "remote", "add", "origin", remote)
 	return dir
+}
+
+// gitIn runs git in dir without the user's configuration.
+func gitIn(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(cmd.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v %s", args, err, out)
+	}
 }
 
 // End to end against the real server and PostgreSQL: enrolment, session
@@ -129,7 +135,9 @@ func TestEndToEndWithRealServer(t *testing.T) {
 	for _, r := range reg.Rooms {
 		kinds = append(kinds, string(r.Kind)+" "+r.Key)
 	}
-	if reg.Session.Repo != "acme/api" || reg.Session.Ticket != "PROJ-12" || !strings.Contains(strings.Join(kinds, ","), "repo acme/api") {
+	// without any configuration: branch and workstation, no ticket
+	if reg.Session.Repo != "acme/api" || !slices.Equal(names(reg.Session.Attributes), []string{"branch=feat/PROJ-12-login", "workstation=laptop"}) ||
+		strings.Join(kinds, ",") != "repo acme/api" {
 		t.Fatalf("registration = %+v, rooms %v", reg.Session, kinds)
 	}
 

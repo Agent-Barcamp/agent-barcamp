@@ -1,5 +1,5 @@
 {
-  "comment": "Status line cases every renderer of the line (the Claude Code mod, the Codex statusline provider, the classic statusLine command) must match. `snapshot.at` and `now` are milliseconds; `line` is the plain text, `colors` the colour of the memory part.",
+  "comment": "Status line cases every renderer of the line (the Claude Code mod, the Codex statusline provider, the classic statusLine command) must match. Rooms show in the order the helper gives them: the configured order of the rooms a session joined at start, then the others. `snapshot.at` and `now` are milliseconds; `line` is the plain text, `colors` the colour of the memory part.",
   "cases": [
     {
       "name": "pending turn counts down",
@@ -11,15 +11,36 @@
         "status": {
           "connected": true,
           "rooms": [
-            { "id": "g", "kind": "general", "key": "general", "online": 9 },
+            { "id": "r", "kind": "repo", "key": "acme/api", "online": 4 },
             { "id": "t", "kind": "task", "key": "PROJ-319", "online": 2 },
-            { "id": "r", "kind": "repo", "key": "acme/api", "online": 4 }
+            { "id": "g", "kind": "general", "key": "general", "online": 9 }
           ],
           "online": 4,
           "memory": { "state": "pending", "pending_turn": 12, "upload_in_seconds": 100 }
         }
       },
       "line": "barcamp ● acme/api · PROJ-319 · general   4 online   memory ↑ turn 12 in 1:40",
+      "memory_color": ""
+    },
+    {
+      "name": "rooms in the order the helper gives, as configured",
+      "time_zone": "UTC",
+      "now": 0,
+      "snapshot": {
+        "reason": "ok",
+        "at": 0,
+        "status": {
+          "connected": true,
+          "rooms": [
+            { "id": "t", "kind": "task", "key": "PROJ-7", "online": 2 },
+            { "id": "c", "kind": "repo", "key": "acme/shared", "online": 3 },
+            { "id": "r", "kind": "repo", "key": "acme/api", "online": 4 }
+          ],
+          "online": 4,
+          "memory": { "state": "uploading" }
+        }
+      },
+      "line": "barcamp ● PROJ-7 · acme/shared · acme/api   4 online   memory ↑ uploading",
       "memory_color": ""
     },
     {

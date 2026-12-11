@@ -80,7 +80,9 @@ func TestSearchTool(t *testing.T) {
 			{Type: "message", ID: "m2", RoomID: "r-direct", Owner: api.Principal{Person: "carl"}, Snippet: "**broker**\ncreds", At: at},
 		},
 		"/v1/search?limit=10&q=x": []api.SearchHit{},
+		"/v1/search?attribute=ticket%3DPROJ-1&attribute=team%3Dpay&limit=10&q=x": []api.SearchHit{},
 	})
+	must(t, callTool, "barcamp_search", map[string]any{"query": "x", "attributes": []string{"ticket=PROJ-1", "team=pay"}})
 	text := must(t, callTool, "barcamp_search", map[string]any{"query": "broker", "repo": "acme/api", "harness": "codex", "since": "2026-11-01T00:00:00Z", "limit": 5})
 	if !strings.Contains(text, "barcamp_session") {
 		t.Fatalf("no hint how to open a hit: %q", text)
@@ -121,10 +123,33 @@ func TestSearchTool(t *testing.T) {
 		{map[string]any{"query": " "}, "query"},
 		{map[string]any{"query": "x", "since": "yesterday"}, "since"},
 		{map[string]any{"query": "x", "limit": 51}, "limit"},
+		{map[string]any{"query": "x", "attributes": []string{"ticket"}}, "name=value"},
 	} {
 		if text, isErr := callTool("barcamp_search", c.args); !isErr || !strings.Contains(text, c.want) {
 			t.Errorf("%v = %q %v", c.args, text, isErr)
 		}
+	}
+}
+
+func TestPresenceFiltersByAttribute(t *testing.T) {
+	session := func(id, ticket string) api.Presence {
+		return api.Presence{Session: api.Session{ID: id, Attributes: []api.Attribute{{Name: "ticket", Label: "Ticket", Value: ticket}}}}
+	}
+	_, callTool := stubTools(t, map[string]any{
+		"/v1/rooms":             []api.Room{{ID: "r1", Kind: api.RoomRepo, Key: "acme/api"}},
+		"/v1/rooms/r1/presence": []api.Presence{session("s1", "PROJ-1"), session("s2", "PROJ-2")},
+	})
+	var rows []api.Presence
+	untrustedJSON(t, must(t, callTool, "barcamp_presence", map[string]any{"room": "repo:acme/api", "attributes": []string{"ticket=PROJ-2"}}), &rows)
+	if len(rows) != 1 || rows[0].Session.ID != "s2" || rows[0].Session.Attributes[0].Label != "Ticket" {
+		t.Fatalf("filtered presence %+v", rows)
+	}
+	untrustedJSON(t, must(t, callTool, "barcamp_presence", map[string]any{"room": "repo:acme/api"}), &rows)
+	if len(rows) != 2 {
+		t.Fatalf("presence %+v", rows)
+	}
+	if text, isErr := callTool("barcamp_presence", map[string]any{"room": "repo:acme/api", "attributes": []string{"=x"}}); !isErr || !strings.Contains(text, "name=value") {
+		t.Fatalf("bad filter = %q %v", text, isErr)
 	}
 }
 
@@ -150,7 +175,7 @@ func sessionAnswers(at time.Time) map[string]any {
 	return map[string]any{
 		"/v1/rooms": []api.Room{{ID: "r1", Kind: api.RoomRepo, Key: "acme/api"}},
 		"/v1/sessions/s1": api.Session{ID: "s1", Owner: api.Principal{Person: "bob", DisplayName: "Bob"}, Harness: api.HarnessCodex,
-			Workstation: "laptop", Repo: "acme/api", Branch: "main", Ticket: "PROJ-1", State: api.StateEnded, StartedAt: at},
+			Repo: "acme/api", Attributes: []api.Attribute{{Name: "branch", Label: "Branch", Value: "main"}}, State: api.StateEnded, StartedAt: at},
 		"/v1/sessions/s1/summary":               api.Summary{SessionID: "s1", Text: "Moved the queue."},
 		"/v1/sessions/s1/turns?from=1&limit=51": turns,
 		"/v1/sessions/s1/turns?from=2&limit=51": turns[1:],
@@ -175,7 +200,7 @@ func TestSessionToolIndex(t *testing.T) {
 	}
 	var got sessionResult
 	untrustedJSON(t, text, &got)
-	if got.Session.ID != "s1" || got.Session.Owner.DisplayName != "Bob" || got.Session.Workstation != "laptop" || got.Summary != "Moved the queue." || !got.Transcript {
+	if got.Session.ID != "s1" || got.Session.Owner.DisplayName != "Bob" || api.AttributeValue(got.Session.Attributes, "branch") != "main" || got.Summary != "Moved the queue." || !got.Transcript {
 		t.Fatalf("session = %+v", got)
 	}
 	if len(got.Index) != 4 || len(got.Turns) != 0 || got.Next != nil {

@@ -49,7 +49,8 @@ Every flag falls back to an environment variable: `--database-url` to `BARCAMP_D
 | `--gitlab-min-access-level` | `20` | Lowest membership level that reads a repository (Reporter) |
 | `--access-cache-ttl` | `5m` | How long positive access answers are cached; negative ones are asked again after 30 seconds |
 | `--task-provider` | `pattern` | `pattern` (any key matching the pattern exists, none is ever done) or `jira` |
-| `--task-key-pattern` | `[A-Z][A-Z0-9]+-[0-9]+` | Ticket keys, also used to find the ticket in a branch name |
+| `--task-key-pattern` | `[A-Z][A-Z0-9]+-[0-9]+` | Ticket keys the server accepts for task rooms, also those room rules propose; and how it finds the ticket in the branch of a helper before 0.5.0 |
+| `--session-config` | | JSON file of the session attributes and room rules published to helpers ([Session attributes and rooms](./session-attributes.md)); only built-in derivations are accepted; empty publishes none |
 | `--jira-url`, `--jira-user`, `--jira-token` | | Jira instance and read-only token; set the user for Jira Cloud, leave it empty to send the token as bearer |
 | `--services-config` | | JSON file of in-cluster agents' services (below); empty refuses service-account tokens |
 | `--service-account-audience` | `agent-barcamp` | Audience in-cluster agents' projected tokens must carry |
@@ -177,7 +178,7 @@ helm install agent-barcamp deploy/helm/agent-barcamp \
   --set ingress.enabled=true --set ingress.host=<host>
 ```
 
-`values.yaml` documents every value. Tokens for GitLab and Jira come from Secrets named in `access.gitlab.tokenSecret` and `tasks.jira.tokenSecret`; the static provider's rules go into `access.static.rules`.
+`values.yaml` documents every value. Tokens for GitLab and Jira come from Secrets named in `access.gitlab.tokenSecret` and `tasks.jira.tokenSecret`; the static provider's rules go into `access.static.rules`. `sessionConfig` becomes the file of `--session-config`.
 
 Set `inClusterAgents.enabled` to let in-cluster agents sign in; the chart then gives the server a ServiceAccount bound to a ClusterRole that may only create TokenReviews, and renders `inClusterAgents.services` into the services file.
 Session memory takes its settings from `memory.*`: object storage from `memory.s3` with credentials from the Secret in `memory.s3.credentialsSecret`, the re-scan from `memory.scanner` and summaries from `memory.summarizer` with the API key from `memory.summarizer.apiKeySecret`.

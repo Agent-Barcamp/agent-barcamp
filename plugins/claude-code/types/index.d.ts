@@ -72,9 +72,16 @@ export type Session = {
   owner: Principal
   harness: string
   repo?: string
-  branch?: string
-  ticket?: string
+  /** Configured attributes in configured order; see docs/session-attributes.md. */
+  attributes?: Attribute[]
   state: 'idle' | 'busy' | 'ended'
+}
+
+export type Attribute = {
+  name: string
+  label?: string
+  value: string
+  visibility?: 'readers' | 'owner'
 }
 
 export type Presence = { session: Session; last_seen: string }
@@ -94,7 +101,6 @@ export type SearchHit = {
   type: 'message' | 'turn'
   id: string
   repo?: string
-  ticket?: string
   owner: Principal
   snippet: string
   at: string
