@@ -40,7 +40,8 @@ func serviceCluster(t *testing.T) *replica {
 func (c *client) registerA2A(name string) api.RegisterSessionResponse {
 	c.t.Helper()
 	var res api.RegisterSessionResponse
-	c.must(http.StatusOK, "POST", "/api/v1/sessions", api.RegisterSessionRequest{Harness: api.HarnessA2A, HarnessSessionID: name}, &res)
+	c.must(http.StatusOK, "POST", "/api/v1/sessions", api.RegisterSessionRequest{Harness: api.HarnessA2A, HarnessSessionID: name,
+		Attributes: []api.Attribute{}, AutoJoin: []api.RoomRef{{Kind: api.RoomGeneral}}}, &res)
 	return res
 }
 

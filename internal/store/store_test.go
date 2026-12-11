@@ -61,7 +61,7 @@ func mustWorkstation(t *testing.T, s *Store, person, name string) Workstation {
 
 func mustSession(t *testing.T, s *Store, w Workstation, id, repo string) Session {
 	t.Helper()
-	sess, err := s.RegisterSession(context.Background(), w, api.RegisterSessionRequest{
+	sess, err := s.RegisterSession(context.Background(), w, NewSession{
 		Harness: api.HarnessClaudeCode, HarnessSessionID: id, Repo: repo})
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +120,7 @@ func TestSessionsAndRooms(t *testing.T) {
 	ctx := context.Background()
 	w := mustWorkstation(t, s, "alice", "laptop")
 	sess := mustSession(t, s, w, "h1", "acme/api")
-	if sess.Workstation != "laptop" || sess.State != api.StateIdle || sess.Owner.Person != "alice" {
+	if sess.WorkstationID != w.ID || sess.State != api.StateIdle || sess.Owner.Person != "alice" {
 		t.Fatalf("session %+v", sess)
 	}
 	again := mustSession(t, s, w, "h1", "acme/web")
@@ -128,9 +128,9 @@ func TestSessionsAndRooms(t *testing.T) {
 		t.Fatalf("re-register %+v", again)
 	}
 	busy := api.StateBusy
-	branch := "feat/x"
-	upd, err := s.UpdateSession(ctx, sess.ID, api.UpdateSessionRequest{State: &busy, Branch: &branch})
-	if err != nil || upd.State != busy || upd.Branch != branch {
+	attrs := []api.Attribute{{Name: "branch", Value: "feat/x", Visibility: api.VisibleToReaders}}
+	upd, err := s.UpdateSession(ctx, sess.ID, SessionUpdate{State: &busy, Attributes: &attrs})
+	if err != nil || upd.State != busy || api.AttributeValue(upd.Attributes, "branch") != "feat/x" {
 		t.Fatalf("update %+v %v", upd, err)
 	}
 	if len(pub.seqs) != 3 {

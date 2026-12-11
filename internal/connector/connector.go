@@ -137,7 +137,8 @@ func (c *Connector) Run(ctx context.Context) error {
 
 // register registers a participant's session and joins its rooms.
 func (c *Connector) register(ctx context.Context, p *participant) error {
-	res, err := c.server.RegisterSession(ctx, api.RegisterSessionRequest{Harness: api.HarnessA2A, HarnessSessionID: p.cfg.Name})
+	res, err := c.server.RegisterSession(ctx, api.RegisterSessionRequest{Harness: api.HarnessA2A, HarnessSessionID: p.cfg.Name,
+		Attributes: []api.Attribute{}, AutoJoin: []api.RoomRef{{Kind: api.RoomGeneral}}})
 	if err != nil {
 		return fmt.Errorf("register: %w", err)
 	}

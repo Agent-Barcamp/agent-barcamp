@@ -13,13 +13,14 @@ import (
 // optional filters. Q uses websearch_to_tsquery syntax: words, "phrases",
 // or, and -excluded words.
 type SearchQuery struct {
-	Q       string
-	Repo    string
-	Ticket  string
-	Person  string
-	Harness string
-	Since   *time.Time
-	Until   *time.Time
+	Q    string
+	Repo string
+	// Attributes filter by the writing session (attributeMatch).
+	Attributes []api.AttributeFilter
+	Person     string
+	Harness    string
+	Since      *time.Time
+	Until      *time.Time
 	// After continues a search after this candidate, in ranking order.
 	After *SearchCandidate
 	// SkipRepos lists repositories the caller may not read. Messages of
@@ -59,7 +60,6 @@ func (s *Store) SearchCandidates(ctx context.Context, q SearchQuery, limit int) 
 			SELECT 'message' AS type, m.id::text AS id, COALESCE(m.author_session::text, '') AS session_id,
 				r.id::text AS room_id, r.kind, r.key, r.direct_person,
 				COALESCE(NULLIF(s.repo, ''), CASE WHEN r.kind = 'repo' THEN r.key ELSE '' END) AS repo,
-				COALESCE(NULLIF(s.ticket, ''), CASE WHEN r.kind = 'task' THEN r.key ELSE '' END) AS ticket,
 				COALESCE(s.harness, '') AS harness, m.author_person AS person, m.author_display AS display,
 				0::bigint AS turn_seq, m.created_at AS at, ts_rank_cd(m.body_tsv, q.q) AS rank
 			FROM messages m CROSS JOIN q
@@ -67,30 +67,30 @@ func (s *Store) SearchCandidates(ctx context.Context, q SearchQuery, limit int) 
 			LEFT JOIN sessions s ON s.id = m.author_session
 			WHERE m.body_tsv @@ q.q AND m.retracted_at IS NULL
 				AND ($2 = '' OR (r.kind = 'repo' AND r.key = $2) OR s.repo = $2)
-				AND ($3 = '' OR (r.kind = 'task' AND r.key = $3) OR s.ticket = $3)
+				AND ($3::jsonb = '[]' OR (s.id IS NOT NULL AND `+attributeMatch("s", "$3", "$9")+`))
 				AND ($4 = '' OR m.author_person = $4)
 				AND ($5 = '' OR s.harness = $5)
 				AND ($6::timestamptz IS NULL OR m.created_at >= $6)
 				AND ($7::timestamptz IS NULL OR m.created_at < $7)
 				AND NOT (r.kind = 'repo' AND r.key = ANY($8))
 			UNION ALL
-			SELECT 'turn', t.id::text, t.session_id::text, '', '', '', '', s.repo, s.ticket, s.harness,
+			SELECT 'turn', t.id::text, t.session_id::text, '', '', '', '', s.repo, s.harness,
 				t.person, s.display_name, t.turn_seq, t.created_at, ts_rank_cd(t.tsv, q.q)
 			FROM turns t CROSS JOIN q
 			JOIN sessions s ON s.id = t.session_id
 			WHERE t.tsv @@ q.q AND t.scan_state <> 'hit'
-				AND ($2 = '' OR s.repo = $2) AND ($3 = '' OR s.ticket = $3)
+				AND ($2 = '' OR s.repo = $2) AND `+attributeMatch("s", "$3", "$9")+`
 				AND ($4 = '' OR t.person = $4) AND ($5 = '' OR s.harness = $5)
 				AND ($6::timestamptz IS NULL OR t.created_at >= $6)
 				AND ($7::timestamptz IS NULL OR t.created_at < $7)
 				AND NOT (s.repo = ANY($8) AND t.person <> ALL($9))
 			UNION ALL
-			SELECT 'summary', m.session_id::text, m.session_id::text, '', '', '', '', s.repo, s.ticket, s.harness,
+			SELECT 'summary', m.session_id::text, m.session_id::text, '', '', '', '', s.repo, s.harness,
 				m.person, s.display_name, 0, m.created_at, ts_rank_cd(m.tsv, q.q)
 			FROM summaries m CROSS JOIN q
 			JOIN sessions s ON s.id = m.session_id
 			WHERE m.state = 'done' AND m.tsv @@ q.q
-				AND ($2 = '' OR s.repo = $2) AND ($3 = '' OR s.ticket = $3)
+				AND ($2 = '' OR s.repo = $2) AND `+attributeMatch("s", "$3", "$9")+`
 				AND ($4 = '' OR m.person = $4) AND ($5 = '' OR s.harness = $5)
 				AND ($6::timestamptz IS NULL OR m.created_at >= $6)
 				AND ($7::timestamptz IS NULL OR m.created_at < $7)
@@ -99,7 +99,7 @@ func (s *Store) SearchCandidates(ctx context.Context, q SearchQuery, limit int) 
 		WHERE $10::real IS NULL OR rank < $10 OR (rank = $10 AND (at < $11 OR (at = $11 AND id > $12)))
 		ORDER BY rank DESC, at DESC, id
 		LIMIT $13`,
-		q.Q, q.Repo, q.Ticket, q.Person, q.Harness, q.Since, q.Until, nonNil(q.SkipRepos), nonNil(q.Own),
+		q.Q, q.Repo, attributeFilters(q.Attributes), q.Person, q.Harness, q.Since, q.Until, nonNil(q.SkipRepos), nonNil(q.Own),
 		afterRank, afterAt, afterID, limit)
 	if err != nil {
 		return nil, err
@@ -110,7 +110,7 @@ func (s *Store) SearchCandidates(ctx context.Context, q SearchQuery, limit int) 
 			kind string
 		)
 		err := r.Scan(&c.Type, &c.ID, &c.SessionID, &c.RoomID, &kind, &c.Room.Key, &c.Room.DirectPerson,
-			&c.Repo, &c.Ticket, &c.Harness, &c.Owner.Person, &c.Owner.DisplayName, &c.TurnSeq, &c.At, &c.Rank)
+			&c.Repo, &c.Harness, &c.Owner.Person, &c.Owner.DisplayName, &c.TurnSeq, &c.At, &c.Rank)
 		c.Room.ID, c.Room.Kind = c.RoomID, api.RoomKind(kind)
 		c.Owner.SessionID = c.SessionID
 		return c, err

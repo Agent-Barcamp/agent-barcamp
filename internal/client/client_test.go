@@ -19,7 +19,9 @@ func TestSessionsRoomsMessages(t *testing.T) {
 	c := client.New(srv.URL, srv.Enrol("alice", "laptop"))
 	ctx := context.Background()
 
-	reg, err := c.RegisterSession(ctx, api.RegisterSessionRequest{Harness: api.HarnessClaudeCode, HarnessSessionID: "h1", Repo: "acme/api", Ticket: "PROJ-1"})
+	reg, err := c.RegisterSession(ctx, api.RegisterSessionRequest{Harness: api.HarnessClaudeCode, HarnessSessionID: "h1", Repo: "acme/api",
+		Attributes: []api.Attribute{{Name: "ticket", Value: "PROJ-1"}},
+		AutoJoin:   []api.RoomRef{{Kind: api.RoomRepo, Key: "acme/api"}, {Kind: api.RoomTask, Key: "PROJ-1"}, {Kind: api.RoomGeneral}}})
 	if err != nil {
 		t.Fatal(err)
 	}

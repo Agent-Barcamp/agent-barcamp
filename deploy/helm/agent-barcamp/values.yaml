@@ -99,6 +99,21 @@ tasks:
       name: ""
       key: token
 
+# Session attributes and room rules the server publishes to helpers
+# (docs/session-attributes.md). It may only declare attributes, switch
+# built-in derivations and set room rules; the server refuses commands,
+# environment variables and git configuration as sources. Empty publishes
+# nothing, so helpers use their defaults.
+sessionConfig: {}
+# sessionConfig:
+#   attributes:
+#     - {name: branch, label: Branch, source: {type: git_branch}}
+#     - {name: ticket, label: Ticket, source: {type: branch_regex, pattern: "[A-Z][A-Z0-9]+-\\d+"}}
+#     - {name: workstation, label: Workstation, source: {type: workstation}}
+#   rooms:
+#     rules:
+#       - {kind: task, attribute: ticket}
+
 # In-cluster agents authenticate with projected service-account tokens, which
 # the server checks with the Kubernetes TokenReview API. Enabling this (or the
 # connector) gives the server a ServiceAccount allowed to create TokenReviews.

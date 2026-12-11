@@ -107,7 +107,7 @@ func TestUpsertTurnIdempotentAndMerging(t *testing.T) {
 
 	// Private sessions refuse uploads.
 	private := true
-	if _, err := s.UpdateSession(ctx, sess.ID, api.UpdateSessionRequest{Private: &private}); err != nil {
+	if _, err := s.UpdateSession(ctx, sess.ID, SessionUpdate{Private: &private}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.UpsertTurn(ctx, TurnUpload{SessionID: sess.ID, TurnSeq: 2, Entries: up.Entries}, bodies); !errors.Is(err, ErrSessionPrivate) {
@@ -391,6 +391,21 @@ func TestSearchCandidatesAndSnippets(t *testing.T) {
 	future := time.Now().Add(time.Hour)
 	if c, _ := s.SearchCandidates(ctx, SearchQuery{Q: "billing", Since: &future}, 10); len(c) != 0 {
 		t.Fatalf("since filter %+v", c)
+	}
+	attrs := []api.Attribute{{Name: "ticket", Value: "PROJ-1", Visibility: api.VisibleToReaders}}
+	if _, err := s.UpdateSession(ctx, sess.ID, SessionUpdate{Attributes: &attrs}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.PostMessage(ctx, NewMessage{RoomID: room.ID, Author: api.Principal{Person: "alice"},
+		Kind: api.KindNote, Body: "billing by hand", ExpiresAt: time.Now().Add(time.Hour)}, none); err != nil {
+		t.Fatal(err)
+	}
+	ticket := func(v string) []api.AttributeFilter { return []api.AttributeFilter{{Name: "ticket", Value: v}} }
+	if c, _ := s.SearchCandidates(ctx, SearchQuery{Q: "billing", Attributes: ticket("PROJ-1")}, 10); len(c) != 3 {
+		t.Fatalf("attribute filter %+v", c)
+	}
+	if c, _ := s.SearchCandidates(ctx, SearchQuery{Q: "billing", Attributes: ticket("PROJ-2")}, 10); len(c) != 0 {
+		t.Fatalf("other attribute value %+v", c)
 	}
 	hits := []api.SearchHit{c[0].SearchHit, c[1].SearchHit}
 	if err := s.Snippets(ctx, "billing", hits); err != nil {

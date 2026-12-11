@@ -7,11 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -49,6 +49,9 @@ type memTurn struct {
 	Attempts   int        `json:"attempts,omitempty"`
 	UploadedAt *time.Time `json:"uploaded_at,omitempty"`
 	Preview    string     `json:"preview,omitempty"`
+	// Paths are the files the turn's tool calls edited, relative to the
+	// session's directory, for recent_paths attributes.
+	Paths []string `json:"paths,omitempty"`
 	// Rev counts content changes, so an upload that raced a capture is
 	// sent again.
 	Rev int64 `json:"rev"`
@@ -236,18 +239,6 @@ func (a *Agent) capLock(hsid string) *sync.Mutex {
 	return m
 }
 
-func copyCursor(c capture.Cursor) capture.Cursor {
-	out := capture.Cursor{Ordinal: c.Ordinal, Seen: maps.Clone(c.Seen)}
-	if c.Files != nil {
-		out.Files = map[string]*capture.FileCursor{}
-		for k, v := range c.Files {
-			fc := *v
-			out.Files[k] = &fc
-		}
-	}
-	return out
-}
-
 // captureMode says what a capture does with the records it reads.
 type captureMode int
 
@@ -279,7 +270,11 @@ func (a *Agent) capture(hsid string, mode captureMode) error {
 		return errMemoryOff
 	}
 	harness, path, private := ms.Harness, ms.Transcript, ms.Private
-	cur := copyCursor(ms.Cursor)
+	var cwd string
+	if s, ok := a.st.Sessions[hsid]; ok {
+		cwd = s.Cwd
+	}
+	cur := ms.Cursor.Clone()
 	a.mu.Unlock()
 	if path == "" {
 		return nil
@@ -386,6 +381,7 @@ func (a *Agent) capture(hsid string, mode captureMode) error {
 				t.Attempts, t.NextAt = 0, time.Time{}
 			}
 			t.Preview = preview(t.Entries)
+			t.Paths = appendNew(t.Paths, editedPaths(cwd, seg.Entries)...)
 		}
 		last := i == len(segments)-1
 		t.Open = !(seg.Closed || (last && mode == captureFinal))
@@ -494,6 +490,26 @@ func mergeRedactions(have []api.Redaction, add map[string]int) []api.Redaction {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Rule < out[j].Rule })
 	return out
+}
+
+// editedPaths returns the files the entries' tool calls edited, relative
+// to the session's directory cwd.
+func editedPaths(cwd string, entries []capture.Entry) []string {
+	var paths []string
+	for _, e := range entries {
+		paths = append(paths, e.Paths...)
+	}
+	return relativePaths(cwd, paths)
+}
+
+// appendNew appends the values that list does not hold yet.
+func appendNew(list []string, values ...string) []string {
+	for _, v := range values {
+		if !slices.Contains(list, v) {
+			list = append(list, v)
+		}
+	}
+	return list
 }
 
 // preview is the first line of the turn's prompt, redacted like the rest.

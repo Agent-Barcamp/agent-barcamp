@@ -1,9 +1,7 @@
 package server
 
 import (
-	"errors"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -75,26 +73,20 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request, id auth.Iden
 		return
 	}
 	room, err := s.joinRoom(r.Context(), s.reader(r.Context(), id), sess, req.Kind, req.Key)
-	switch {
-	case errors.Is(err, errForbidden):
-		writeError(w, http.StatusForbidden, "forbidden", "you may not read this "+string(req.Kind))
-	case errors.Is(err, errUnknown):
-		writeError(w, http.StatusNotFound, "not_found", "the provider does not know this "+string(req.Kind))
-	case errors.Is(err, store.ErrRoomLimit):
-		writeError(w, http.StatusTooManyRequests, "room_limit",
-			"the session joined "+strconv.Itoa(s.cfg.RoomLimit)+" repo and task rooms; leave one first")
-	case errors.Is(err, store.ErrRoomClosed):
-		writeError(w, http.StatusConflict, "room_closed", "the ticket is done and its room closed")
-	case err != nil:
-		s.fail(w, r, err)
-	default:
-		rooms, err := s.withOnline(r.Context(), []store.Room{room})
-		if err != nil {
-			s.fail(w, r, err)
+	if err != nil {
+		if status, code, reason, ok := s.joinRefusal(req.Kind, req.Key, err); ok {
+			writeError(w, status, code, reason)
 			return
 		}
-		writeJSON(w, http.StatusOK, rooms[0])
+		s.fail(w, r, err)
+		return
 	}
+	rooms, err := s.withOnline(r.Context(), []store.Room{room})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rooms[0])
 }
 
 func (s *Server) handleLeave(w http.ResponseWriter, r *http.Request, id auth.Identity) {
@@ -187,7 +179,7 @@ func (s *Server) handlePresence(w http.ResponseWriter, r *http.Request, id auth.
 	}
 	out := make([]api.Presence, len(members))
 	for i, m := range members {
-		out[i] = m.Presence()
+		out[i] = api.Presence{Session: visibleSession(id, m), LastSeen: m.LastSeen}
 	}
 	writeJSON(w, http.StatusOK, out)
 }

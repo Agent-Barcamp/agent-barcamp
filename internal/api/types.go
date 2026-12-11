@@ -100,18 +100,21 @@ type Message struct {
 
 // Session is one agent session.
 type Session struct {
-	ID               string       `json:"id"`
-	Owner            Principal    `json:"owner"`
-	Harness          Harness      `json:"harness"`
-	HarnessSessionID string       `json:"harness_session_id"`
-	Workstation      string       `json:"workstation,omitempty"`
-	Repo             string       `json:"repo,omitempty"`
-	Branch           string       `json:"branch,omitempty"`
-	Ticket           string       `json:"ticket,omitempty"`
-	State            SessionState `json:"state"`
-	Private          bool         `json:"private"`
-	StartedAt        time.Time    `json:"started_at"`
-	EndedAt          *time.Time   `json:"ended_at,omitempty"`
+	ID               string    `json:"id"`
+	Owner            Principal `json:"owner"`
+	Harness          Harness   `json:"harness"`
+	HarnessSessionID string    `json:"harness_session_id"`
+	// Repo is the repository the session works in, the key of access
+	// control.
+	Repo string `json:"repo,omitempty"`
+	// Attributes are the session's configured attributes in their
+	// configured order; readers other than the owner see only those
+	// visible to readers.
+	Attributes []Attribute  `json:"attributes"`
+	State      SessionState `json:"state"`
+	Private    bool         `json:"private"`
+	StartedAt  time.Time    `json:"started_at"`
+	EndedAt    *time.Time   `json:"ended_at,omitempty"`
 }
 
 // Presence is one connected session as others see it.
@@ -125,22 +128,47 @@ type RegisterSessionRequest struct {
 	Harness          Harness `json:"harness"`
 	HarnessSessionID string  `json:"harness_session_id"`
 	Repo             string  `json:"repo,omitempty"`
-	Branch           string  `json:"branch,omitempty"`
-	Ticket           string  `json:"ticket,omitempty"`
+	// Attributes are the session's attributes. A request without them
+	// (null) comes from a helper before 0.5.0, whose Branch and Ticket the
+	// server maps to attributes.
+	Attributes []Attribute `json:"attributes"`
+	// AutoJoin proposes the rooms the session joins. The server joins
+	// those whose kind and key its providers know and the session's person
+	// may read, and refuses the others.
+	AutoJoin []RoomRef `json:"auto_join,omitempty"`
+	// Branch and Ticket come only from helpers before 0.5.0 and are
+	// accepted until 0.7.0.
+	Branch string `json:"branch,omitempty"`
+	Ticket string `json:"ticket,omitempty"`
 }
 
 // RegisterSessionResponse returns the session and the rooms it joined.
 type RegisterSessionResponse struct {
 	Session Session `json:"session"`
 	Rooms   []Room  `json:"rooms"`
+	// Refused lists the proposed rooms the server did not join, and why.
+	Refused []RefusedRoom `json:"refused,omitempty"`
+}
+
+// RefusedRoom is a proposed room the server did not join.
+type RefusedRoom struct {
+	RoomRef
+	Code   string `json:"code"`
+	Reason string `json:"reason"`
 }
 
 // UpdateSessionRequest changes mutable session fields; nil fields stay.
 type UpdateSessionRequest struct {
 	State   *SessionState `json:"state,omitempty"`
 	Private *bool         `json:"private,omitempty"`
-	Branch  *string       `json:"branch,omitempty"`
-	Ticket  *string       `json:"ticket,omitempty"`
+	// Attributes, when set, replace the session's attributes.
+	Attributes *[]Attribute `json:"attributes,omitempty"`
+	// AutoJoin proposes rooms to join, as at registration.
+	AutoJoin []RoomRef `json:"auto_join,omitempty"`
+	// Branch and Ticket come only from helpers before 0.5.0 and are
+	// accepted until 0.7.0; they are ignored when Attributes is set.
+	Branch *string `json:"branch,omitempty"`
+	Ticket *string `json:"ticket,omitempty"`
 }
 
 // JoinRoomRequest joins a session to a room keyed by something that exists.
@@ -264,7 +292,6 @@ type SearchHit struct {
 	SessionID string    `json:"session_id,omitempty"`
 	RoomID    string    `json:"room_id,omitempty"`
 	Repo      string    `json:"repo,omitempty"`
-	Ticket    string    `json:"ticket,omitempty"`
 	Owner     Principal `json:"owner"`
 	Snippet   string    `json:"snippet"`
 	At        time.Time `json:"at"`

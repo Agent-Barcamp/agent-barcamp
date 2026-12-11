@@ -187,18 +187,19 @@ func setNonEmpty(q url.Values, kv ...string) {
 }
 
 type sessionsPage struct {
-	Repo, Ticket, Person string
-	Sessions             []api.Session
-	Older                string
+	// Attribute filters by one attribute, name=value.
+	Repo, Attribute, Person string
+	Sessions                []api.Session
+	Older                   string
 }
 
 const sessionsPageSize = 50
 
 func (w *Web) handleSessions(rw http.ResponseWriter, r *http.Request, v *viewer) {
 	q := r.URL.Query()
-	p := sessionsPage{Repo: q.Get("repo"), Ticket: q.Get("ticket"), Person: q.Get("person")}
+	p := sessionsPage{Repo: q.Get("repo"), Attribute: q.Get("attribute"), Person: q.Get("person")}
 	aq := url.Values{"limit": {strconv.Itoa(sessionsPageSize)}}
-	setNonEmpty(aq, "repo", p.Repo, "ticket", p.Ticket, "person", p.Person, "before", q.Get("before"))
+	setNonEmpty(aq, "repo", p.Repo, "attribute", p.Attribute, "person", p.Person, "before", q.Get("before"))
 	if err := w.api(v).do(r.Context(), "GET", "/api/v1/sessions", aq, nil, &p.Sessions); err != nil {
 		w.fail(rw, r, v, err)
 		return
@@ -206,7 +207,7 @@ func (w *Web) handleSessions(rw http.ResponseWriter, r *http.Request, v *viewer)
 	if len(p.Sessions) == sessionsPageSize {
 		last := p.Sessions[len(p.Sessions)-1].StartedAt
 		older := url.Values{"before": {last.Format(time.RFC3339Nano)}}
-		setNonEmpty(older, "repo", p.Repo, "ticket", p.Ticket, "person", p.Person)
+		setNonEmpty(older, "repo", p.Repo, "attribute", p.Attribute, "person", p.Person)
 		p.Older = "/sessions?" + older.Encode()
 	}
 	w.render(rw, r, http.StatusOK, "sessions", "Sessions", "sessions", v, p)

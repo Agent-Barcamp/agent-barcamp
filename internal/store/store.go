@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -82,6 +83,11 @@ var migrations embed.FS
 // Migrate applies the embedded migrations that are not yet applied. An
 // advisory lock lets every replica call it on start.
 func (s *Store) Migrate(ctx context.Context) error {
+	return s.migrateThrough(ctx, math.MaxInt)
+}
+
+// migrateThrough applies the migrations up to and including version last.
+func (s *Store) migrateThrough(ctx context.Context, last int) error {
 	conn, err := s.pool.Acquire(ctx)
 	if err != nil {
 		return err
@@ -106,6 +112,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 		version, err := strconv.Atoi(strings.SplitN(base, "_", 2)[0])
 		if err != nil {
 			return fmt.Errorf("migration %s: no version prefix", base)
+		}
+		if version > last {
+			break
 		}
 		var applied bool
 		if err := conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)", version).Scan(&applied); err != nil {

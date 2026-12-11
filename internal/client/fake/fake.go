@@ -26,31 +26,32 @@ type Server struct {
 	URL string
 	srv *httptest.Server
 
-	mu           sync.Mutex
-	config       api.ServerConfig
-	devAuth      bool
-	oidcTokens   map[string]string // access token -> person
-	enrolRefresh string            // refresh token of the last enrolment
-	workstations map[string]*workstation
-	credentials  map[string]string // credential -> workstation id
-	sessions     map[string]*api.Session
-	sessionWS    map[string]string // session id -> workstation id
-	rooms        map[string]*api.Room
-	roomKeys     map[string]string          // kind/key -> room id
-	members      map[string]map[string]bool // room id -> session ids
-	messages     map[string]*api.Message
-	events       []api.Event
-	seq          int64
-	replayFloor  int64
-	idempotency  map[string]api.Message
-	acks         []api.AckDeliveryRequest
-	acked        map[string]bool // message|session
-	updates      map[string]int  // session id -> PATCH count
-	subs         map[*subscriber]struct{}
-	connects     int
-	lastEventIDs []string
-	next         int
-	notify       chan struct{}
+	mu            sync.Mutex
+	config        api.ServerConfig
+	sessionConfig api.SessionConfig
+	devAuth       bool
+	oidcTokens    map[string]string // access token -> person
+	enrolRefresh  string            // refresh token of the last enrolment
+	workstations  map[string]*workstation
+	credentials   map[string]string // credential -> workstation id
+	sessions      map[string]*api.Session
+	sessionWS     map[string]string // session id -> workstation id
+	rooms         map[string]*api.Room
+	roomKeys      map[string]string          // kind/key -> room id
+	members       map[string]map[string]bool // room id -> session ids
+	messages      map[string]*api.Message
+	events        []api.Event
+	seq           int64
+	replayFloor   int64
+	idempotency   map[string]api.Message
+	acks          []api.AckDeliveryRequest
+	acked         map[string]bool // message|session
+	updates       map[string]int  // session id -> PATCH count
+	subs          map[*subscriber]struct{}
+	connects      int
+	lastEventIDs  []string
+	next          int
+	notify        chan struct{}
 
 	transcriptDeletes []string
 	turns             map[string]map[int64]*api.UploadTurnRequest // session id -> turn seq -> turn
@@ -176,6 +177,13 @@ func New(t testing.TB) *Server {
 // SetConfig sets what GET /api/v1/config answers.
 func (s *Server) SetConfig(c api.ServerConfig) { s.mu.Lock(); s.config = c; s.mu.Unlock() }
 
+// SetSessionConfig sets the session configuration the server publishes.
+func (s *Server) SetSessionConfig(c api.SessionConfig) {
+	s.mu.Lock()
+	s.sessionConfig = c
+	s.mu.Unlock()
+}
+
 // AddOIDCToken makes token an access token of person for enrolment.
 func (s *Server) AddOIDCToken(token, person string) {
 	s.mu.Lock()
@@ -217,7 +225,8 @@ func (s *Server) AddSession(person string, harness api.Harness, repo string) api
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	wsID, _ := s.enrolLocked(person, "other-"+person)
-	sess, _ := s.registerLocked(wsID, api.RegisterSessionRequest{Harness: harness, HarnessSessionID: s.id("hs"), Repo: repo})
+	sess, _ := s.registerLocked(wsID, api.RegisterSessionRequest{Harness: harness, HarnessSessionID: s.id("hs"), Repo: repo,
+		Attributes: []api.Attribute{}, AutoJoin: []api.RoomRef{{Kind: api.RoomRepo, Key: repo}, {Kind: api.RoomGeneral}}})
 	return sess.Session
 }
 
@@ -395,6 +404,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, c caller) {
 		s.enrolRefresh = req.RefreshToken
 		id, cred := s.enrolLocked(c.person, req.Name)
 		writeJSON(w, 200, api.EnrolWorkstationResponse{WorkstationID: id, Credential: cred})
+	case r.Method == "GET" && path == "/session-config":
+		writeJSON(w, 200, s.sessionConfig)
 	case r.Method == "GET" && path == "/workstations":
 		var out []api.Workstation
 		for _, ws := range s.workstations {
@@ -434,12 +445,10 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, c caller) {
 			if req.Private != nil {
 				sess.Private = *req.Private
 			}
-			if req.Branch != nil {
-				sess.Branch = *req.Branch
+			if req.Attributes != nil {
+				sess.Attributes = *req.Attributes
 			}
-			if req.Ticket != nil {
-				sess.Ticket = *req.Ticket
-			}
+			s.joinAllLocked(sess.ID, req.AutoJoin)
 		}
 		writeJSON(w, 200, sess)
 	case len(parts) == 3 && parts[0] == "sessions" && parts[2] == "end" && r.Method == "POST":
@@ -648,25 +657,30 @@ func (s *Server) registerLocked(wsID string, req api.RegisterSessionRequest) (ap
 		Owner:            api.Principal{Person: ws.person},
 		Harness:          req.Harness,
 		HarnessSessionID: req.HarnessSessionID,
-		Workstation:      ws.name,
 		Repo:             req.Repo,
-		Branch:           req.Branch,
-		Ticket:           req.Ticket,
+		Attributes:       req.Attributes,
 		State:            api.StateIdle,
 		StartedAt:        time.Now(),
 	}
 	sess.Owner.SessionID = sess.ID
 	s.sessions[sess.ID] = sess
 	s.sessionWS[sess.ID] = wsID
+	return api.RegisterSessionResponse{Session: *sess, Rooms: s.joinAllLocked(sess.ID, req.AutoJoin)}, nil
+}
+
+// joinAllLocked joins the proposed rooms with a key, and general.
+func (s *Server) joinAllLocked(sessionID string, refs []api.RoomRef) []api.Room {
 	var rooms []api.Room
-	if req.Repo != "" {
-		rooms = append(rooms, s.roomLocked(s.joinLocked(sess.ID, api.RoomRepo, req.Repo)))
+	for _, ref := range refs {
+		key := ref.Key
+		if ref.Kind == api.RoomGeneral && key == "" {
+			key = "general"
+		}
+		if key != "" {
+			rooms = append(rooms, s.roomLocked(s.joinLocked(sessionID, ref.Kind, key)))
+		}
 	}
-	if req.Ticket != "" {
-		rooms = append(rooms, s.roomLocked(s.joinLocked(sess.ID, api.RoomTask, req.Ticket)))
-	}
-	rooms = append(rooms, s.roomLocked(s.joinLocked(sess.ID, api.RoomGeneral, "general")))
-	return api.RegisterSessionResponse{Session: *sess, Rooms: rooms}, nil
+	return rooms
 }
 
 func (s *Server) joinLocked(sessionID string, kind api.RoomKind, key string) string {

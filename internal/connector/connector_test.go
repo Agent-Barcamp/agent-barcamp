@@ -310,7 +310,8 @@ func newWorld(t *testing.T, agent *fakeAgent, memory bool, mod func(*Participant
 		t.Fatal(err)
 	}
 	w.alice = client.New(b.url, ws.Credential)
-	res, err := w.alice.RegisterSession(ctx, api.RegisterSessionRequest{Harness: api.HarnessClaudeCode, HarnessSessionID: "a1", Repo: "acme/api"})
+	res, err := w.alice.RegisterSession(ctx, api.RegisterSessionRequest{Harness: api.HarnessClaudeCode, HarnessSessionID: "a1", Repo: "acme/api",
+		Attributes: []api.Attribute{}, AutoJoin: []api.RoomRef{{Kind: api.RoomRepo, Key: "acme/api"}}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -202,21 +202,22 @@ func (w *Web) handlePurgeSession(rw http.ResponseWriter, r *http.Request, v *vie
 }
 
 type searchPage struct {
-	Q, Repo, Ticket, Person, Harness, Since, Until string
-	Searched                                       bool
-	Hits                                           []api.SearchHit
+	// Attribute filters by one attribute of the writing session, name=value.
+	Q, Repo, Attribute, Person, Harness, Since, Until string
+	Searched                                          bool
+	Hits                                              []api.SearchHit
 }
 
 func (w *Web) handleSearch(rw http.ResponseWriter, r *http.Request, v *viewer) {
 	q := r.URL.Query()
-	p := searchPage{Q: q.Get("q"), Repo: q.Get("repo"), Ticket: q.Get("ticket"), Person: q.Get("person"),
+	p := searchPage{Q: q.Get("q"), Repo: q.Get("repo"), Attribute: q.Get("attribute"), Person: q.Get("person"),
 		Harness: q.Get("harness"), Since: q.Get("since"), Until: q.Get("until")}
 	if strings.TrimSpace(p.Q) == "" {
 		w.render(rw, r, http.StatusOK, "search", "Search", "search", v, p)
 		return
 	}
 	aq := url.Values{"q": {p.Q}, "limit": {"50"}}
-	setNonEmpty(aq, "repo", p.Repo, "ticket", p.Ticket, "person", p.Person, "harness", p.Harness)
+	setNonEmpty(aq, "repo", p.Repo, "attribute", p.Attribute, "person", p.Person, "harness", p.Harness)
 	// Date inputs give days; until includes its whole day.
 	for k, val := range map[string]string{"since": p.Since, "until": p.Until} {
 		if val == "" {

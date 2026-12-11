@@ -3,7 +3,7 @@
 <h1>Sessions</h1>
 <form class="filters" method="get" action="/sessions" role="search">
   <div><label for="repo">Repository</label><input id="repo" name="repo" value="{{$d.Repo}}" placeholder="group/project"></div>
-  <div><label for="ticket">Ticket</label><input id="ticket" name="ticket" value="{{$d.Ticket}}"></div>
+  <div><label for="attribute">Attribute</label><input id="attribute" name="attribute" value="{{$d.Attribute}}" placeholder="name=value" pattern="[a-z][a-z0-9_]*=.+"></div>
   <div><label for="person">Person</label><input id="person" name="person" value="{{$d.Person}}"></div>
   <div class="actions"><button type="submit">Filter</button> <a href="/sessions">Clear</a></div>
 </form>

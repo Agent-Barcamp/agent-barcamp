@@ -13,7 +13,7 @@ import type {
   Tab,
   Turn,
 } from '../types'
-import { orderedRooms, plain, statusSegments } from './format'
+import { joinedRooms, plain, statusSegments } from './format'
 import { enc } from './helper'
 import type { Reply } from './helper'
 import {
@@ -116,7 +116,7 @@ export async function refreshPane($: EngineInterface): Promise<void> {
 /** The room the Rooms tab shows: the one picked, else the first joined. */
 export async function currentRoom($: EngineInterface, status: HelperStatus | null): Promise<string> {
   const picked = await getRoom($)
-  const rooms = orderedRooms(status)
+  const rooms = joinedRooms(status)
   return rooms.some(one => one.id === picked) ? picked : (rooms[0]?.id ?? '')
 }
 

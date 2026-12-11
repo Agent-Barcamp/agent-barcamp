@@ -11,7 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -44,8 +44,6 @@ type Config struct {
 	Paths Paths
 	// Server picks the credential when several are stored.
 	Server string
-	// TicketPattern finds the ticket key in a branch name.
-	TicketPattern string
 	// IdleTimeout stops the helper this long after its last session ended;
 	// default 10 minutes.
 	IdleTimeout time.Duration
@@ -97,21 +95,23 @@ type Config struct {
 
 // Session is one harness session the helper serves.
 type Session struct {
-	Harness          api.Harness      `json:"harness"`
-	HarnessSessionID string           `json:"harness_session_id"`
-	ServerID         string           `json:"server_id,omitempty"`
-	TranscriptPath   string           `json:"transcript_path,omitempty"`
-	Cwd              string           `json:"cwd,omitempty"`
-	PID              int              `json:"pid,omitempty"`
-	InboxSocket      string           `json:"inbox_socket,omitempty"`
-	InboxToken       string           `json:"inbox_token,omitempty"`
-	Repo             string           `json:"repo,omitempty"`
-	Branch           string           `json:"branch,omitempty"`
-	Ticket           string           `json:"ticket,omitempty"`
-	State            api.SessionState `json:"state"`
-	Private          bool             `json:"private"`
-	Rooms            []api.Room       `json:"rooms,omitempty"`
-	StartedAt        time.Time        `json:"started_at"`
+	Harness          api.Harness `json:"harness"`
+	HarnessSessionID string      `json:"harness_session_id"`
+	ServerID         string      `json:"server_id,omitempty"`
+	TranscriptPath   string      `json:"transcript_path,omitempty"`
+	Cwd              string      `json:"cwd,omitempty"`
+	PID              int         `json:"pid,omitempty"`
+	InboxSocket      string      `json:"inbox_socket,omitempty"`
+	InboxToken       string      `json:"inbox_token,omitempty"`
+	Repo             string      `json:"repo,omitempty"`
+	// Attributes are the attributes last sent to the server.
+	Attributes []api.Attribute `json:"attributes,omitempty"`
+	// AutoJoin are the rooms last proposed, in configured order.
+	AutoJoin  []api.RoomRef    `json:"auto_join,omitempty"`
+	State     api.SessionState `json:"state"`
+	Private   bool             `json:"private"`
+	Rooms     []api.Room       `json:"rooms,omitempty"`
+	StartedAt time.Time        `json:"started_at"`
 	// LastHook is when a hook of the session last reached the helper.
 	LastHook time.Time `json:"last_hook"`
 }
@@ -165,7 +165,6 @@ type state struct {
 type Agent struct {
 	cfg        Config
 	log        *log.Logger
-	ticket     *regexp.Regexp
 	deliverers map[api.Harness]Deliverer
 
 	mu         sync.Mutex
@@ -185,17 +184,17 @@ type Agent struct {
 	memWake    chan struct{}
 	inflight   map[string]bool
 	mem        memory
+	// org is the server's session configuration, fetched at most every
+	// orgRefresh; configErr the last configuration problem logged.
+	org       api.SessionConfig
+	orgAt     time.Time
+	configErr string
+	// slow keeps the values of command sources per session.
+	slow map[string]*slowCache
 }
 
 // New returns a helper for cfg.
 func New(cfg Config) (*Agent, error) {
-	if cfg.TicketPattern == "" {
-		cfg.TicketPattern = DefaultTicketPattern
-	}
-	ticket, err := regexp.Compile(cfg.TicketPattern)
-	if err != nil {
-		return nil, fmt.Errorf("ticket pattern: %w", err)
-	}
 	def := func(d *time.Duration, v time.Duration) {
 		if *d <= 0 {
 			*d = v
@@ -238,8 +237,8 @@ func New(cfg Config) (*Agent, error) {
 	a := &Agent{
 		cfg:        cfg,
 		log:        log.New(cfg.Log, "agent-barcamp: ", log.LstdFlags),
-		ticket:     ticket,
 		deliverers: deliverers,
+		slow:       map[string]*slowCache{},
 		st:         state{Sessions: map[string]*Session{}, Journal: map[string]*journalEntry{}},
 		rooms:      map[string]api.Room{},
 		authors:    map[string]api.Session{},
@@ -429,7 +428,7 @@ func registerResponseLocked(s *Session) api.RegisterSessionResponse {
 	return api.RegisterSessionResponse{
 		Session: api.Session{
 			ID: s.ServerID, Harness: s.Harness, HarnessSessionID: s.HarnessSessionID,
-			Repo: s.Repo, Branch: s.Branch, Ticket: s.Ticket, State: s.State, Private: s.Private, StartedAt: s.StartedAt,
+			Repo: s.Repo, Attributes: append([]api.Attribute{}, s.Attributes...), State: s.State, Private: s.Private, StartedAt: s.StartedAt,
 		},
 		Rooms: append([]api.Room(nil), s.Rooms...),
 	}
@@ -478,18 +477,18 @@ func (a *Agent) RegisterSession(ctx context.Context, req api.HelperRegisterReque
 }
 
 func (a *Agent) registerWithServer(ctx context.Context, hsid, cwd string) (api.RegisterSessionResponse, error) {
-	work := resolveWork(ctx, cwd, a.ticket)
+	c := a.serverClient()
+	repo, attrs, rooms := a.describe(ctx, c, hsid, cwd)
 	a.mu.Lock()
 	s, ok := a.st.Sessions[hsid]
 	if !ok {
 		a.mu.Unlock()
 		return api.RegisterSessionResponse{}, errors.New("the session ended")
 	}
-	s.Repo, s.Branch, s.Ticket = work.Repo, work.Branch, work.Ticket
-	req := api.RegisterSessionRequest{Harness: s.Harness, HarnessSessionID: hsid, Repo: s.Repo, Branch: s.Branch, Ticket: s.Ticket}
+	s.Repo, s.Attributes, s.AutoJoin = repo, attrs, rooms
+	req := api.RegisterSessionRequest{Harness: s.Harness, HarnessSessionID: hsid, Repo: repo, Attributes: attrs, AutoJoin: rooms}
 	private := s.Private
 	a.mu.Unlock()
-	c := a.serverClient()
 	if c == nil {
 		a.mu.Lock()
 		if s, ok := a.st.Sessions[hsid]; ok && a.enrol.running {
@@ -514,6 +513,9 @@ func (a *Agent) registerWithServer(ctx context.Context, hsid, cwd string) (api.R
 			return registerResponseLocked(s), errNotRegistered
 		}
 		return api.RegisterSessionResponse{}, errNotRegistered
+	}
+	for _, r := range resp.Refused {
+		a.log.Printf("session %s: the server did not join %s %q: %s", hsid, r.Kind, r.Key, r.Reason)
 	}
 	if private {
 		p := true
@@ -700,8 +702,9 @@ func (a *Agent) heartbeatLoop(ctx context.Context) {
 
 func (a *Agent) heartbeat(ctx context.Context) {
 	type beat struct {
-		hsid, serverID, cwd, branch, ticket string
-		state                               api.SessionState
+		hsid, serverID, cwd string
+		attrs               []api.Attribute
+		state               api.SessionState
 	}
 	var beats []beat
 	var dead []string
@@ -721,7 +724,7 @@ func (a *Agent) heartbeat(ctx context.Context) {
 				}
 			}
 		}
-		beats = append(beats, beat{hsid, s.ServerID, s.Cwd, s.Branch, s.Ticket, s.State})
+		beats = append(beats, beat{hsid, s.ServerID, s.Cwd, s.Attributes, s.State})
 	}
 	a.mu.Unlock()
 	for _, hsid := range dead {
@@ -737,14 +740,11 @@ func (a *Agent) heartbeat(ctx context.Context) {
 			_, _ = a.registerWithServer(ctx, b.hsid, b.cwd)
 			continue
 		}
-		work := resolveWork(ctx, b.cwd, a.ticket)
+		_, attrs, rooms := a.describe(ctx, c, b.hsid, b.cwd)
 		st := b.state
 		req := api.UpdateSessionRequest{State: &st}
-		if work.Branch != b.branch && work.Branch != "" {
-			req.Branch = &work.Branch
-		}
-		if work.Ticket != b.ticket && work.Ticket != "" {
-			req.Ticket = &work.Ticket
+		if !slices.Equal(attrs, b.attrs) {
+			req.Attributes, req.AutoJoin = &attrs, rooms
 		}
 		rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		_, err := c.UpdateSession(rctx, b.serverID, req)
@@ -762,13 +762,9 @@ func (a *Agent) heartbeat(ctx context.Context) {
 			continue
 		}
 		a.mu.Lock()
-		if s, ok := a.st.Sessions[b.hsid]; ok {
-			if req.Branch != nil {
-				s.Branch = work.Branch
-			}
-			if req.Ticket != nil {
-				s.Ticket = work.Ticket
-			}
+		if s, ok := a.st.Sessions[b.hsid]; ok && req.Attributes != nil {
+			s.Attributes, s.AutoJoin = attrs, rooms
+			a.persistLocked()
 		}
 		a.mu.Unlock()
 	}
@@ -1229,7 +1225,8 @@ func (a *Agent) Status(hsid string) api.Status {
 	}
 	st.SessionID = s.ServerID
 	rooms := append([]api.Room(nil), s.Rooms...)
-	sort.SliceStable(rooms, func(i, j int) bool { return roomOrder(rooms[i].Kind) < roomOrder(rooms[j].Kind) })
+	order := func(r api.Room) int { return roomOrder(s.AutoJoin, r) }
+	sort.SliceStable(rooms, func(i, j int) bool { return order(rooms[i]) < order(rooms[j]) })
 	for _, r := range rooms {
 		st.Rooms = append(st.Rooms, api.StatusRoom{ID: r.ID, Kind: r.Kind, Key: r.Key, Online: r.Online})
 		st.Online = max(st.Online, r.Online)
@@ -1238,16 +1235,16 @@ func (a *Agent) Status(hsid string) api.Status {
 	return st
 }
 
-func roomOrder(k api.RoomKind) int {
-	switch k {
-	case api.RoomRepo:
-		return 0
-	case api.RoomTask:
-		return 1
-	case api.RoomGeneral:
-		return 2
+// roomOrder places a room in the status line: the rooms proposed at
+// start in their configured order, then the others in the order they
+// were joined.
+func roomOrder(proposed []api.RoomRef, r api.Room) int {
+	for i, p := range proposed {
+		if p.Kind == r.Kind && (p.Key == r.Key || r.Kind == api.RoomGeneral) {
+			return i
+		}
 	}
-	return 3
+	return len(proposed)
 }
 
 // Resolve finds the session of a caller by harness session id, Claude Code
@@ -1294,11 +1291,7 @@ func (a *Agent) Resolve(hsid, inbox string, pids []int) (api.HelperSession, bool
 	if found == nil {
 		return api.HelperSession{}, false
 	}
-	return api.HelperSession{
-		Harness: found.Harness, HarnessSessionID: found.HarnessSessionID, SessionID: found.ServerID,
-		Repo: found.Repo, Branch: found.Branch, Ticket: found.Ticket, State: found.State, Private: found.Private,
-		Ambiguous: ambiguous,
-	}, true
+	return found.helper(ambiguous), true
 }
 
 // ResolveDir finds the session that works in dir, a repository's top
@@ -1324,10 +1317,16 @@ func (a *Agent) ResolveDir(dir string) (api.HelperSession, bool) {
 	if found == nil {
 		return api.HelperSession{}, false
 	}
+	return found.helper(false), true
+}
+
+// helper returns the helper API's view of the session.
+func (s *Session) helper(ambiguous bool) api.HelperSession {
 	return api.HelperSession{
-		Harness: found.Harness, HarnessSessionID: found.HarnessSessionID, SessionID: found.ServerID,
-		Repo: found.Repo, Branch: found.Branch, Ticket: found.Ticket, State: found.State, Private: found.Private,
-	}, true
+		Harness: s.Harness, HarnessSessionID: s.HarnessSessionID, SessionID: s.ServerID,
+		Repo: s.Repo, Attributes: append([]api.Attribute{}, s.Attributes...), State: s.State, Private: s.Private,
+		Ambiguous: ambiguous,
+	}
 }
 
 // noteJoined and noteLeft keep a session's room list current after the MCP

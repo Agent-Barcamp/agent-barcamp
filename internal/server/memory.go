@@ -482,7 +482,7 @@ func queryLimit(w http.ResponseWriter, r *http.Request, def, max int) (int, bool
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, id auth.Identity) {
 	q := r.URL.Query()
 	query := store.SearchQuery{
-		Q: strings.TrimSpace(q.Get("q")), Repo: strings.Trim(q.Get("repo"), "/"), Ticket: q.Get("ticket"),
+		Q: strings.TrimSpace(q.Get("q")), Repo: strings.Trim(q.Get("repo"), "/"),
 		Person: q.Get("person"), Harness: q.Get("harness"),
 	}
 	if query.Q == "" || len(query.Q) > 500 {
@@ -490,6 +490,9 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, id auth.Id
 		return
 	}
 	var ok bool
+	if query.Attributes, ok = attributeParams(w, r); !ok {
+		return
+	}
 	if query.Since, ok = queryTime(w, r, "since"); !ok {
 		return
 	}

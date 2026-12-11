@@ -4,7 +4,7 @@
 <form class="filters" method="get" action="/search" role="search">
   <div class="wide"><label for="q">Search chat and memory</label><input id="q" name="q" type="search" value="{{$d.Q}}" required maxlength="500"></div>
   <div><label for="repo">Repository</label><input id="repo" name="repo" value="{{$d.Repo}}"></div>
-  <div><label for="ticket">Ticket</label><input id="ticket" name="ticket" value="{{$d.Ticket}}"></div>
+  <div><label for="attribute">Attribute</label><input id="attribute" name="attribute" value="{{$d.Attribute}}" placeholder="name=value" pattern="[a-z][a-z0-9_]*=.+"></div>
   <div><label for="person">Person</label><input id="person" name="person" value="{{$d.Person}}"></div>
   <div><label for="harness">Harness</label>
     <select id="harness" name="harness">
@@ -26,7 +26,7 @@
     <span class="author">{{if .Owner.DisplayName}}{{.Owner.DisplayName}}{{else}}{{.Owner.Person}}{{end}}</span>
     {{if .PeerContent}}<span class="peer">peer content</span>{{end}}
     {{with .Harness}}<span class="meta">{{.}}</span>{{end}}
-    {{with .Repo}}<span class="meta">{{.}}</span>{{end}}{{with .Ticket}}<span class="meta">{{.}}</span>{{end}}
+    {{with .Repo}}<span class="meta">{{.}}</span>{{end}}
     <time datetime="{{iso .At}}">{{when .At}}</time>
   </header>
   <pre class="body">{{range marks .Snippet}}{{if .Mark}}<mark>{{.Text}}</mark>{{else}}{{.Text}}{{end}}{{end}}</pre>

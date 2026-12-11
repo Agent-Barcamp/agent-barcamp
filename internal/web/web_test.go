@@ -224,7 +224,9 @@ func (a *app) repoRoom(devToken, harnessID, repo string) (api.Session, api.Room)
 	a.t.Helper()
 	var res api.RegisterSessionResponse
 	if s := a.apiAs(devToken, "POST", "/api/v1/sessions", api.RegisterSessionRequest{
-		Harness: api.HarnessClaudeCode, HarnessSessionID: harnessID, Repo: repo, Branch: "feat/ABC-1-x"}, &res); s != http.StatusOK {
+		Harness: api.HarnessClaudeCode, HarnessSessionID: harnessID, Repo: repo,
+		Attributes: []api.Attribute{{Name: "ticket", Label: "Ticket", Value: "ABC-1"}, {Name: "note", Label: "Note", Value: "**owner only** <b>x</b>", Visibility: api.VisibleToOwner}},
+		AutoJoin:   []api.RoomRef{{Kind: api.RoomRepo, Key: repo}}}, &res); s != http.StatusOK {
 		a.t.Fatalf("register: %d", s)
 	}
 	for _, r := range res.Rooms {
@@ -465,8 +467,22 @@ func TestPages(t *testing.T) {
 
 	// Sessions by repository; bob may not read the repository.
 	_, body, _ = alice.get("/sessions?repo=acme/api")
-	if !strings.Contains(body, "/sessions/"+sess.ID) || !strings.Contains(body, "ABC-1") {
+	if !strings.Contains(body, "/sessions/"+sess.ID) || !strings.Contains(body, `href="/sessions?attribute=ticket=ABC-1"`) || !strings.Contains(body, "Ticket") {
 		t.Fatalf("sessions page: %s", body)
+	}
+	_, body, _ = alice.get("/sessions?attribute=ticket%3DABC-1")
+	if !strings.Contains(body, "/sessions/"+sess.ID) || !strings.Contains(body, `value="ticket=ABC-1"`) {
+		t.Fatalf("sessions by attribute: %s", body)
+	}
+	if _, body, _ = alice.get("/sessions?attribute=ticket%3DABC-2"); strings.Contains(body, "/sessions/"+sess.ID) {
+		t.Fatalf("sessions by another attribute value: %s", body)
+	}
+	_, body, _ = alice.get("/sessions/" + sess.ID)
+	if !strings.Contains(body, "<dt>Ticket</dt>") || !strings.Contains(body, "**owner only** &lt;b&gt;x&lt;/b&gt;") {
+		t.Fatalf("session page lacks its attributes: %s", body)
+	}
+	if _, body, _ = a.login("carl", "acme-devs").get("/sessions/" + sess.ID); !strings.Contains(body, "<dt>Ticket</dt>") || strings.Contains(body, "owner only") {
+		t.Fatalf("another reader's session page: %s", body)
 	}
 	if s, _, _ := a.login("bob").get("/sessions/" + sess.ID); s != http.StatusNotFound {
 		t.Fatalf("bob reads alice's session: %d", s)

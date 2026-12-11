@@ -10,6 +10,10 @@ data:
   access.json: |
     {{- dict "rules" .Values.access.static.rules | toPrettyJson | nindent 4 }}
   {{- end }}
+  {{- with .Values.sessionConfig }}
+  session.json: |
+    {{- toPrettyJson . | nindent 4 }}
+  {{- end }}
   {{- if include "agent-barcamp.inClusterAgents" . }}
   services.json: |
     {{- include "agent-barcamp.services" . | nindent 4 }}

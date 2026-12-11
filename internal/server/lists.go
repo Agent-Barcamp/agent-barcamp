@@ -83,7 +83,7 @@ func (s *Server) handleGetRoom(w http.ResponseWriter, r *http.Request, id auth.I
 }
 
 // handleListSessions lists the sessions the caller may read, the most
-// recently started first, filtered by repository, ticket and person.
+// recently started first, filtered by repository, attributes and person.
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request, id auth.Identity) {
 	limit, ok := pageLimit(w, r)
 	if !ok {
@@ -93,10 +93,14 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request, id a
 	if !ok {
 		return
 	}
+	attrs, ok := attributeParams(w, r)
+	if !ok {
+		return
+	}
 	q := r.URL.Query()
 	f := store.SessionFilter{
-		Repo: strings.Trim(q.Get("repo"), "/"), Ticket: q.Get("ticket"), Person: q.Get("person"),
-		Before: before, Limit: limit,
+		Repo: strings.Trim(q.Get("repo"), "/"), Person: q.Get("person"),
+		Attributes: attrs, Own: id.Owners(), Before: before, Limit: limit,
 	}
 	rd := s.reader(r.Context(), id)
 	out := []api.Session{}
@@ -115,7 +119,7 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request, id a
 				return
 			}
 			if ok && len(out) < limit {
-				out = append(out, sess.Session)
+				out = append(out, visibleSession(id, sess))
 			}
 		}
 		if len(batch) < f.Limit || len(out) >= limit {

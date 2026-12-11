@@ -1,0 +1,163 @@
+package agent
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/client"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/client/fake"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/server"
+)
+
+// exampleConfig is the server configuration of docs/session-attributes.md
+// that reproduces the behaviour before configurable attributes.
+var exampleConfig = api.SessionConfig{
+	Attributes: []api.AttributeSpec{
+		{Name: "branch", Label: "Branch", Source: api.AttributeSource{Type: api.SourceGitBranch}},
+		{Name: "ticket", Label: "Ticket", Source: api.AttributeSource{Type: api.SourceBranchRegex, Pattern: `[A-Z][A-Z0-9]+-\d+`}},
+		{Name: "workstation", Label: "Workstation", Source: api.AttributeSource{Type: api.SourceWorkstation}},
+		{Name: "working_on", Label: "Working on", Source: api.AttributeSource{Type: api.SourceWorkingOn}},
+		{Name: "recent_paths", Label: "Recent files", Source: api.AttributeSource{Type: api.SourceRecentPaths}},
+	},
+	Rooms: api.RoomConfig{Rules: []api.RoomRule{{Kind: api.RoomTask, Attribute: "ticket"}}},
+}
+
+// The server's session configuration and the workstation's settings
+// decide the attributes and rooms; transcript-derived attributes follow
+// the captured turns and disappear when the session turns private.
+func TestSessionAttributesEndToEnd(t *testing.T) {
+	ts := realServer(t, func(d *server.Deps) { d.SessionConfig = exampleConfig })
+	dir, err := os.MkdirTemp("", "bca")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	paths := Paths{Socket: filepath.Join(dir, "agent.sock"), State: filepath.Join(dir, "state"), Config: filepath.Join(dir, "config")}
+	if _, err := Enrol(context.Background(), EnrolOptions{Server: ts.URL, Name: "laptop", DevPerson: "alice:acme-devs", ConfigDir: paths.Config}); err != nil {
+		t.Fatal(err)
+	}
+	// the workstation hides its name and adds a value only its owner sees
+	writeSettings(t, paths.Config, `{"server": "`+ts.URL+`", "attributes": [
+		{"name": "workstation", "disabled": true},
+		{"name": "note", "visibility": "owner", "source": {"type": "command", "command": ["echo", "secret plan"]}}]}`)
+	th := startHelperAt(t, nil, paths, func(c *Config) {
+		c.HoldWindow = 100 * time.Millisecond
+		c.HeartbeatInterval = 100 * time.Millisecond
+	})
+	h := &memHelper{testHelper: th, tr: &claudeTranscript{t: t, path: filepath.Join(dir, "m.jsonl")}}
+	repo := gitRepo(t, "git@git.example.org:acme/api.git", "feat/PROJ-12-login")
+	if err := h.local.Do(context.Background(), "POST", "/v1/sessions", api.HelperRegisterRequest{
+		Harness: api.HarnessClaudeCode, HarnessSessionID: "m1", TranscriptPath: h.tr.path, Cwd: repo, PID: os.Getpid(),
+	}, &h.reg); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(h.reg.Session.Attributes); !slices.Equal(got, []string{"branch=feat/PROJ-12-login", "ticket=PROJ-12", "note=secret plan"}) {
+		t.Fatalf("attributes %v", got)
+	}
+	if got := roomList(h.reg.Rooms); got != "repo:acme/api,task:PROJ-12" {
+		t.Fatalf("rooms %s", got)
+	}
+	sid := h.reg.Session.ID
+	alice := client.New(ts.URL, "dev:alice:acme-devs")
+	bob := client.New(ts.URL, "dev:bob:acme-devs")
+	attrsOf := func(c *client.Client) []api.Attribute {
+		s, err := c.GetSession(context.Background(), sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.Attributes
+	}
+	if v := api.AttributeValue(attrsOf(bob), "note"); v != "" {
+		t.Fatalf("bob sees the owner-only note %q", v)
+	}
+
+	// a captured turn that edits a file shows up as working_on and
+	// recent_paths at the next heartbeat
+	h.tr.prompt("fix the login form")
+	h.tr.add(h.tr.record("assistant", []map[string]any{{"type": "tool_use", "name": "Edit",
+		"input": map[string]any{"file_path": filepath.Join(repo, "web", "login.go"), "old_string": "a", "new_string": "b"}}}))
+	h.tr.add(h.tr.record("assistant", []map[string]any{{"type": "tool_use", "name": "Write",
+		"input": map[string]any{"file_path": "/etc/elsewhere.conf", "content": "x"}}}))
+	h.tr.end()
+	h.stop(t)
+	eventually(t, "transcript attributes on the server", func() bool {
+		a := attrsOf(bob)
+		return api.AttributeValue(a, "working_on") == "fix the login form" && api.AttributeValue(a, "recent_paths") == "web/login.go"
+	})
+
+	// Claude Code's generated title replaces the prompt
+	h.tr.add(map[string]any{"type": "ai-title", "aiTitle": "Neutral session title", "sessionId": "m1"})
+	h.tr.prompt("next step")
+	h.tr.end()
+	h.stop(t)
+	eventually(t, "the title as working_on", func() bool {
+		return api.AttributeValue(attrsOf(bob), "working_on") == "Neutral session title"
+	})
+
+	// a private session keeps none of them, on the server and locally
+	h.do(t, "POST", "/v1/sessions/m1/private", api.HelperPrivateRequest{Private: true})
+	eventually(t, "transcript attributes gone", func() bool {
+		a := attrsOf(alice)
+		return api.AttributeValue(a, "working_on") == "" && api.AttributeValue(a, "recent_paths") == "" && api.AttributeValue(a, "ticket") == "PROJ-12"
+	})
+	time.Sleep(300 * time.Millisecond) // a few heartbeats
+	if a := attrsOf(alice); api.AttributeValue(a, "working_on") != "" {
+		t.Fatalf("a heartbeat sent a transcript attribute of a private session: %v", names(a))
+	}
+
+	// the filters find the session by attribute
+	var found []api.Session
+	if err := bob.Do(context.Background(), "GET", "/api/v1/sessions?attribute=ticket=PROJ-12", nil, &found, nil); err != nil || len(found) != 1 {
+		t.Fatalf("filter: %v %v", found, err)
+	}
+}
+
+// An older helper sends a branch and a ticket instead of attributes; the
+// server maps them and joins the ticket's room as before.
+func TestOldHelperRegistration(t *testing.T) {
+	ts := realServer(t)
+	old := client.New(ts.URL, "dev:carol:acme-devs")
+	res, err := old.RegisterSession(context.Background(), api.RegisterSessionRequest{
+		Harness: api.HarnessCodex, HarnessSessionID: "o1", Repo: "acme/api", Branch: "feat/PROJ-3-x", Ticket: "PROJ-3"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := names(res.Session.Attributes); !slices.Equal(got, []string{"workstation=dev", "branch=feat/PROJ-3-x", "ticket=PROJ-3"}) {
+		t.Fatalf("attributes %v", got)
+	}
+	if got := roomList(res.Rooms); got != "repo:acme/api,task:PROJ-3" {
+		t.Fatalf("rooms %s", got)
+	}
+}
+
+// A server configuration that names a local source is ignored as a whole:
+// the helper falls back to its defaults and runs nothing.
+func TestHelperIgnoresServerConfigWithLocalSources(t *testing.T) {
+	srv := fake.New(t)
+	srv.SetSessionConfig(api.SessionConfig{Attributes: []api.AttributeSpec{
+		{Name: "branch", Source: api.AttributeSource{Type: api.SourceGitBranch}},
+		{Name: "x", Source: api.AttributeSource{Type: sourceCommand}},
+	}})
+	h := startHelper(t, srv, nil)
+	repo := gitRepo(t, "git@git.example.org:acme/api.git", "main")
+	res := h.register(t, api.HelperRegisterRequest{Harness: api.HarnessCodex, HarnessSessionID: "c1", Cwd: repo, PID: os.Getpid()})
+	got := names(res.Session.Attributes)
+	if len(got) != 2 || got[0] != "branch=main" || !strings.HasPrefix(got[1], "workstation=") {
+		t.Fatalf("attributes %v", got)
+	}
+}
+
+func roomList(rooms []api.Room) string {
+	var out []string
+	for _, r := range rooms {
+		out = append(out, string(r.Kind)+":"+r.Key)
+	}
+	slices.Sort(out)
+	return strings.Join(out, ",")
+}
