@@ -188,7 +188,7 @@ func (w *Web) handleHome(rw http.ResponseWriter, r *http.Request, v *viewer) {
 		return
 	}
 	p.Happened = fold(act.Items, activityItems)
-	if err := c.do(ctx, "GET", "/api/v1/rooms", nil, nil, &rooms); err != nil {
+	if err := c.do(ctx, "GET", "/api/v1/rooms", url.Values{"scope": {"all"}}, nil, &rooms); err != nil {
 		w.fail(rw, r, v, err)
 		return
 	}

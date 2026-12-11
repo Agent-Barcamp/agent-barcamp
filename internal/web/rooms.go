@@ -12,16 +12,9 @@ import (
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 )
 
-// roomItem is a room of the API's room list. Joined says whether the
-// viewer works in the room; nil when the server does not tell.
-type roomItem struct {
-	api.Room
-	Joined *bool `json:"joined,omitempty"`
-}
-
 // roomRow is one room of the room list with the people around its fire.
 type roomRow struct {
-	roomItem
+	api.Room
 	People []string
 	// Counts shows the unread count: in a room the viewer works in, or
 	// in every room when the server does not tell which.
@@ -39,27 +32,42 @@ type roomsPage struct {
 	Q string
 }
 
-// listRooms returns every room the viewer may read, most recent first.
-func (w *Web) listRooms(ctx context.Context, v *viewer) ([]roomItem, error) {
-	var rooms []roomItem
-	err := w.api(v).do(ctx, "GET", "/api/v1/rooms", url.Values{"scope": {"all"}}, nil, &rooms)
+// listRooms returns the rooms of a scope, most recent first: "all" the
+// viewer may read, "joined" those they work in. Servers before scopes
+// answer every room to both.
+func (w *Web) listRooms(ctx context.Context, v *viewer, scope string) ([]api.Room, error) {
+	var rooms []api.Room
+	err := w.api(v).do(ctx, "GET", "/api/v1/rooms", url.Values{"scope": {scope}}, nil, &rooms)
 	return rooms, err
 }
 
 func (w *Web) handleRooms(rw http.ResponseWriter, r *http.Request, v *viewer) {
-	rooms, err := w.listRooms(r.Context(), v)
+	ctx := r.Context()
+	rooms, err := w.listRooms(ctx, v, "all")
 	if err != nil {
 		w.fail(rw, r, v, err)
 		return
 	}
-	p := roomsPage{Q: strings.TrimSpace(r.URL.Query().Get("q"))}
+	mine, err := w.listRooms(ctx, v, "joined")
+	if err != nil {
+		w.fail(rw, r, v, err)
+		return
+	}
+	// A server that knows the viewer's rooms marks them joined.
+	joined := map[string]bool{}
+	for _, room := range mine {
+		if room.Joined {
+			joined[room.ID] = true
+		}
+	}
+	p := roomsPage{Q: strings.TrimSpace(r.URL.Query().Get("q")), Grouped: len(joined) > 0}
 	for _, room := range rooms {
-		if p.Q != "" && !strings.Contains(strings.ToLower(roomTitle(room.Room)), strings.ToLower(p.Q)) {
+		if p.Q != "" && !strings.Contains(strings.ToLower(roomTitle(room)), strings.ToLower(p.Q)) {
 			continue
 		}
-		row := roomRow{roomItem: room, Counts: room.Joined == nil || *room.Joined}
+		row := roomRow{Room: room, Counts: !p.Grouped || joined[room.ID]}
 		if room.Online > 0 {
-			presence, err := w.presence(r.Context(), v, room.ID)
+			presence, err := w.presence(ctx, v, room.ID)
 			if err != nil {
 				w.fail(rw, r, v, err)
 				return
@@ -70,10 +78,7 @@ func (w *Web) handleRooms(rw http.ResponseWriter, r *http.Request, v *viewer) {
 				}
 			}
 		}
-		if room.Joined != nil {
-			p.Grouped = true
-		}
-		if room.Joined != nil && *room.Joined {
+		if joined[room.ID] {
 			p.Mine = append(p.Mine, row)
 		} else {
 			p.Others = append(p.Others, row)
@@ -243,7 +248,7 @@ func (w *Web) handleRoom(rw http.ResponseWriter, r *http.Request, v *viewer) {
 
 // unread returns how many messages of a room are new to the viewer.
 func (w *Web) unread(ctx context.Context, v *viewer, roomID string) (int, error) {
-	rooms, err := w.listRooms(ctx, v)
+	rooms, err := w.listRooms(ctx, v, "all")
 	if err != nil {
 		return 0, err
 	}

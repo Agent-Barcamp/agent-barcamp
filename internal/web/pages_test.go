@@ -266,17 +266,10 @@ func TestSearchResults(t *testing.T) {
 }
 
 // Just happened keeps to the viewer's rooms, folds one person's routine
-// notes and puts warnings and questions first.
+// notes and puts warnings and questions first. The server answers every
+// room by default, so the page asks for the viewer's rooms by name.
 func TestJustHappenedFolds(t *testing.T) {
-	var scope string
-	a := newApp(t, options{api: func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/api/v1/me/activity" {
-				scope = r.URL.Query().Get("scope")
-			}
-			next.ServeHTTP(w, r)
-		})
-	}})
+	a := newApp(t, options{})
 	_, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
 	a.postAs(bobDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindWarning, Body: "Renaming client.Do"})
 	for i := 0; i < 12; i++ {
@@ -285,20 +278,15 @@ func TestJustHappenedFolds(t *testing.T) {
 	}
 	alice := a.login("alice", "acme-devs")
 	_, body, _ := alice.get("/")
-	if scope != "joined" {
-		t.Errorf("activity asked with scope %q", scope)
-	}
-	if !strings.Contains(section(t, body, "happened-h"), "Renaming client.Do") {
-		t.Errorf("Just happened in my rooms: %s", section(t, body, "happened-h"))
+	mine := section(t, body, "happened-h")
+	if !strings.Contains(mine, "Renaming client.Do") || strings.Contains(mine, "Bumped") || !strings.Contains(mine, `href="/?scope=all"`) {
+		t.Errorf("Just happened in my rooms: %s", mine)
 	}
 	_, body, _ = alice.get("/?scope=all")
-	if scope != "all" {
-		t.Errorf("every room asked with scope %q", scope)
-	}
 	happened := section(t, body, "happened-h")
 	w, n := strings.Index(happened, "Renaming client.Do"), strings.Index(happened, "Bumped 11 dependencies")
 	if w < 0 || n < w || strings.Count(happened, "Bumped") != 1 || !strings.Contains(happened, "and 11 more notes by bob") {
-		t.Errorf("Just happened: %s", happened)
+		t.Errorf("Just happened in every room: %s", happened)
 	}
 	if !strings.Contains(happened, `href="/">only my rooms</a>`) {
 		t.Error("no way back to my rooms")

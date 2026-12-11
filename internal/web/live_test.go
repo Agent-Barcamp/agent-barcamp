@@ -162,36 +162,19 @@ func rewrite(next http.Handler, edit func(r *http.Request, v any) any) http.Hand
 }
 
 // The room list puts the rooms the viewer works in first and counts
-// unread messages only there; a filter finds a room among many.
+// unread messages only there; a filter finds a room among many. The
+// server answers every room by default, so the page asks for the
+// viewer's rooms by name.
 func TestRoomsGroupedByJoined(t *testing.T) {
-	var joined string
-	a := newApp(t, options{api: func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == "GET" && r.URL.Path == "/api/v1/rooms" {
-				if r.URL.Query().Get("scope") != "all" {
-					t.Errorf("room list asked with scope %q", r.URL.Query().Get("scope"))
-				}
-				rewrite(next, func(_ *http.Request, v any) any {
-					for _, room := range v.([]any) {
-						m := room.(map[string]any)
-						m["joined"] = m["id"] == joined
-					}
-					return v
-				})(w, r)
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
-	}})
+	a := newApp(t, options{})
 	_, mine := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
 	_, other := a.register(bobDev, "b1", "acme/web", "Web")
-	joined = mine.ID
 	a.postAs(bobDev, api.PostMessageRequest{RoomID: mine.ID, Kind: api.KindNote, Body: "one"})
 	a.postAs(bobDev, api.PostMessageRequest{RoomID: other.ID, Kind: api.KindNote, Body: "two"})
 	alice := a.login("alice", "acme-devs")
 	_, body, _ := alice.get("/rooms")
 	yours, others := section(t, body, "mine-h"), section(t, body, "others-h")
-	if !strings.Contains(yours, "/rooms/"+mine.ID) || !strings.Contains(yours, `class="unread"`) {
+	if !strings.Contains(yours, "/rooms/"+mine.ID) || strings.Contains(yours, "/rooms/"+other.ID) || !strings.Contains(yours, `class="unread"`) {
 		t.Errorf("your rooms: %s", yours)
 	}
 	if !strings.Contains(others, "/rooms/"+other.ID) || strings.Contains(others, `class="unread"`) {
@@ -204,10 +187,20 @@ func TestRoomsGroupedByJoined(t *testing.T) {
 	if strings.Contains(body, "/rooms/"+mine.ID+"#") || !strings.Contains(body, "/rooms/"+other.ID) {
 		t.Errorf("filtered room list: %s", body)
 	}
-	// Without the server's word on joined rooms, the list stays one list.
+	// Around the fire on Now still shows every room with someone there.
+	_, body, _ = alice.get("/")
+	if !strings.Contains(section(t, body, "fire-h"), `href="/?room=`+other.ID+`"`) {
+		t.Errorf("Now's fire misses other rooms: %s", section(t, body, "fire-h"))
+	}
+
+	// A server before room scopes answers every room to both and marks
+	// none joined: the list stays one list with every unread count.
 	b := newApp(t, options{api: func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == "GET" && r.URL.Path == "/api/v1/rooms" {
+				q := r.URL.Query()
+				q.Set("scope", "all")
+				r.URL.RawQuery = q.Encode()
 				rewrite(next, func(_ *http.Request, v any) any {
 					for _, room := range v.([]any) {
 						delete(room.(map[string]any), "joined")
@@ -219,8 +212,11 @@ func TestRoomsGroupedByJoined(t *testing.T) {
 			next.ServeHTTP(w, r)
 		})
 	}})
-	b.register(aliceDev, "a1", "acme/api", "Rate limiter")
-	if _, body, _ := b.login("alice", "acme-devs").get("/rooms"); strings.Contains(body, "Your rooms") || !strings.Contains(body, "acme/api") {
+	_, r1 := b.register(aliceDev, "a1", "acme/api", "Rate limiter")
+	_, r2 := b.register(bobDev, "b1", "acme/web", "Web")
+	b.postAs(bobDev, api.PostMessageRequest{RoomID: r2.ID, Kind: api.KindNote, Body: "two"})
+	_, body, _ = b.login("alice", "acme-devs").get("/rooms")
+	if strings.Contains(body, "Your rooms") || !strings.Contains(body, "/rooms/"+r1.ID) || !strings.Contains(body, `class="unread"`) {
 		t.Errorf("ungrouped room list: %s", body)
 	}
 }
