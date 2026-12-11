@@ -174,7 +174,7 @@ func TestFraming(t *testing.T) {
 	if strings.Count(text, "peer message>>>") != 1 {
 		t.Errorf("the body can close the frame:\n%s", text)
 	}
-	if !strings.Contains(text, `session "sess-9"`) {
+	if !strings.Contains(text, `mentions ["sess-9"]`) {
 		t.Errorf("a session's question does not name the session to answer:\n%s", text)
 	}
 	if r := FrameRetraction("m/1", Source{Person: "Bob"}); !strings.HasPrefix(r, "[barcamp:retract:m_1] ▲ barcamp · ") || !strings.Contains(r, "Bob (a person)") || !strings.Contains(r, "Disregard its content") {
