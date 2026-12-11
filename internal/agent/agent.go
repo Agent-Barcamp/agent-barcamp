@@ -88,6 +88,9 @@ type Config struct {
 	// the default rules; default redact.toml in the config directory, when
 	// it exists.
 	RedactRules string
+	// OpenBrowser opens the sign-in page of POST /v1/enrol; nil uses the
+	// OS's opener.
+	OpenBrowser func(string) error
 	// Log receives the helper's log; nil discards it.
 	Log io.Writer
 }
@@ -166,8 +169,13 @@ type Agent struct {
 	deliverers map[api.Harness]Deliverer
 
 	mu         sync.Mutex
+	ctx        context.Context // Run's, for work that outlives a request
 	cred       *Credential
 	srv        *client.Client
+	enrol      enrolment
+	dropStream context.CancelFunc // ends the event stream of the current credential
+	credWake   chan struct{}      // a new credential is stored
+	beatNow    chan struct{}
 	connected  bool
 	st         state
 	rooms      map[string]api.Room    // room id -> room
@@ -235,8 +243,11 @@ func New(cfg Config) (*Agent, error) {
 		st:         state{Sessions: map[string]*Session{}, Journal: map[string]*journalEntry{}},
 		rooms:      map[string]api.Room{},
 		authors:    map[string]api.Session{},
+		ctx:        context.Background(),
 		wake:       make(chan struct{}, 1),
 		memWake:    make(chan struct{}, 1),
+		credWake:   make(chan struct{}, 1),
+		beatNow:    make(chan struct{}, 1),
 		inflight:   map[string]bool{},
 		mem:        memory{sessions: map[string]*memSession{}},
 	}
@@ -315,7 +326,7 @@ func (a *Agent) serverClient() *client.Client {
 	}
 	server := a.cfg.Server
 	if server == "" {
-		server = os.Getenv("AGENT_BARCAMP_SERVER")
+		server = DefaultServer(a.cfg.Paths.Config, os.Getenv)
 	}
 	cred, err := LoadCredential(a.cfg.Paths.Config, server)
 	if err != nil {
@@ -355,6 +366,9 @@ func (a *Agent) Run(ctx context.Context) error {
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	a.mu.Lock()
+	a.ctx = ctx
+	a.mu.Unlock()
 	httpServer := &http.Server{Handler: a.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	var wg sync.WaitGroup
 	run := func(f func(context.Context)) {
@@ -399,7 +413,7 @@ func (a *Agent) idleWatch(ctx context.Context, stop context.CancelFunc) {
 		case <-t.C:
 		}
 		a.mu.Lock()
-		idle := len(a.st.Sessions) == 0 && time.Since(a.lastActive) >= a.cfg.IdleTimeout && !a.memoryBusyLocked()
+		idle := len(a.st.Sessions) == 0 && time.Since(a.lastActive) >= a.cfg.IdleTimeout && !a.memoryBusyLocked() && !a.enrol.running
 		a.mu.Unlock()
 		if idle {
 			a.log.Printf("no session for %s, stopping", a.cfg.IdleTimeout)
@@ -477,8 +491,13 @@ func (a *Agent) registerWithServer(ctx context.Context, hsid, cwd string) (api.R
 	a.mu.Unlock()
 	c := a.serverClient()
 	if c == nil {
-		// an unenrolled workstation keeps no sessions, so the helper can stop
 		a.mu.Lock()
+		if s, ok := a.st.Sessions[hsid]; ok && a.enrol.running {
+			// registered by the heartbeat once the sign-in is done
+			defer a.mu.Unlock()
+			return registerResponseLocked(s), errNotRegistered
+		}
+		// an unenrolled workstation keeps no sessions, so the helper can stop
 		delete(a.st.Sessions, hsid)
 		a.persistLocked()
 		a.mu.Unlock()
@@ -673,8 +692,9 @@ func (a *Agent) heartbeatLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			a.heartbeat(ctx)
+		case <-a.beatNow:
 		}
+		a.heartbeat(ctx)
 	}
 }
 
@@ -786,14 +806,17 @@ func (a *Agent) streamLoop(ctx context.Context) {
 			select {
 			case <-ctx.Done():
 				return
+			case <-a.credWake:
 			case <-time.After(30 * time.Second):
 			}
 			continue
 		}
+		sctx, drop := context.WithCancel(ctx)
 		a.mu.Lock()
 		cursor := a.st.Cursor
+		a.dropStream = drop
 		a.mu.Unlock()
-		err := c.Stream(ctx, client.StreamOptions{
+		err := c.Stream(sctx, client.StreamOptions{
 			LastEventID: cursor,
 			OnEvent:     func(ev api.Event) error { a.handleEvent(ctx, c, ev); return nil },
 			OnResync:    func() { a.resync(ctx, c) },
@@ -806,13 +829,19 @@ func (a *Agent) streamLoop(ctx context.Context) {
 			MaxBackoff: a.cfg.StreamMaxBackoff,
 			KeepAlive:  a.cfg.KeepAlive,
 		})
+		dropped := sctx.Err() != nil
+		drop()
 		if ctx.Err() != nil {
 			return
+		}
+		if dropped {
+			continue // the credential changed
 		}
 		a.log.Printf("event stream stopped: %v", err)
 		select {
 		case <-ctx.Done():
 			return
+		case <-a.credWake:
 		case <-time.After(60 * time.Second):
 		}
 	}
@@ -1182,12 +1211,14 @@ func (a *Agent) confirmAndAck(ctx context.Context) {
 // Status returns the status object for a session; hsid "" gives the
 // helper's connection only.
 func (a *Agent) Status(hsid string) api.Status {
+	a.serverClient() // loads a credential stored since the last call
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	st := api.Status{
 		Connected: a.connected,
 		Rooms:     []api.StatusRoom{},
 		Memory:    api.MemoryStatus{State: api.MemoryOff, QuarantinedTurns: []int64{}},
+		Enrolment: a.enrolStatusLocked(),
 	}
 	if a.cred != nil {
 		st.Server = a.cred.Server

@@ -185,6 +185,60 @@
       },
       "line": "barcamp ● no rooms   0 online   memory ✓",
       "memory_color": "green"
+    },
+    {
+      "name": "workstation not signed in",
+      "time_zone": "UTC",
+      "now": 0,
+      "snapshot": {
+        "reason": "ok",
+        "at": 0,
+        "status": {
+          "connected": false,
+          "rooms": [],
+          "online": 0,
+          "memory": { "state": "off" },
+          "enrolment": { "state": "not_enrolled" }
+        }
+      },
+      "line": "barcamp ○ not signed in",
+      "memory_color": ""
+    },
+    {
+      "name": "failed sign-in is not signed in",
+      "time_zone": "UTC",
+      "now": 0,
+      "snapshot": {
+        "reason": "ok",
+        "at": 0,
+        "status": {
+          "connected": false,
+          "rooms": [],
+          "online": 0,
+          "memory": { "state": "off" },
+          "enrolment": { "state": "failed", "server": "https://barcamp.example.org", "error": "sign-in refused" }
+        }
+      },
+      "line": "barcamp ○ not signed in",
+      "memory_color": ""
+    },
+    {
+      "name": "sign-in under way",
+      "time_zone": "UTC",
+      "now": 0,
+      "snapshot": {
+        "reason": "ok",
+        "at": 0,
+        "status": {
+          "connected": false,
+          "rooms": [],
+          "online": 0,
+          "memory": { "state": "off" },
+          "enrolment": { "state": "enrolling", "server": "https://barcamp.example.org" }
+        }
+      },
+      "line": "barcamp ○ signing in",
+      "memory_color": ""
     }
   ]
 }

@@ -42,6 +42,19 @@ func SaveCredential(configDir string, c Credential) (string, error) {
 	return path, writePrivate(path, append(data, '\n'))
 }
 
+// credentialFiles lists the stored credential files, sorted.
+func credentialFiles(configDir string) []string {
+	matches, _ := filepath.Glob(filepath.Join(configDir, "*.json"))
+	files := matches[:0]
+	for _, m := range matches {
+		if filepath.Base(m) != settingsFile {
+			files = append(files, m)
+		}
+	}
+	sort.Strings(files)
+	return files
+}
+
 // LoadCredential reads the credential of server, or, when server is empty,
 // the only credential stored.
 func LoadCredential(configDir, server string) (Credential, error) {
@@ -53,8 +66,7 @@ func LoadCredential(configDir, server string) (Credential, error) {
 		}
 		path = p
 	} else {
-		matches, _ := filepath.Glob(filepath.Join(configDir, "*.json"))
-		sort.Strings(matches)
+		matches := credentialFiles(configDir)
 		switch len(matches) {
 		case 0:
 			return Credential{}, errNotEnrolled

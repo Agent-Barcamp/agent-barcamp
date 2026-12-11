@@ -98,6 +98,12 @@ func Segments(s Snapshot, now time.Time, loc *time.Location) []Segment {
 		return []Segment{head, {Text: "○", Color: Gray}, {Text: " " + why, Dim: true}}
 	}
 	st := s.Status
+	switch st.Enrolment.State {
+	case api.EnrolNone, api.EnrolFailed:
+		return []Segment{head, {Text: "○", Color: Gray}, {Text: " not signed in", Dim: true}}
+	case api.EnrolRunning:
+		return []Segment{head, {Text: "○", Color: Gray}, {Text: " signing in", Dim: true}}
+	}
 	elapsed := max(now.Sub(s.At), 0)
 	memory := []Segment{{Text: "   memory "}, Memory(st.Memory, elapsed, loc)}
 	if !st.Connected {

@@ -90,6 +90,11 @@ export function statusSegments(
     return [head, { text: '○', color: 'gray' }, { text: ` ${why}`, dim: true }]
   }
   const status = snapshot.status
+  const enrolment = status.enrolment?.state
+  if (enrolment === 'not_enrolled' || enrolment === 'failed' || enrolment === 'enrolling') {
+    const why = enrolment === 'enrolling' ? 'signing in' : 'not signed in'
+    return [head, { text: '○', color: 'gray' }, { text: ` ${why}`, dim: true }]
+  }
   const elapsedSeconds = Math.max(0, (now - snapshot.at) / 1000)
   const memory = memorySegment(status.memory, { ...options, elapsedSeconds })
   const memoryPart: Segment[] = [{ text: '   memory ' }, memory]

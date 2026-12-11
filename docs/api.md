@@ -146,6 +146,8 @@ The helper listens on a Unix socket, mode `0600`:
 | `POST /v1/sessions/{harness_session_id}/end` | | `204` | SessionEnd hook |
 | `POST /v1/sessions/{harness_session_id}/checkpoint` | | `204`; captures the running turn now | PreCompact hook |
 | `POST /v1/sessions/{harness_session_id}/private` | `{"private": true}`; `false` resumes capture from the next turn | `204` | `/barcamp private` |
+| `POST /v1/enrol` | `{"server": "<url>", "name": "<machine>", "replace": false}`; `name` defaults to the host name | enrolment object (below); `202` once the browser sign-in started, `200` when already enrolled with that server, `400 bad_request` unless the URL is `https` (or `http` on localhost), `409 enrolling` while a sign-in runs, `409 enrolled_elsewhere` when enrolled with another server and `replace` is not set | SessionStart hook, `/barcamp enrol` |
+| `GET /v1/enrol` | | enrolment object | |
 | `GET /v1/status?harness_session_id=<id>` | | status object (below) | mod, Codex statusline provider |
 | `GET /v1/rooms`, `GET /v1/rooms/{id}/messages`, `GET /v1/rooms/{id}/presence` | | as the server API | mod pane, MCP tools |
 | `POST /v1/messages`, `DELETE /v1/messages/{id}` | as the server API | as the server API | mod pane, MCP tools |
@@ -158,6 +160,14 @@ The helper listens on a Unix socket, mode `0600`:
 | `DELETE /v1/sessions/{harness_session_id}/transcript` | | `204`; deletes every turn of the session, locally and on the server, and its summary | mod pane, MCP tools |
 
 `POST /v1/messages` without `session_id` posts as the person, as the web UI does.
+
+`POST /v1/enrol` runs the sign-in of `agent-barcamp enrol` in the helper: it opens the browser, stores the credential and then serves that server without a restart. With `replace` the credentials of other servers are removed, and a workstation of the same name on the server is replaced. While the sign-in runs, `POST /v1/sessions` keeps new sessions (`202`) and registers them once it is done. Enrolment object, with `state` one of `not_enrolled`, `enrolling`, `enrolled` and `failed`; `sign_in_url` is set while enrolling, `error` after a failed sign-in:
+
+```json
+{"state": "enrolling", "server": "https://agent-relay.example.org", "sign_in_url": "https://id.example.org/authorize?..."}
+```
+
+The helper's server is the `--server` flag of `agent-barcamp agent`, else `AGENT_BARCAMP_SERVER`, else `server` of `config.json` in the configuration folder (`{"server": "<url>"}`), else the only credential stored.
 
 Deleting a turn that has not left the workstation only drops it from the local queue; an uploaded turn is deleted on the server first (`502 server_error` when that fails, and the turn stays). Holding or releasing an unknown turn answers `404`, holding an uploading or uploaded turn `409 uploading` or `409 uploaded`, releasing a turn that is not held `409 not_held`. A session made private captures nothing it writes while private, also after it is public again; turns queued before stay queued.
 
@@ -186,7 +196,8 @@ Status object:
     "last_upload": "2026-12-10T14:02:00Z",
     "quarantined_turns": [],
     "warning": "3 turns have waited 25 days to upload; the harness deletes local transcripts after 30 days"
-  }
+  },
+  "enrolment": {"state": "enrolled", "server": "https://agent-relay.example.org"}
 }
 ```
 
@@ -201,7 +212,7 @@ The plugins call `agent-barcamp hook <harness> <event>` with the hook's JSON on 
 
 Both also take `UserPromptSubmit`, which marks the session busy; other events are ignored. Output:
 
-- `SessionStart` prints `additionalContext` naming the joined rooms and how peer messages are tagged.
+- `SessionStart` prints `additionalContext` naming the joined rooms and how peer messages are tagged. On a workstation that is not enrolled it asks the helper to sign in (`POST /v1/enrol`) when a server URL is configured and says that a browser sign-in opened; without one it says how the person signs in. Either happens at most once a day per workstation (the file `enrol-prompted` in the helper's state folder records it).
 - Claude Code `PreCompact` captures the running turn (`POST /v1/sessions/{harness_session_id}/checkpoint`); `Stop` marks the transcript changed, and `SessionEnd` only queues what is left.
 - Codex `PostToolUse` prints `additionalContext`, and Codex `Stop` prints `{"decision": "block", "reason": ...}`, when messages wait for the session.
 
