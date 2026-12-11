@@ -587,6 +587,10 @@ func TestStaticAndHeaders(t *testing.T) {
 	if s, _, _ := b.get("/no-such-page"); s != http.StatusNotFound {
 		t.Fatalf("unknown page: %d", s)
 	}
+	// The header carries the logo mark next to the name, drawn in the text colour so it follows the colour scheme.
+	if s, body, _ := b.get("/rooms"); s != http.StatusOK || !strings.Contains(body, `class="brand-mark"`) || !strings.Contains(body, `fill="currentColor"`) {
+		t.Fatalf("logo in the header: %d", s)
+	}
 }
 
 // A web session's groups follow the identity provider through its refresh
