@@ -459,6 +459,11 @@ func (a *Agent) RegisterSession(ctx context.Context, req api.HelperRegisterReque
 	}
 	if req.PID > 0 {
 		s.PID = req.PID
+	} else if d, ok := a.deliverers[s.Harness].(*ClaudeDeliverer); ok && s.PID == 0 {
+		// registered without a pid (the mod, after a sign-in): the registry knows it
+		if e, ok := findClaudeEntry(d.home(), s.HarnessSessionID, 0); ok {
+			s.PID = e.PID
+		}
 	}
 	if req.InboxSocket != "" {
 		s.InboxSocket, s.InboxToken = req.InboxSocket, req.InboxToken

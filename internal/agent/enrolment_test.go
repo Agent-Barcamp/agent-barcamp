@@ -129,7 +129,7 @@ func TestHelperEnrolRefusals(t *testing.T) {
 	srv := fake.New(t)
 	h := startHelper(t, srv, func(c *Config) { c.OpenBrowser = func(string) error { return nil } })
 	ctx := context.Background()
-	for _, server := range []string{"", "barcamp.example.org", "ftp://barcamp.example.org", "http://barcamp.example.org", "https://"} {
+	for _, server := range []string{"barcamp.example.org", "ftp://barcamp.example.org", "http://barcamp.example.org", "https://"} {
 		err := h.local.Do(ctx, http.MethodPost, "/v1/enrol", api.HelperEnrolRequest{Server: server}, nil)
 		if status, code := enrolCode(err); status != 400 || code != "bad_request" {
 			t.Errorf("enrol %q = %v, want 400 bad_request", server, err)
@@ -142,6 +142,40 @@ func TestHelperEnrolRefusals(t *testing.T) {
 	if st := enrolStatus(t, h); st.State != api.EnrolDone || st.Server != srv.URL {
 		t.Fatalf("enrolment = %+v", st)
 	}
+}
+
+// A sign-in that names no server uses the configured one, or the one the
+// workstation is enrolled with; without either it says how to name one.
+// `/barcamp enrol` without a URL only printed its usage.
+func TestHelperEnrolWithoutAServerURL(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("AGENT_BARCAMP_SERVER", "")
+
+	enrolled := fake.New(t)
+	h := startHelper(t, enrolled, func(c *Config) { c.OpenBrowser = func(string) error { return nil } })
+	var st api.EnrolStatus
+	if err := h.local.Do(ctx, http.MethodPost, "/v1/enrol", api.HelperEnrolRequest{}, &st); err != nil || st.State != api.EnrolDone || st.Server != enrolled.URL {
+		t.Fatalf("enrolled workstation = %+v, %v", st, err)
+	}
+
+	none := startHelper(t, nil, func(c *Config) { c.OpenBrowser = func(string) error { return nil } })
+	err := none.local.Do(ctx, http.MethodPost, "/v1/enrol", api.HelperEnrolRequest{}, nil)
+	if status, code := enrolCode(err); status != 400 || code != "no_server" || !strings.Contains(err.Error(), "server URL") {
+		t.Fatalf("nothing configured = %v", err)
+	}
+
+	srv := oidcServer(t)
+	browser := make(browserQueue, 1)
+	configured := startHelper(t, nil, func(c *Config) { c.OpenBrowser = browser.open })
+	if err := os.MkdirAll(configured.paths.Config, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeSettings(t, configured.paths.Config, `{"server": "`+srv.URL+`"}`)
+	if err := configured.local.Do(ctx, http.MethodPost, "/v1/enrol", api.HelperEnrolRequest{}, &st); err != nil || st.Server != srv.URL {
+		t.Fatalf("configured server = %+v, %v", st, err)
+	}
+	browser.signIn(t)
+	eventually(t, "the enrolment", func() bool { return enrolStatus(t, configured).State == api.EnrolDone })
 }
 
 func TestHelperEnrolReplacesAnotherServer(t *testing.T) {

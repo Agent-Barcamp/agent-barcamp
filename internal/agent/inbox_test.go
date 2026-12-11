@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"os"
 	"testing"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
@@ -85,4 +86,29 @@ func TestForYouIgnoresOtherPeople(t *testing.T) {
 	mine := srv.AddSession("alice", api.HarnessCodex, "acme/api")
 	srv.Quarantine(mine.ID, 4)
 	eventually(t, "the held turn for you", func() bool { return h.status(t, "unknown").ForYou == 1 })
+}
+
+// A held turn of any of the person's sessions, on this workstation or
+// another, is released or deleted by its server session id: the inbox names
+// no harness session, and the band offered only a dead end for them.
+func TestHeldTurnsOfAnySessionAreReleasedOrDeleted(t *testing.T) {
+	srv := fake.New(t)
+	h := startHelper(t, srv, nil)
+	elsewhere := srv.AddSession("alice", api.HarnessCodex, "acme/api")
+	srv.Quarantine(elsewhere.ID, 4)
+	ctx := context.Background()
+	here := h.register(t, api.HelperRegisterRequest{Harness: api.HarnessCodex, HarnessSessionID: "c-1", PID: os.Getpid()}).Session
+	srv.Quarantine(here.ID, 5)
+	if err := h.local.Do(ctx, "POST", "/v1/sessions/"+elsewhere.ID+"/turns/4/release", nil, nil); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if err := h.local.Do(ctx, "POST", "/v1/sessions/"+elsewhere.ID+"/turns/4/release", nil, nil); err == nil {
+		t.Fatal("a turn released twice")
+	}
+	if err := h.local.Do(ctx, "DELETE", "/v1/sessions/"+here.ID+"/turns/5", nil, nil); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if got := srv.TurnDeletes(); len(got) != 1 || got[0].SessionID != here.ID || got[0].TurnSeq != 5 {
+		t.Fatalf("deletes = %+v", got)
+	}
 }
