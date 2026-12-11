@@ -35,6 +35,7 @@ func (s *Store) ListMessagesByAuthor(ctx context.Context, person string, before 
 
 // SessionFilter selects sessions; empty fields match everything.
 type SessionFilter struct {
+	// Repo selects the sessions that worked in a repository.
 	Repo   string
 	Person string
 	// Attributes must all match; see attributeMatch.
@@ -50,7 +51,7 @@ type SessionFilter struct {
 // started first. The caller filters by permission.
 func (s *Store) ListSessions(ctx context.Context, f SessionFilter) ([]Session, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+sessionColumns+sessionFrom+`
-		WHERE ($1 = '' OR s.repo = $1) AND `+attributeMatch("s", "$2", "$6")+` AND ($3 = '' OR s.person = $3)
+		WHERE ($1 = '' OR $1 = ANY(s.repos)) AND `+attributeMatch("s", "$2", "$6")+` AND ($3 = '' OR s.person = $3)
 			AND ($4::timestamptz IS NULL OR s.started_at < $4)
 		ORDER BY s.started_at DESC, s.id LIMIT $5`,
 		f.Repo, attributeFilters(f.Attributes), f.Person, nullTime(f.Before), f.Limit, nonNil(f.Own))

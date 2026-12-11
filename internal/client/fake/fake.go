@@ -107,6 +107,7 @@ func (s *Server) turnsLocked(sessionID string) []api.UploadTurnRequest {
 	for _, t := range s.turns[sessionID] {
 		c := *t
 		c.Entries = slices.Clone(t.Entries)
+		c.Repos = slices.Clone(t.Repos)
 		out = append(out, c)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].TurnSeq < out[j].TurnSeq })
@@ -322,6 +323,20 @@ func (s *Server) LastEventIDs() []string {
 	return slices.Clone(s.lastEventIDs)
 }
 
+// SessionRooms returns the rooms a session joined, as kind and key.
+func (s *Server) SessionRooms(sessionID string) []api.RoomRef {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []api.RoomRef
+	for roomID, m := range s.members {
+		if _, ok := m[sessionID]; ok {
+			room := s.rooms[roomID]
+			out = append(out, api.RoomRef{Kind: room.Kind, Key: room.Key})
+		}
+	}
+	return out
+}
+
 // Members returns the session ids joined to a room.
 func (s *Server) Members(roomID string) []string {
 	s.mu.Lock()
@@ -461,6 +476,9 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, c caller) {
 			}
 			if req.Attributes != nil {
 				sess.Attributes = *req.Attributes
+			}
+			if req.Repo != nil {
+				sess.Repo = *req.Repo
 			}
 			s.joinAllLocked(sess.ID, req.AutoJoin)
 		}
@@ -682,6 +700,10 @@ func (s *Server) turnLocked(w http.ResponseWriter, r *http.Request, c caller, se
 		if !slices.ContainsFunc(t.Entries, func(o api.TranscriptEntry) bool { return o.Key == e.Key }) {
 			t.Entries = append(t.Entries, e)
 		}
+	}
+	// uploads add to a turn's repositories
+	if req.Repos != nil {
+		t.Repos = api.UnionRepos(t.Repos, req.Repos)
 	}
 	s.uploads = append(s.uploads, TurnUpload{SessionID: sessionID, TurnSeq: seq, Entries: len(req.Entries)})
 	w.WriteHeader(204)

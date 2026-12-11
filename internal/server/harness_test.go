@@ -81,6 +81,8 @@ func newClusterWith(t *testing.T, n int, mod func(*Config), deps func(*Deps)) []
 	access, err := providers.NewStatic(providers.StaticConfig{Rules: []providers.StaticRule{
 		{Groups: []string{"acme-devs"}, Repos: []string{"acme/**"}},
 		{People: []string{"carol"}, Repos: []string{"secret/**"}},
+		// erin, in acme-devs too, reads both
+		{People: []string{"erin"}, Repos: []string{"secret/**"}},
 	}})
 	if err != nil {
 		t.Fatal(err)

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,27 +18,28 @@ import (
 const maxIdents = 4 << 10
 
 // chunkContext is what a turn's chunks are indexed with besides their text:
-// its session's repository and attributes.
+// the turn's repositories and its session's attributes.
 type chunkContext struct {
-	repo       string
+	repos      []string
 	attributes []api.Attribute
 }
 
-// fields returns the repository and the values of the attributes everyone
-// who reads the session sees; values only its owner sees are left out, as
-// search shows hits to every reader.
+// fields returns the repositories and the values of the attributes
+// everyone who reads the session sees; values only its owner sees are left
+// out, as search shows hits to every reader.
 func (c chunkContext) fields() []string {
-	out := []string{c.repo}
+	out := slices.Clone(c.repos)
 	for _, a := range api.ReaderAttributes(c.attributes) {
 		out = append(out, a.Value)
 	}
 	return out
 }
 
-func sessionContext(ctx context.Context, q querier, sessionID string) (chunkContext, error) {
-	var c chunkContext
-	err := q.QueryRow(ctx, `SELECT repo, attributes FROM sessions WHERE id = $1`, sessionID).Scan(&c.repo, &c.attributes)
-	return c, notFound(err)
+// sessionAttributes returns the attributes of a session.
+func sessionAttributes(ctx context.Context, q querier, sessionID string) ([]api.Attribute, error) {
+	var attrs []api.Attribute
+	err := q.QueryRow(ctx, `SELECT attributes FROM sessions WHERE id = $1`, sessionID).Scan(&attrs)
+	return attrs, notFound(err)
 }
 
 // clean removes NUL characters, which PostgreSQL text refuses.
@@ -89,13 +91,14 @@ func writeChunks(ctx context.Context, tx pgx.Tx, sessionID string, turnSeq int64
 		prose, calls, toolOutput = append(prose, withTerms(ch.Prose)), append(calls, withTerms(ch.Calls)),
 			append(toolOutput, withTerms(ch.Output))
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO turn_chunks (session_id, turn_seq, created_at, part, part_byte, body, idents, tsv)
+	_, err := tx.Exec(ctx, `INSERT INTO turn_chunks (session_id, turn_seq, created_at, part, part_byte, body, idents, tsv,
+			repos)
 		SELECT $1, $2, $3, k.part, k.part_byte, k.body, k.idents,
 			setweight(to_tsvector('simple', k.header), 'A') || setweight(to_tsvector('simple', k.prose), 'B') ||
-			setweight(to_tsvector('simple', k.calls), 'C') || setweight(to_tsvector('simple', k.output), 'D')
+			setweight(to_tsvector('simple', k.calls), 'C') || setweight(to_tsvector('simple', k.output), 'D'), $12
 		FROM unnest($4::int[], $5::int[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[])
 			AS k(part, part_byte, body, idents, header, prose, calls, output)`,
-		sessionID, turnSeq, createdAt, partIdx, partByte, body, idents, header, prose, calls, toolOutput)
+		sessionID, turnSeq, createdAt, partIdx, partByte, body, idents, header, prose, calls, toolOutput, nonNil(c.repos))
 	return err
 }
 
@@ -129,10 +132,10 @@ func (s *Store) IndexBacklog(ctx context.Context, bodies Bodies, limit int) (int
 		done++
 	}
 	for _, table := range []struct{ sql, update string }{
-		{`SELECT id::text, body, '', '[]'::jsonb FROM messages WHERE terms_tsv IS NULL ORDER BY created_at DESC LIMIT $1`,
+		{`SELECT id::text, body, '{}'::text[], '[]'::jsonb FROM messages WHERE terms_tsv IS NULL ORDER BY created_at DESC LIMIT $1`,
 			`UPDATE messages m SET terms_tsv = to_tsvector('simple', u.terms)
 				FROM unnest($1::uuid[], $2::text[]) AS u(id, terms) WHERE m.id = u.id`},
-		{`SELECT m.session_id::text, m.text, s.repo, s.attributes FROM summaries m JOIN sessions s ON s.id = m.session_id
+		{`SELECT m.session_id::text, m.text, m.repos, s.attributes FROM summaries m JOIN sessions s ON s.id = m.session_id
 			WHERE m.state = 'done' AND m.terms_tsv IS NULL LIMIT $1`,
 			`UPDATE summaries m SET terms_tsv = to_tsvector('simple', u.terms)
 				FROM unnest($1::uuid[], $2::text[]) AS u(id, terms) WHERE m.session_id = u.id`},
@@ -149,7 +152,7 @@ func (s *Store) IndexBacklog(ctx context.Context, bodies Bodies, limit int) (int
 			id, text   string
 			c          chunkContext
 		)
-		if _, err := pgx.ForEachRow(rows, []any{&id, &text, &c.repo, &c.attributes}, func() error {
+		if _, err := pgx.ForEachRow(rows, []any{&id, &text, &c.repos, &c.attributes}, func() error {
 			ids, terms = append(ids, id), append(terms, contextTerms(c, text))
 			return nil
 		}); err != nil {
@@ -184,10 +187,11 @@ func (s *Store) chunkOldTurn(ctx context.Context, bodies Bodies) (bool, error) {
 		if err != nil {
 			return err
 		}
-		c, err := sessionContext(ctx, tx, t.SessionID)
+		attrs, err := sessionAttributes(ctx, tx, t.SessionID)
 		if err != nil {
 			return err
 		}
+		c := chunkContext{repos: t.Repos, attributes: attrs}
 		if err := writeChunks(ctx, tx, t.SessionID, t.TurnSeq, t.CreatedAt, c, entries); err != nil {
 			return err
 		}

@@ -63,8 +63,9 @@ type SearchQuery struct {
 	// After continues a search after this candidate, in ranking order.
 	After *SearchCandidate
 	// SkipRepos lists repositories the caller may not read. Messages of
-	// their repo rooms are skipped, and so are their turns and summaries,
-	// except those of the owners in Own.
+	// their repo rooms are skipped, and so are the turns that touched any
+	// of them and the summaries made from such turns, except those of the
+	// owners in Own.
 	SkipRepos []string
 	// Own lists the owners whose turns and summaries the caller reads
 	// whatever their repository.
@@ -75,8 +76,8 @@ type SearchQuery struct {
 }
 
 // SearchCandidate is one match before the permission check and without a
-// snippet. Turns and summaries carry their session's owner and repository;
-// messages carry their room.
+// snippet. Turns and summaries carry their session's owner and repository
+// and their own repositories; messages carry their room.
 type SearchCandidate struct {
 	api.SearchHit
 	// Key is unique among candidates: the chunk id of a chunk, otherwise
@@ -84,22 +85,25 @@ type SearchCandidate struct {
 	Key string
 	// Room is set for messages.
 	Room Room
-	Rank float64
+	// Unscoped is set for a summary made from a turn that touched no
+	// repository.
+	Unscoped bool
+	Rank     float64
 }
 
 // searchColumns are the columns every leg of a search returns.
-const searchColumns = `type, key, id, session_id, room_id, kind, room_key, direct_person, repo, harness,
-	person, display, turn_seq, at`
+const searchColumns = `type, key, id, session_id, room_id, kind, room_key, direct_person, repo, repos, unscoped,
+	harness, person, display, turn_seq, at`
 
 // sessionFilters are the conditions on a session's items, each " AND ..."
 // and only for the filters set, so that the planner estimates and prunes
 // from the statement itself. p is the alias of the table that holds the
-// item's person, t of the one that holds its created_at, and the session
-// is s.
+// item's person, t of the one that holds its created_at and repos, and the
+// session is s.
 func sessionFilters(p, t string, q SearchQuery) string {
 	var f string
 	if q.Repo != "" {
-		f += " AND s.repo = @repo"
+		f += " AND @repo = ANY(" + t + ".repos)"
 	}
 	if len(q.Attributes) > 0 {
 		f += " AND " + attributeMatch("s", "@attributes", "@own")
@@ -114,7 +118,7 @@ func sessionFilters(p, t string, q SearchQuery) string {
 		f += " AND EXISTS (SELECT 1 FROM memberships mb WHERE mb.room_id = @room::uuid AND mb.session_id = s.id)"
 	}
 	if len(q.SkipRepos) > 0 {
-		f += " AND NOT (s.repo = ANY(@skip) AND " + p + ".person <> ALL(@own))"
+		f += " AND NOT (" + t + ".repos && @skip AND " + p + ".person <> ALL(@own))"
 	}
 	return f + timeFilters(t, q)
 }
@@ -166,7 +170,7 @@ func chunkLeg(q SearchQuery, match, extra string) string {
 			c.session_id::text || '/' || c.turn_seq || '/' || c.part ||
 				CASE WHEN c.part_byte > 0 THEN '@' || c.part_byte ELSE '' END AS key,
 			t.id::text AS id, c.session_id::text AS session_id, '' AS room_id, '' AS kind, '' AS room_key,
-			'' AS direct_person, c.repo, c.harness, c.person, c.display, c.turn_seq,
+			'' AS direct_person, c.repo, c.repos, false AS unscoped, c.harness, c.person, c.display, c.turn_seq,
 			c.created_at AS at, ` + extra + `
 		FROM (SELECT c.*, s.repo, s.harness, s.person, s.display_name AS display
 			FROM turn_chunks c JOIN sessions s ON s.id = c.session_id
@@ -182,7 +186,7 @@ func ftsLegs(q SearchQuery) string {
 	return `(SELECT 'message' AS type, m.id::text AS key, m.id::text AS id,
 			COALESCE(m.author_session::text, '') AS session_id, r.id::text AS room_id, r.kind, r.key AS room_key,
 			r.direct_person, COALESCE(NULLIF(s.repo, ''), CASE WHEN r.kind = 'repo' THEN r.key ELSE '' END) AS repo,
-			COALESCE(s.harness, '') AS harness, m.author_person AS person, m.author_display AS display,
+			'{}'::text[] AS repos, false AS unscoped, COALESCE(s.harness, '') AS harness, m.author_person AS person, m.author_display AS display,
 			0::bigint AS turn_seq, m.created_at AS at, m.body_tsv || COALESCE(m.terms_tsv, ''::tsvector) AS tsv,
 			2 AS weights
 		FROM messages m
@@ -194,7 +198,7 @@ func ftsLegs(q SearchQuery) string {
 	UNION ALL
 	(` + chunkLeg(q, `c.tsv @@ to_tsquery('simple', @tsquery)`, `c.tsv, 1 AS weights`) + `)
 	UNION ALL
-	(SELECT 'turn', t.id::text, t.id::text, t.session_id::text, '', '', '', '', s.repo, s.harness,
+	(SELECT 'turn', t.id::text, t.id::text, t.session_id::text, '', '', '', '', s.repo, t.repos, false, s.harness,
 			t.person, s.display_name, t.turn_seq, t.created_at, t.tsv, 3
 		FROM turns t
 		JOIN sessions s ON s.id = t.session_id
@@ -202,7 +206,7 @@ func ftsLegs(q SearchQuery) string {
 		ORDER BY t.created_at DESC LIMIT @cap)
 	UNION ALL
 	(SELECT 'summary', m.session_id::text, m.session_id::text, m.session_id::text, '', '', '', '', s.repo,
-			s.harness, m.person, s.display_name, 0, m.created_at, m.tsv || COALESCE(m.terms_tsv, ''::tsvector), 2
+			m.repos, m.unscoped, s.harness, m.person, s.display_name, 0, m.created_at, m.tsv || COALESCE(m.terms_tsv, ''::tsvector), 2
 		FROM summaries m
 		JOIN sessions s ON s.id = m.session_id
 		WHERE m.state = 'done' AND (m.tsv || COALESCE(m.terms_tsv, ''::tsvector)) @@ to_tsquery('simple', @tsquery)` + sessionFilters("m", "m", q) + `
@@ -309,7 +313,10 @@ func (s *Store) SearchCandidates(ctx context.Context, q SearchQuery, limit int) 
 			kind string
 		)
 		err := r.Scan(&c.Type, &c.Key, &c.ID, &c.SessionID, &c.RoomID, &kind, &c.Room.Key, &c.Room.DirectPerson,
-			&c.Repo, &c.Harness, &c.Owner.Person, &c.Owner.DisplayName, &c.TurnSeq, &c.At, &c.Rank)
+			&c.Repo, &c.Repos, &c.Unscoped, &c.Harness, &c.Owner.Person, &c.Owner.DisplayName, &c.TurnSeq, &c.At, &c.Rank)
+		if len(c.Repos) == 0 {
+			c.Repos = nil
+		}
 		c.Room.ID, c.Room.Kind = c.RoomID, api.RoomKind(kind)
 		c.Owner.SessionID = c.SessionID
 		if c.Type == "turn" && c.Key != c.ID {

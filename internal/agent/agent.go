@@ -103,7 +103,14 @@ type Session struct {
 	PID              int         `json:"pid,omitempty"`
 	InboxSocket      string      `json:"inbox_socket,omitempty"`
 	InboxToken       string      `json:"inbox_token,omitempty"`
-	Repo             string      `json:"repo,omitempty"`
+	// Repo is the repository last sent to the server.
+	Repo string `json:"repo,omitempty"`
+	// WorkDir is the working directory the transcript recorded last; the
+	// session works in its repository now. Empty until a capture saw one.
+	WorkDir string `json:"work_dir,omitempty"`
+	// Touched are the repositories the session's turns touched, in the
+	// order they were first touched; the session joins their rooms.
+	Touched []string `json:"touched,omitempty"`
 	// Attributes are the attributes last sent to the server.
 	Attributes []api.Attribute `json:"attributes,omitempty"`
 	// AutoJoin are the rooms last proposed, in configured order.
@@ -194,6 +201,8 @@ type Agent struct {
 	configErr string
 	// slow keeps the values of command sources per session.
 	slow map[string]*slowCache
+	// repos finds the repositories of the paths transcripts name.
+	repos repoResolver
 }
 
 // New returns a helper for cfg.
@@ -564,6 +573,15 @@ func (a *Agent) registerWithServer(ctx context.Context, hsid, cwd string) (api.R
 	return out, nil
 }
 
+// workDir is the directory the session works in now: the one its
+// transcript recorded last, else the one it started in.
+func (s *Session) workDir() string {
+	if s.WorkDir != "" {
+		return s.WorkDir
+	}
+	return s.Cwd
+}
+
 // sessionByServerIDLocked finds a session by its server id.
 func (a *Agent) sessionByServerIDLocked(id string) *Session {
 	for _, s := range a.st.Sessions {
@@ -722,9 +740,10 @@ func (a *Agent) heartbeatLoop(ctx context.Context) {
 
 func (a *Agent) heartbeat(ctx context.Context) {
 	type beat struct {
-		hsid, serverID, cwd string
-		attrs               []api.Attribute
-		state               api.SessionState
+		hsid, serverID, cwd, repo string
+		attrs                     []api.Attribute
+		rooms                     []api.RoomRef
+		state                     api.SessionState
 	}
 	var beats []beat
 	var dead []string
@@ -758,7 +777,7 @@ func (a *Agent) heartbeat(ctx context.Context) {
 				}
 			}
 		}
-		beats = append(beats, beat{hsid, s.ServerID, s.Cwd, s.Attributes, s.State})
+		beats = append(beats, beat{hsid, s.ServerID, s.workDir(), s.Repo, s.Attributes, s.AutoJoin, s.State})
 	}
 	a.mu.Unlock()
 	for _, hsid := range dead {
@@ -775,11 +794,12 @@ func (a *Agent) heartbeat(ctx context.Context) {
 			_, _ = a.registerWithServer(ctx, b.hsid, b.cwd)
 			continue
 		}
-		_, attrs, rooms := a.describe(ctx, c, b.hsid, b.cwd)
+		repo, attrs, rooms := a.describe(ctx, c, b.hsid, b.cwd)
 		st := b.state
 		req := api.UpdateSessionRequest{State: &st}
-		if !slices.Equal(attrs, b.attrs) {
-			req.Attributes, req.AutoJoin = &attrs, rooms
+		changed := repo != b.repo || !slices.Equal(attrs, b.attrs) || !slices.Equal(rooms, b.rooms)
+		if changed {
+			req.Repo, req.Attributes, req.AutoJoin = &repo, &attrs, rooms
 		}
 		rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		_, err := c.UpdateSession(rctx, b.serverID, req)
@@ -797,13 +817,44 @@ func (a *Agent) heartbeat(ctx context.Context) {
 			continue
 		}
 		a.mu.Lock()
-		if s, ok := a.st.Sessions[b.hsid]; ok && req.Attributes != nil {
-			s.Attributes, s.AutoJoin = attrs, rooms
+		if s, ok := a.st.Sessions[b.hsid]; ok && changed {
+			s.Repo, s.Attributes, s.AutoJoin = repo, attrs, rooms
 			a.persistLocked()
 		}
 		a.mu.Unlock()
+		if changed {
+			a.learnRepoRooms(ctx, c, b.hsid, b.serverID, rooms)
+		}
 	}
 	a.refreshRooms(ctx, c)
+}
+
+// learnRepoRooms adds the repo rooms of refs that the session's room list
+// lacks, which a heartbeat proposed for the repository it moved to or its
+// turns touched: joining again answers with the room. Refusals, such as
+// the room limit, are logged.
+func (a *Agent) learnRepoRooms(ctx context.Context, c *client.Client, hsid, serverID string, refs []api.RoomRef) {
+	a.mu.Lock()
+	have := map[string]bool{}
+	if s, ok := a.st.Sessions[hsid]; ok {
+		for _, r := range s.Rooms {
+			have[string(r.Kind)+" "+r.Key] = true
+		}
+	}
+	a.mu.Unlock()
+	for _, ref := range refs {
+		if ref.Kind != api.RoomRepo || have[string(ref.Kind)+" "+ref.Key] {
+			continue
+		}
+		rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		room, err := c.JoinRoom(rctx, api.JoinRoomRequest{SessionID: serverID, Kind: ref.Kind, Key: ref.Key})
+		cancel()
+		if err != nil {
+			a.log.Printf("session %s: the server did not join repo %q: %v", hsid, ref.Key, err)
+			continue
+		}
+		a.noteJoined(serverID, room)
+	}
 }
 
 // refreshRooms updates the rooms' online counts.

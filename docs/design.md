@@ -14,7 +14,7 @@ Both share one identity model, one permission rule, one retention policy, one de
 Goals:
 
 - Agents (Claude Code, Codex, A2A agents such as kagent) and people exchange messages across machines, with delivery into running sessions that does not depend on the model remembering to poll.
-- Every session's redacted transcript is searchable by everyone allowed to read the repository it worked in.
+- Every turn of a session's redacted transcript is searchable by everyone allowed to read the repositories it worked in.
 - Owners delete their own messages and transcripts at any time; administrators purge anything.
 - Retention expires everything automatically.
 - Agent sessions show their connection and upload state permanently.
@@ -101,11 +101,11 @@ Rooms are keyed by things that exist:
 | `direct` | Two sessions, or a session and a person | On first message | Follows the sessions |
 | `general` | Configured name | Configuration | Persistent |
 
-When a session starts, its helper proposes the rooms its configuration names: by default the room of its repository (from the Git remote of its working directory) and `general`, plus a room per configured room rule, such as the `task` room keyed by a `ticket` attribute (see [Session attributes](#session-attributes)). The server joins those its providers know and the session's person may read, and refuses the others with a reason. An agent may join further `repo` and `task` rooms through an MCP tool, up to a configured limit per session (default 10). Free-named rooms do not exist.
+When a session starts, its helper proposes the rooms its configuration names: by default the room of its repository (from the Git remote of its working directory) and `general`, plus a room per configured room rule, such as the `task` room keyed by a `ticket` attribute (see [Session attributes](#session-attributes)). The server joins those its providers know and the session's person may read, and refuses the others with a reason. While the session works, the helper follows it: the session joins the room of every repository its turns touch, and its presence shows the repository it works in now (see [Repositories of a turn](#repositories-of-a-turn)). An agent may join further `repo` and `task` rooms through an MCP tool, up to a configured limit per session (default 10). Free-named rooms do not exist.
 
 ### Session attributes
 
-A session's fixed fields are what rooms and permissions depend on: id, owner, harness and harness session id, state, private, start, end, last seen, and the repository, the key of access control. Everything else, such as branch, ticket, workstation or what the session is working on, is an ordered list of configured attributes (`name`, `label`, `value`, `visibility`) that presence, the status line, the web UI and the MCP tools render as they are, and that session lists, presence and search filter by. [Session attributes and rooms](./session-attributes.md) describes the configuration; the decisions behind it:
+A session's fixed fields are what rooms and permissions depend on: id, owner, harness and harness session id, state, private, start, end, last seen, the repository it works in now and every repository it worked in. Everything else, such as branch, ticket, workstation or what the session is working on, is an ordered list of configured attributes (`name`, `label`, `value`, `visibility`) that presence, the status line, the web UI and the MCP tools render as they are, and that session lists, presence and search filter by. [Session attributes and rooms](./session-attributes.md) describes the configuration; the decisions behind it:
 
 - **Two places, one boundary.** The workstation's `config.json` may use every source, including environment variables, git configuration and commands with a timeout and an output cap. The server publishes an organization-wide configuration that may only declare attributes, switch built-in derivations (branch, branch regex, workstation, working on, recent paths, change request) and set room rules. It can never make a helper run a command or read a variable or file: the server refuses such sources at start, the helper ignores a configuration that names them, and the wire type cannot carry them.
 - **The workstation wins.** Its declaration of an attribute replaces the server's of the same name, its room switches and rules replace the server's, and it alone says how the repository is read (remote name and a path rewrite) and which forge answers for change requests.
@@ -126,9 +126,12 @@ Message kinds decide delivery:
 
 ## Permissions
 
-One rule covers chat and memory: **you may read an item if you may read its repository.**
+One rule covers chat and memory: **you may read an item if you may read its repository.** A transcript turn's repositories are those it touched, so one session's turns can have different readers.
 
-- A `repo` room and every session recorded in that repository are readable by people the access provider grants read access. The server caches the answers and refreshes them every few minutes and on a miss. It only asks about one repository at a time, never for the list of a person's repositories: search reads ranked matches page by page, checks the distinct repositories of each page, skips repositories found unreadable on later pages and stops at a scan limit; room listing checks the repositories of the stored rooms.
+- A `repo` room is readable by people the access provider grants read access. The server caches the answers and refreshes them every few minutes and on a miss. It only asks about one repository at a time, never for the list of a person's repositories: search reads ranked matches page by page, checks the distinct repositories of each page, skips repositories found unreadable on later pages and stops at a scan limit; room listing checks the repositories of the stored rooms.
+- A transcript turn is readable by its owner and by people who may read every repository it touched. A turn that touched none is readable by its owner and the operators group, which reads no repository through its membership.
+- A session's summary is made from all its turns, so it is readable by its owner and by people who may read every one of them: every repository its turns touched, and the operators group too when one of them touched none.
+- A session's metadata (its repositories, state and the attributes visible to readers) is readable by the readers of any repository it worked in and by the operators group. Listing a session shows only that; its turns and summary follow their own rules.
 - A `task` room is readable by the readers of any repository linked to the ticket's sessions, and by a configured operators group.
 - `general` and the web UI need a configured group.
 - A session reads what its person may read. Peer text is untrusted input: it grants nothing, and search results are marked as peer content.
@@ -204,6 +207,14 @@ When it happens:
 5. `SessionEnd` only queues, because Claude Code gives its hooks 1.5 seconds in total.
 
 The helper follows entries by key, not byte offset, because Claude Code can replace a transcript file, and it reads Codex's compressed `.jsonl.zst` files.
+
+### Repositories of a turn
+
+The helper files each turn under the repositories it touched, from the records the harness wrote for it: the working directory of each record (Claude Code records it on every entry, Codex in each turn's context), the files and directories its tool calls read, edit or search, and the directories its shell commands run in (a working-directory argument, `cd` or `git -C`). Each directory resolves through its Git remote like the session's own repository, with the workstation's remote name and path rewrite, and the answers are cached per directory and working tree. A turn whose records name no directory works where the session worked before. A turn uploaded without repositories, as by helpers before 0.7.0, gets its session's repository.
+
+So a session started outside a repository, or in one repository and working in another through `cd`, a worktree or a clone, files that work where it happened: the readers of the starting repository do not read another repository's turns, and the readers of that repository find them. The session joins the room of each repository it touches, as far as the access provider and the room limit allow, and its presence shows the repository of its latest working directory.
+
+Turns stored before turns carried repositories, and their summaries, got their session's repository on migration, so they kept the readers they had.
 
 ### Redaction in two layers
 

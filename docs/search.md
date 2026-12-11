@@ -22,7 +22,7 @@ Each chunk's tsvector weighs its fields with `setweight`:
 
 | Weight | Field | Rank weight |
 |---|---|---|
-| A | Context: the session's repository and the attribute values every reader sees, the first line of the turn's prompt, the tools the chunk calls | 1.0 |
+| A | Context: the repositories the turn touched and the attribute values every reader sees, the first line of the turn's prompt, the tools the chunk calls | 1.0 |
 | B | Prompts, assistant text, thinking | 0.4 |
 | C | Tool calls with their tool's name | 0.2 |
 | D | Tool output | 0.1 |
@@ -30,7 +30,7 @@ Each chunk's tsvector weighs its fields with `setweight`:
 The context makes a chunk deep inside a turn findable by what the turn was about. Attribute values that only the session's owner sees are never indexed, because hits are shown to every reader.
 
 !!! note
-    The session summary is not part of the chunk context: it is written after the session ends, and every deletion or redaction of a turn deletes it again. The summary is indexed as its own document instead, with the session's repository and attributes.
+    The session summary is not part of the chunk context: it is written after the session ends, and every deletion or redaction of a turn deletes it again. The summary is indexed as its own document instead, with the repositories of the turns it was made from and the session's attributes.
 
 ### Identifier expansion
 
@@ -54,7 +54,7 @@ Requiring two clauses keeps a relaxed query from matching everything that contai
 
 `ts_rank_cd` has no corpus statistics and its cost grows with the number of matches, because it reads every matching tsvector. Search therefore:
 
-1. Applies the filters (repository, attributes, person, harness, time window) and the repositories to skip before ranking. Only the filters that are set appear in the statement, and each search is planned with its parameters, so that PostgreSQL estimates the matches of this query rather than a generic one.
+1. Applies the filters (repository, attributes, person, harness, time window) and the repositories to skip before ranking. Chunks carry their turn's repositories, so a repository filter matches a turn that touched it, and a turn that touched any repository found unreadable is skipped. Only the filters that are set appear in the statement, and each search is planned with its parameters, so that PostgreSQL estimates the matches of this query rather than a generic one.
 2. Takes the 1,000 newest matches of each kind (messages, chunks, turns not chunked yet, summaries) and ranks only those, with normalization flag 1 (divide by 1 + log of the document length). Chunks are joined to their turns only after this cap, because the planner misjudges that join.
 3. Pages through the ranked candidates with a keyset cursor; the server checks permissions per page and drops a turn's further chunks, so a turn appears once, with its best chunk.
 4. Builds snippets only for the returned page, by highlighting the query's words and identifier parts in Go.

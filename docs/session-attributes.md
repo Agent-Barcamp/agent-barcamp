@@ -2,7 +2,7 @@
 
 ## Overview
 
-Every session carries a few fixed fields that rooms and access control depend on: its id, its owner, its harness and harness session id, its state, whether it is private, its start, end and last heartbeat, and its **repository**, the key of access control. Everything else a session tells others, such as its branch, its ticket or what it is working on, is a configured **attribute**: an ordered list of `{name, label, value, visibility}` that presence, the status line, the web UI and the MCP tools show as they are, and that session lists, presence and search filter by (`name=value`).
+Every session carries a few fixed fields that rooms and access control depend on: its id, its owner, its harness and harness session id, its state, whether it is private, its start, end and last heartbeat, and its **repositories**: the one it works in now and every one it worked in. Each transcript turn carries the repositories it touched, the key of access control (see [the design](./design.md#repositories-of-a-turn)). Everything else a session tells others, such as its branch, its ticket or what it is working on, is a configured **attribute**: an ordered list of `{name, label, value, visibility}` that presence, the status line, the web UI and the MCP tools show as they are, and that session lists, presence and search filter by (`name=value`).
 
 Which attributes a session has, where their values come from and which rooms it joins at start is configuration, so each organization and team can follow its own workflow. Two places configure it:
 
@@ -77,19 +77,19 @@ The helper reads at most 4 KiB of a command's output. It computes attributes whe
 
 ### Repository
 
-`repository` says how the helper reads the repository, the access-control key, from the session's directory: the path of the Git remote `remote` (default `origin`, else the first remote), such as `group/project`. When `pattern` matches that path, the path becomes the expansion of `replace` (default `$1`); otherwise it stays. Use it when a mirror's path differs from the path your access provider knows. Only the workstation configures it.
+`repository` says how the helper reads a repository, the access-control key, from a directory, both the session's and those its turns touch: the path of the Git remote `remote` (default `origin`, else the first remote), such as `group/project`. When `pattern` matches that path, the path becomes the expansion of `replace` (default `$1`); otherwise it stays. Use it when a mirror's path differs from the path your access provider knows. Only the workstation configures it.
 
 ### Rooms
 
 | Field | Meaning |
 |---|---|
-| `repository` | Join the room of the session's repository (default `true`) |
+| `repository` | Join the room of the repository the session works in, and of every repository its turns touch (default `true`) |
 | `general` | Join the general room (default `true`); the server still lets only its configured group in |
 | `rules` | `{"kind": "repo" or "task", "attribute": "<name>"}`: join the room of that kind keyed by the attribute's value, when it has one |
 
 The helper only **proposes** rooms. Room kinds, and the providers that decide who may read them, stay server configuration: a `repo` room needs a repository the access provider (`--access-provider`) knows, and a `task` room a key that matches the server's `--task-key-pattern` and that its task provider (`--task-provider`) knows. The server joins the proposed rooms it can authorize and refuses the others, with a reason, in the registration's `refused` list, which the helper logs; an attribute's pattern on the workstation can never create a room the server cannot authorize. Rooms of other kinds are refused.
 
-The status line shows the joined rooms in this order: the repository's room, the rule rooms in rule order, `general`, then rooms joined later with `barcamp_join`.
+The status line shows the joined rooms in this order: the repository's room, the rule rooms in rule order, `general`, then the rooms of other repositories the session's turns touched and rooms joined later with `barcamp_join`.
 
 ## Precedence
 

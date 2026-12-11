@@ -14,14 +14,18 @@ import (
 type Summary struct {
 	api.Summary
 	Person string
+	// Repos are the repositories of the turns the summary was made from,
+	// and Unscoped says one of them touched none.
+	Repos    []string
+	Unscoped bool
 }
 
 // GetSummary returns the finished summary of a session.
 func (s *Store) GetSummary(ctx context.Context, sessionID string) (Summary, error) {
 	var out Summary
-	err := s.pool.QueryRow(ctx, `SELECT session_id, person, text, model, created_at FROM summaries
+	err := s.pool.QueryRow(ctx, `SELECT session_id, person, text, model, created_at, repos, unscoped FROM summaries
 		WHERE session_id = $1 AND state = 'done'`, sessionID).
-		Scan(&out.SessionID, &out.Person, &out.Text, &out.Model, &out.CreatedAt)
+		Scan(&out.SessionID, &out.Person, &out.Text, &out.Model, &out.CreatedAt, &out.Repos, &out.Unscoped)
 	return out, notFound(err)
 }
 
@@ -57,18 +61,31 @@ func (s *Store) ClaimSummary(ctx context.Context, endedBefore, silentBefore time
 	return sess, err == nil, err
 }
 
-// FinishSummary stores the summary of a claimed session, indexed with its
-// session's repository and ticket. A summary deleted meanwhile (the turns
-// it came from were deleted) is not written.
+// FinishSummary stores the summary of a claimed session with the
+// repositories of the turns it was made from, those not quarantined, and
+// whether one of them touched none; it is indexed with them and its
+// session's attributes. A summary deleted meanwhile (the turns it came
+// from were deleted) is not written.
 func (s *Store) FinishSummary(ctx context.Context, sessionID, text, model string) error {
-	c, err := sessionContext(ctx, s.pool, sessionID)
-	if err != nil {
+	return s.tx(ctx, func(tx pgx.Tx) error {
+		attrs, err := sessionAttributes(ctx, tx, sessionID)
+		if err != nil {
+			return err
+		}
+		c := chunkContext{attributes: attrs}
+		var unscoped bool
+		if err := tx.QueryRow(ctx, `SELECT ARRAY(SELECT DISTINCT r FROM turns t, unnest(t.repos) r
+				WHERE t.session_id = $1 AND t.scan_state <> 'hit' ORDER BY r),
+			EXISTS (SELECT 1 FROM turns t WHERE t.session_id = $1 AND t.scan_state <> 'hit' AND t.repos = '{}')`,
+			sessionID).Scan(&c.repos, &unscoped); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE summaries SET state = 'done', text = $2, model = $3, created_at = now(),
+			claimed_until = NULL, terms_tsv = to_tsvector('simple', $4), repos = $5, unscoped = $6
+			WHERE session_id = $1 AND state = 'pending'`,
+			sessionID, text, model, contextTerms(c, text), c.repos, unscoped)
 		return err
-	}
-	_, err = s.pool.Exec(ctx, `UPDATE summaries SET state = 'done', text = $2, model = $3, created_at = now(),
-		claimed_until = NULL, terms_tsv = to_tsvector('simple', $4) WHERE session_id = $1 AND state = 'pending'`,
-		sessionID, text, model, contextTerms(c, text))
-	return err
+	})
 }
 
 // FailSummary records a failed attempt; the session is tried again after

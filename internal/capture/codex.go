@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -24,6 +25,7 @@ type codexRecord struct {
 type codexPayload struct {
 	Type      string          `json:"type"`
 	Role      string          `json:"role"`
+	Cwd       string          `json:"cwd"`
 	Message   string          `json:"message"`
 	Reason    string          `json:"reason"`
 	Name      string          `json:"name"`
@@ -39,8 +41,9 @@ type codexPayload struct {
 		Text string `json:"text"`
 	} `json:"summary"`
 	Action *struct {
-		Query   string   `json:"query"`
-		Command []string `json:"command"`
+		Query            string   `json:"query"`
+		Command          []string `json:"command"`
+		WorkingDirectory string   `json:"working_directory"`
 	} `json:"action"`
 }
 
@@ -78,11 +81,17 @@ func codexOutput(raw json.RawMessage) string {
 	return string(raw)
 }
 
-func codexEntry(r codexRecord, o Options) Entry {
-	var e Entry
+// codexEntry turns a record into an entry; cur holds the working directory
+// of the latest turn context, which a turn_context record changes.
+func codexEntry(r codexRecord, cur *Cursor, o Options) (e Entry) {
 	e.At = parseTime(r.Timestamp)
 	var p codexPayload
 	_ = json.Unmarshal(r.Payload, &p)
+	if r.Type == "turn_context" && p.Cwd != "" {
+		cur.Cwd = p.Cwd
+	}
+	e.Cwd = cur.Cwd
+	defer func() { e.Touched = resolve(e.Cwd, e.Touched) }()
 	limit := o.limit()
 	switch r.Type {
 	case "event_msg":
@@ -134,14 +143,17 @@ func codexEntry(r codexRecord, o Options) Entry {
 					e.Paths = patchPaths(args.Input)
 				}
 			}
+			e.Touched = append(slices.Clone(e.Paths), commandDirs(p.Arguments)...)
 		case "custom_tool_call":
 			e.Role, e.Content = "assistant", "Tool call "+p.Name+": "+truncate(p.Input, limit)
 			if p.Name == "apply_patch" {
 				e.Paths = patchPaths(p.Input)
 			}
+			e.Touched = append(slices.Clone(e.Paths), commandDirs(p.Input)...)
 		case "local_shell_call":
 			if p.Action != nil {
 				e.Role, e.Content = "assistant", "Tool call shell: "+truncate(strings.Join(p.Action.Command, " "), limit)
+				e.Touched = append([]string{p.Action.WorkingDirectory}, commandDirs(strings.Join(p.Action.Command, " "))...)
 			}
 		case "web_search_call":
 			if p.Action != nil {
@@ -197,7 +209,7 @@ func ReadCodex(path string, cur *Cursor, o Options) ([]Entry, error) {
 			return
 		}
 		cur.Ordinal = n
-		e := codexEntry(r, o)
+		e := codexEntry(r, cur, o)
 		e.Key = strconv.FormatInt(n, 10)
 		out = append(out, e)
 	})

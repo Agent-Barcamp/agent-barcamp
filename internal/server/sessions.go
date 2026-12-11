@@ -157,6 +157,10 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request, id 
 		s.legacyUpdate(sess, &req)
 	}
 	upd := store.SessionUpdate{State: req.State, Private: req.Private}
+	if req.Repo != nil {
+		repo := strings.Trim(strings.TrimSpace(*req.Repo), "/")
+		upd.Repo = &repo
+	}
 	if req.Attributes != nil {
 		attrs, err := api.NormalizeAttributes(*req.Attributes)
 		if err != nil {

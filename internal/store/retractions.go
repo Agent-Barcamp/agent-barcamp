@@ -127,10 +127,11 @@ func (s *Store) RedactTurn(ctx context.Context, read Turn, entries []api.Transcr
 			read.SessionID, read.TurnSeq, read.CreatedAt, inline, nullable(newKey), len(data)); err != nil {
 			return err
 		}
-		c, err := sessionContext(ctx, tx, read.SessionID)
+		attrs, err := sessionAttributes(ctx, tx, read.SessionID)
 		if err != nil {
 			return err
 		}
+		c := chunkContext{repos: read.Repos, attributes: attrs}
 		if err := writeChunks(ctx, tx, read.SessionID, read.TurnSeq, read.CreatedAt, c, entries); err != nil {
 			return err
 		}
