@@ -87,6 +87,36 @@ type HelperTurn struct {
 	Preview         string    `json:"preview,omitempty"`
 }
 
+// HelperEnrolRequest asks the helper to sign the workstation in to a server
+// (POST /v1/enrol). Name defaults to the host name; Replace replaces an
+// enrolment with another server and a workstation of the same name.
+type HelperEnrolRequest struct {
+	Server  string `json:"server"`
+	Name    string `json:"name,omitempty"`
+	Replace bool   `json:"replace,omitempty"`
+}
+
+// EnrolState is the workstation's enrolment state.
+type EnrolState string
+
+// Enrolment states.
+const (
+	EnrolNone    EnrolState = "not_enrolled"
+	EnrolRunning EnrolState = "enrolling"
+	EnrolDone    EnrolState = "enrolled"
+	EnrolFailed  EnrolState = "failed"
+)
+
+// EnrolStatus is the answer of GET and POST /v1/enrol and the enrolment
+// part of the status object. SignInURL is the page the browser was sent
+// to while enrolling; Error is why the last sign-in failed.
+type EnrolStatus struct {
+	State     EnrolState `json:"state"`
+	Server    string     `json:"server,omitempty"`
+	SignInURL string     `json:"sign_in_url,omitempty"`
+	Error     string     `json:"error,omitempty"`
+}
+
 // Status is what the Claude Code mod and the Codex statusline provider show
 // (GET /v1/status).
 type Status struct {
@@ -96,6 +126,7 @@ type Status struct {
 	Rooms     []StatusRoom `json:"rooms"`
 	Online    int          `json:"online"`
 	Memory    MemoryStatus `json:"memory"`
+	Enrolment EnrolStatus  `json:"enrolment"`
 }
 
 // StatusRoom is one joined room in the status object.

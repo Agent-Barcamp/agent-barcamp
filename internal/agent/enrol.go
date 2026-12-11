@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -24,7 +25,8 @@ import (
 
 // EnrolOptions configures Enrol.
 type EnrolOptions struct {
-	Server  string
+	Server string
+	// Name is the workstation's name; default the host name.
 	Name    string
 	Replace bool
 	// DevPerson signs in as dev:<person>, for servers run with --dev-auth.
@@ -40,8 +42,12 @@ type EnrolOptions struct {
 // Enrol signs the person in and enrols this workstation, then stores the
 // workstation credential. It returns the credential file's path.
 func Enrol(ctx context.Context, o EnrolOptions) (string, error) {
-	if o.Server == "" || o.Name == "" {
-		return "", errors.New("--server and --name are required")
+	if o.Server == "" {
+		return "", errors.New("--server is required")
+	}
+	if o.Name == "" {
+		host, _ := os.Hostname()
+		o.Name = shortHostname(host)
 	}
 	o.Server = strings.TrimRight(o.Server, "/")
 	if o.Out == nil {
@@ -74,6 +80,15 @@ func Enrol(ctx context.Context, o EnrolOptions) (string, error) {
 		return "", fmt.Errorf("enrolling: %w", err)
 	}
 	return SaveCredential(o.ConfigDir, Credential{Server: o.Server, WorkstationID: resp.WorkstationID, Name: o.Name, Credential: resp.Credential})
+}
+
+// shortHostname is a workstation's default name: the host name up to its
+// first dot.
+func shortHostname(host string) string {
+	if name, _, _ := strings.Cut(host, "."); name != "" {
+		return name
+	}
+	return "workstation"
 }
 
 type discovery struct {

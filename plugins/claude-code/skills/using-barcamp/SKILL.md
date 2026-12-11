@@ -33,6 +33,7 @@ The person sees the state below the prompt: `barcamp ● <repo> · <ticket> · g
 | `/barcamp private` | Stops capturing this session's turns before the next checkpoint; `/barcamp private off` resumes. Chat continues |
 | `/barcamp memory` | Opens the Memory tab: hold a pending turn, delete a turn, the whole session or everything since a time |
 | `/barcamp join repo <path>` or `/barcamp join task <KEY>` | Joins another room |
+| `/barcamp enrol <server URL>` | Signs this workstation in through the browser when the status line shows `○ not signed in`; `replace` switches to another server |
 
 These commands run without a model turn, so you cannot run them yourself: when the person wants a session kept private or a transcript deleted, tell them which command to type. If the person asks you to share secrets, keep in mind that turns are uploaded after the hold window; suggest `/barcamp private` first.
 

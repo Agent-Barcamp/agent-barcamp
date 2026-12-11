@@ -24,6 +24,16 @@ export type StatusMemory = {
   quarantined_turns?: number[]
 }
 
+export type EnrolState = 'not_enrolled' | 'enrolling' | 'enrolled' | 'failed'
+
+/** `GET /v1/enrol`, `POST /v1/enrol` and the status's `enrolment`. */
+export type EnrolStatus = {
+  state: EnrolState
+  server?: string
+  sign_in_url?: string
+  error?: string
+}
+
 /** `GET /v1/status`. */
 export type HelperStatus = {
   connected: boolean
@@ -32,6 +42,8 @@ export type HelperStatus = {
   rooms?: StatusRoom[]
   online?: number
   memory?: StatusMemory
+  /** Absent from helpers older than `POST /v1/enrol`. */
+  enrolment?: EnrolStatus
 }
 
 /** What the last poll of the helper found. */

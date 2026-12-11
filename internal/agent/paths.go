@@ -84,4 +84,4 @@ func writePrivate(path string, data []byte) error {
 }
 
 // errNotEnrolled means no credential is stored for any server.
-var errNotEnrolled = errors.New("this workstation is not enrolled; run agent-barcamp enrol --server <url> --name <machine>")
+var errNotEnrolled = errors.New("this workstation is not enrolled; run agent-barcamp enrol --server <url>")

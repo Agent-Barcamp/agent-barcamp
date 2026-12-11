@@ -4,7 +4,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Tab } from '../types'
-import { join, PANE_ID, poll, refreshPane, setPrivate, statusText, switchTab } from './actions'
+import { enrol, join, PANE_ID, poll, refreshPane, setPrivate, statusText, switchTab } from './actions'
 import type { Color } from './format'
 import { plain, statusSegments } from './format'
 import { drawPane } from './pane'
@@ -20,6 +20,7 @@ const USAGE = [
   '/barcamp status                        print the status line',
   '/barcamp private [on|off]              stop or resume session memory',
   '/barcamp join repo|task <key>          join another room',
+  '/barcamp enrol <server URL> [replace]  sign this workstation in',
 ].join('\n')
 
 const THEME: Record<Color, string> = {
@@ -38,7 +39,7 @@ export const register: Register = on => {
     await $.command.register({
       name: 'barcamp',
       description: 'Agent Barcamp: rooms, who is online, session memory',
-      argumentHint: '[rooms|online|memory|search|status|private|join]',
+      argumentHint: '[rooms|online|memory|search|status|private|join|enrol]',
       immediate: true,
     })
     if (e.isInteractive) {
@@ -66,6 +67,9 @@ export const register: Register = on => {
     }
     if (verb === 'join') {
       return { text: await join($, rest[0] ?? '', rest.slice(1).join(' ')), isTextDisplayOnly: true }
+    }
+    if (verb === 'enrol' || verb === 'enroll') {
+      return { text: await enrol($, rest[0] ?? '', rest[1] === 'replace'), isTextDisplayOnly: true }
     }
     return { text: USAGE, isTextDisplayOnly: true }
   })

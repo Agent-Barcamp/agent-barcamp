@@ -17,16 +17,25 @@ import (
 
 func startHelper(t *testing.T, srv *fake.Server) agent.Paths {
 	t.Helper()
+	return startHelperWith(t, srv, nil)
+}
+
+// startHelperWith runs a helper enrolled with srv, or not enrolled when srv
+// is nil; openBrowser stands in for the browser of a sign-in.
+func startHelperWith(t *testing.T, srv *fake.Server, openBrowser func(string) error) agent.Paths {
+	t.Helper()
 	dir, err := os.MkdirTemp("", "bch")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	paths := agent.Paths{Socket: filepath.Join(dir, "a.sock"), State: filepath.Join(dir, "state"), Config: filepath.Join(dir, "config")}
-	if _, err := agent.SaveCredential(paths.Config, agent.Credential{Server: srv.URL, Credential: srv.Enrol("alice", "laptop")}); err != nil {
-		t.Fatal(err)
+	if srv != nil {
+		if _, err := agent.SaveCredential(paths.Config, agent.Credential{Server: srv.URL, Credential: srv.Enrol("alice", "laptop")}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	a, err := agent.New(agent.Config{Paths: paths, Tick: 10 * time.Millisecond, StreamMinBackoff: 10 * time.Millisecond,
+	a, err := agent.New(agent.Config{Paths: paths, Tick: 10 * time.Millisecond, StreamMinBackoff: 10 * time.Millisecond, OpenBrowser: openBrowser,
 		// never reach a real codex or Claude Code session on this machine
 		Deliverers: map[api.Harness]agent.Deliverer{
 			api.HarnessCodex:      &agent.CodexDeliverer{Command: filepath.Join(dir, "no-codex")},

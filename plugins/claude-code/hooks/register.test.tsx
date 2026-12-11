@@ -212,3 +212,59 @@ test('/barcamp private and join go to the helper', async ($, on) => {
   const join = requests.find(one => one.path === '/v1/rooms/join')
   expect(JSON.parse(join?.body ?? '{}')).toEqual({ session_id: 'srv-1', kind: 'task', key: 'PROJ-7' })
 })
+
+test('a workstation that is not signed in says so on the status line', async ($, on) => {
+  const notEnrolled: HelperStatus = {
+    connected: false,
+    rooms: [],
+    online: 0,
+    memory: { state: 'off' },
+    enrolment: { state: 'not_enrolled' },
+  }
+  const { clock } = world(on, [{ method: 'GET', path: '/v1/status', body: notEnrolled }])
+
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const ui = await $.ui.mount(STATUS_LINE)
+  expect((await ui.find({ type: 'Text', text: /barcamp/ }))?.text).toBe('barcamp ○ not signed in')
+  await ui.unmount()
+})
+
+test('/barcamp enrol asks the helper to sign the workstation in', async ($, on) => {
+  const routes: Route[] = [
+    {
+      method: 'POST',
+      path: '/v1/enrol',
+      status: 202,
+      body: {
+        state: 'enrolling',
+        server: 'https://barcamp.example.org',
+        sign_in_url: 'https://id.example.org/authorize?client_id=barcamp',
+      },
+    },
+  ]
+  const { requests } = world(on, routes)
+
+  const usage = await $.command.run({ ...TYPED, args: 'enrol' })
+  expect(usage.text).toContain('/barcamp enrol <server URL>')
+  expect(requests.some(one => one.path === '/v1/enrol')).toBe(false)
+
+  const started = await $.command.run({ ...TYPED, args: 'enrol https://barcamp.example.org' })
+  expect(started.text).toContain('browser')
+  expect(started.text).toContain('https://id.example.org/authorize?client_id=barcamp')
+  const posted = requests.find(one => one.method === 'POST' && one.path === '/v1/enrol')
+  expect(JSON.parse(posted?.body ?? '{}')).toEqual({ server: 'https://barcamp.example.org' })
+
+  routes[0] = {
+    method: 'POST',
+    path: '/v1/enrol',
+    status: 409,
+    body: { code: 'enrolled_elsewhere', message: 'enrolled with https://old.example.org; pass replace' },
+  }
+  const refused = await $.command.run({ ...TYPED, args: 'enrol https://barcamp.example.org' })
+  expect(refused.text).toContain('enrolled with https://old.example.org')
+
+  await $.command.run({ ...TYPED, args: 'enrol https://barcamp.example.org replace' })
+  const replaced = requests.filter(one => one.method === 'POST' && one.path === '/v1/enrol').at(-1)
+  expect(JSON.parse(replaced?.body ?? '{}')).toEqual({ server: 'https://barcamp.example.org', replace: true })
+})

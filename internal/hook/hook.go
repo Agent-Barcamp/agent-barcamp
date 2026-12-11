@@ -223,14 +223,19 @@ func sessionStart(ctx context.Context, local *agent.Local, h api.Harness, in pay
 	err := local.Do(ctx, http.MethodPost, "/v1/sessions", req, &resp)
 	var le *agent.LocalError
 	if errors.As(err, &le) && le.Body.Code == "not_enrolled" {
-		return nil
+		return notEnrolled(ctx, local, h, req, o)
 	}
 	if err != nil {
 		return err
 	}
-	return writeJSON(o.Stdout, map[string]any{"hookSpecificOutput": map[string]string{
+	return writeStart(o.Stdout, startContext(resp.Rooms))
+}
+
+// writeStart prints a SessionStart hook's additionalContext.
+func writeStart(w io.Writer, text string) error {
+	return writeJSON(w, map[string]any{"hookSpecificOutput": map[string]string{
 		"hookEventName":     "SessionStart",
-		"additionalContext": startContext(resp.Rooms),
+		"additionalContext": text,
 	}})
 }
 

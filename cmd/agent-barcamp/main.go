@@ -26,7 +26,7 @@ commands:
   server         run the server (server migrate: apply database migrations and exit)
   a2a-connector  make in-cluster A2A agents participants: a2a-connector --config <file>
   agent          run the workstation helper
-  enrol          sign in and enrol this workstation: enrol --server <url> --name <machine> [--replace]
+  enrol          sign in and enrol this workstation: enrol [--server <url>] [--name <machine>] [--replace]
   mcp            serve the MCP tools and the Codex statusline provider on stdio
   hook           handle a harness hook: hook <harness> <event>, or hook git prepare-commit-msg <file> [source]
   git            install-hook: add the Agent-Session commit trailer in this repository
@@ -151,7 +151,7 @@ func runConnector(ctx context.Context, args []string) int {
 
 func runAgent(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("agent", flag.ContinueOnError)
-	server := fs.String("server", "", "server whose credential to use, when several are stored (default $AGENT_BARCAMP_SERVER)")
+	server := fs.String("server", "", "server whose credential to use, when several are stored (default $AGENT_BARCAMP_SERVER, else the server of config.json)")
 	ticket := fs.String("ticket-pattern", agent.DefaultTicketPattern, "regular expression that finds the ticket key in a branch name")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -179,8 +179,8 @@ func runAgent(ctx context.Context, args []string) int {
 func runEnrol(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("enrol", flag.ContinueOnError)
 	o := agent.EnrolOptions{Out: os.Stderr}
-	fs.StringVar(&o.Server, "server", "", "server URL, such as https://barcamp.example.org")
-	fs.StringVar(&o.Name, "name", "", "this workstation's name")
+	fs.StringVar(&o.Server, "server", "", "server URL, such as https://barcamp.example.org (default $AGENT_BARCAMP_SERVER, else the server of config.json)")
+	fs.StringVar(&o.Name, "name", "", "this workstation's name (default the host name)")
 	fs.BoolVar(&o.Replace, "replace", false, "replace another of your workstations with the same name")
 	fs.StringVar(&o.DevPerson, "dev-person", "", "sign in as <person>[:<group>,...] on a server run with --dev-auth")
 	if err := fs.Parse(args); err != nil {
@@ -192,6 +192,9 @@ func runEnrol(ctx context.Context, args []string) int {
 		return 1
 	}
 	o.ConfigDir = paths.Config
+	if o.Server == "" {
+		o.Server = agent.DefaultServer(paths.Config, os.Getenv)
+	}
 	path, err := agent.Enrol(ctx, o)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "agent-barcamp enrol: %v\n", err)

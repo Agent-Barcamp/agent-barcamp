@@ -139,6 +139,32 @@ func (a *Agent) Handler() http.Handler {
 		w.WriteHeader(204)
 		return true
 	}))
+	mux.HandleFunc("POST /v1/enrol", func(w http.ResponseWriter, r *http.Request) {
+		var req api.HelperEnrolRequest
+		if err := readJSON(r, &req); err != nil {
+			writeError(w, 400, "bad_request", err.Error())
+			return
+		}
+		st, started, err := a.StartEnrol(req)
+		var elsewhere *enrolledElsewhereError
+		switch {
+		case errors.Is(err, errBadServerURL):
+			writeError(w, 400, "bad_request", err.Error())
+		case errors.Is(err, errEnrolRunning):
+			writeError(w, 409, "enrolling", err.Error())
+		case errors.As(err, &elsewhere):
+			writeError(w, 409, "enrolled_elsewhere", err.Error())
+		case err != nil:
+			writeError(w, 500, "internal", err.Error())
+		case started:
+			writeJSON(w, 202, st)
+		default:
+			writeJSON(w, 200, st)
+		}
+	})
+	mux.HandleFunc("GET /v1/enrol", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, a.EnrolStatus())
+	})
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, a.Status(r.URL.Query().Get("harness_session_id")))
 	})

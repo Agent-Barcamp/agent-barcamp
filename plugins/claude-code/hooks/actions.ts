@@ -3,6 +3,7 @@
 import type { EngineInterface } from 'claude-code'
 
 import type {
+  EnrolStatus,
   HelperStatus,
   Message,
   MessageKind,
@@ -273,6 +274,19 @@ export async function setPrivate($: EngineInterface, isPrivate: boolean): Promis
   return isPrivate
     ? 'This session is private: nothing more of it is captured. Chat goes on.'
     : 'Session memory resumes from the next turn.'
+}
+
+/** `/barcamp enrol <server URL> [replace]`: the helper signs the workstation in. */
+export async function enrol($: EngineInterface, server: string, replace: boolean): Promise<string> {
+  if (server === '') return 'Usage: /barcamp enrol <server URL> [replace]'
+  const { helper } = await bind($)
+  const reply = await helper.call<EnrolStatus>('POST', '/v1/enrol', replace ? { server, replace } : { server })
+  if (reply.kind !== 'ok') return failure('Sign-in', reply)
+  const st = reply.data
+  await poll($)
+  if (st.state !== 'enrolling') return `Already signed in to ${st.server ?? server}.`
+  const page = st.sign_in_url ? ` If no browser window opened, open ${st.sign_in_url}` : ''
+  return `A browser window opened to sign in to ${st.server ?? server}. Sessions join their rooms once you signed in.${page}`
 }
 
 export async function join($: EngineInterface, kind: string, key: string): Promise<string> {
