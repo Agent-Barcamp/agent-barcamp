@@ -186,6 +186,37 @@ func (s *Server) directRoom(w http.ResponseWriter, r *http.Request, id auth.Iden
 	return room, true
 }
 
+// handleGetMessage answers a message to whoever may read its room, and 404
+// to everybody else.
+func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request, id auth.Identity) {
+	msgID := r.PathValue("id")
+	if !validID(msgID) {
+		writeError(w, http.StatusNotFound, "not_found", "no such message")
+		return
+	}
+	ctx := r.Context()
+	msg, err := s.Store.GetMessage(ctx, msgID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	room, err := s.Store.GetRoom(ctx, msg.RoomID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ok, err := s.reader(ctx, id).room(room)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found", "no such message")
+		return
+	}
+	writeJSON(w, http.StatusOK, msg.Message)
+}
+
 func (s *Server) handleDeleteMessage(w http.ResponseWriter, r *http.Request, id auth.Identity) {
 	msgID := r.PathValue("id")
 	if !validID(msgID) {

@@ -2,10 +2,13 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -201,6 +204,93 @@ func TestEndToEndWithRealServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "retraction notice", func() bool { return inbox.count(RetractionMarker(m2.ID)) == 1 })
+}
+
+// The helper looks up messages, sessions, their turns and summaries and
+// searches through the real server with the workstation's credential, so
+// the server's access rules apply unchanged.
+func TestLookupThroughHelperWithRealServer(t *testing.T) {
+	ts := realServer(t)
+	dir, err := os.MkdirTemp("", "bcl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	paths := Paths{Socket: filepath.Join(dir, "agent.sock"), State: filepath.Join(dir, "state"), Config: filepath.Join(dir, "config")}
+	if _, err := Enrol(context.Background(), EnrolOptions{Server: ts.URL, Name: "laptop", DevPerson: "alice:acme-devs", ConfigDir: paths.Config}); err != nil {
+		t.Fatal(err)
+	}
+	h := startHelperAt(t, nil, paths, nil)
+	ctx := context.Background()
+
+	bob := client.New(ts.URL, "dev:bob:acme-devs")
+	bobReg, err := bob.RegisterSession(ctx, api.RegisterSessionRequest{Harness: api.HarnessCodex, HarnessSessionID: "b-1", Repo: "acme/api"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobID := bobReg.Session.ID
+	var room string
+	for _, r := range bobReg.Rooms {
+		if r.Kind == api.RoomRepo {
+			room = r.ID
+		}
+	}
+	started := time.Now().UTC().Add(-time.Minute)
+	if err := bob.Do(ctx, "PUT", "/api/v1/sessions/"+bobID+"/turns/1", api.UploadTurnRequest{TurnSeq: 1, Entries: []api.TranscriptEntry{
+		{Key: "a", At: started, Role: "user", Content: "move the queue to the new broker"},
+		{Key: "b", At: started.Add(2 * time.Minute), Role: "assistant", Content: "moved"},
+	}}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	m, err := bob.PostMessage(ctx, api.PostMessageRequest{SessionID: bobID, RoomID: room, Kind: api.KindNote, Body: "the broker moved"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	carol := client.New(ts.URL, "dev:carol")
+	carolReg, err := carol.RegisterSession(ctx, api.RegisterSessionRequest{Harness: api.HarnessCodex, HarnessSessionID: "c-1", Repo: "secret/vault"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	carolID := carolReg.Session.ID
+	if err := carol.Do(ctx, "PUT", "/api/v1/sessions/"+carolID+"/turns/1", api.UploadTurnRequest{TurnSeq: 1, Entries: []api.TranscriptEntry{
+		{Key: "a", At: started, Role: "user", Content: "rotate the broker password"},
+	}}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	var msg api.Message
+	if err := h.local.Do(ctx, "GET", "/v1/messages/"+m.ID, nil, &msg); err != nil || msg.Author.SessionID != bobID {
+		t.Fatalf("message = %+v, %v", msg, err)
+	}
+	var sess api.Session
+	if err := h.local.Do(ctx, "GET", "/v1/sessions/"+bobID, nil, &sess); err != nil || sess.Repo != "acme/api" || sess.Owner.Person != "bob" {
+		t.Fatalf("session = %+v, %v", sess, err)
+	}
+	var turns []api.Turn
+	if err := h.local.Do(ctx, "GET", "/v1/sessions/"+bobID+"/turns?limit=1&at="+url.QueryEscape(msg.CreatedAt.Format(time.RFC3339Nano)), nil, &turns); err != nil ||
+		len(turns) != 1 || turns[0].Entries[0].Content != "move the queue to the new broker" {
+		t.Fatalf("turns = %+v, %v", turns, err)
+	}
+	var hits []api.SearchHit
+	if err := h.local.Do(ctx, "GET", "/v1/search?q=broker", nil, &hits); err != nil || len(hits) != 2 {
+		t.Fatalf("hits = %+v, %v", hits, err)
+	}
+	for _, hit := range hits {
+		if hit.SessionID != bobID {
+			t.Fatalf("hit of another session: %+v", hit)
+		}
+	}
+	notFound := func(path string) {
+		t.Helper()
+		var le *LocalError
+		if err := h.local.Do(ctx, "GET", path, nil, &json.RawMessage{}); !errors.As(err, &le) || le.Status != http.StatusNotFound {
+			t.Fatalf("GET %s: %v, want 404", path, err)
+		}
+	}
+	notFound("/v1/sessions/" + bobID + "/summary")
+	notFound("/v1/sessions/" + carolID)
+	notFound("/v1/sessions/" + carolID + "/turns")
+	notFound("/v1/sessions/" + carolID + "/summary")
 }
 
 // markerScanner quarantines every turn whose text holds QUARANTINE-ME.

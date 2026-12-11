@@ -162,7 +162,7 @@ func TestReadClaudeSubagentsAndSpecialRecords(t *testing.T) {
 	for _, e := range got {
 		byKey[e.Key] = e
 	}
-	if e := byKey["s1"]; e.Start || e.Content != "[subagent agent-x1] review" {
+	if e := byKey["s1"]; e.Start || e.Subagent != "agent-x1" || e.Content != "review" {
 		t.Fatalf("subagent prompt = %+v", e)
 	}
 	if e := byKey["p1"]; e.Start || e.Role != "user" {

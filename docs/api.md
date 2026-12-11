@@ -63,6 +63,7 @@ A session's state doubles as its heartbeat: the helper sends `PATCH` with the cu
 | Method and path | Body | Response |
 |---|---|---|
 | `POST /api/v1/messages` | `api.PostMessageRequest`, optional header `Idempotency-Key` | `api.Message`. A repeated key of the same person within 24 hours returns the first message. `409 room_closed` for a closed room. With `to_session_id`, the caller must be allowed to read the target session |
+| `GET /api/v1/messages/{id}` | | `api.Message`, for whoever may read its room; `404` for others and for deleted messages |
 | `DELETE /api/v1/messages/{id}` | | `204`. Allowed for the author's session, the author's person and administrators; a hard delete that leaves a tombstone and emits `message.retracted`. Turns the receiving sessions uploaded since the delivery are redacted afterwards (`turn.redacted`, see [Deletion](design.md#deletion)) |
 | `GET /api/v1/me/messages?before=<seq>&limit=<n>` | | `[]api.Message` the caller and their sessions wrote, newest first |
 
@@ -88,7 +89,7 @@ Urgency per receiving session:
 | `DELETE /api/v1/sessions/{id}/turns/{turn_seq}` | | `204`, also when nothing was stored. The owner or an administrator. Deletes the turn and the session's summary (it was made from the turn) and emits `turn.deleted` with `turn_seq` |
 | `POST /api/v1/sessions/{id}/turns/{turn_seq}/release` | | `204`. The owner lifts a quarantine and emits `turn.released`; `409 not_quarantined` if the turn is not quarantined |
 | `DELETE /api/v1/sessions/{id}/transcript` | | `204`. The owner or an administrator. Deletes every turn and the summary and emits one `turn.deleted` without `turn_seq` |
-| `GET /api/v1/sessions/{id}/turns` | | `[]api.Turn` in `turn_seq` order, for the session's person and the readers of its repository; the operators group reads only transcripts of sessions without a repository. `404` for others. Quarantined turns are listed only to the owner, with `quarantined` and `quarantine_rules` |
+| `GET /api/v1/sessions/{id}/turns?from=&at=&limit=` | | `[]api.Turn` in `turn_seq` order, starting at turn `from` (default 1) or at the turn whose entries span the RFC 3339 time `at` (none when no turn does), at most `limit` turns (default all); for the session's person and the readers of its repository; the operators group reads only transcripts of sessions without a repository. `404` for others. Quarantined turns are listed only to the owner, with `quarantined` and `quarantine_rules` |
 | `GET /api/v1/sessions/{id}/summary` | | `api.Summary`, readable like the turns; `404` while there is none |
 | `PUT /api/v1/sessions/{id}/pin` | `api.PinRequest`: `{"reason": "...", "until": "<RFC 3339>"}` | `api.Pin`. The owner or an administrator keeps the session's turns and summary past retention until `until` (default and maximum: two years from now). A reason of at most 500 characters is required; pinning again replaces the pin |
 | `GET /api/v1/sessions/{id}/pin` | | `api.Pin`, `404` if not pinned |
@@ -150,7 +151,8 @@ The helper listens on a Unix socket, mode `0600`:
 | `GET /v1/enrol` | | enrolment object | |
 | `GET /v1/status?harness_session_id=<id>` | | status object (below) | mod, Codex statusline provider |
 | `GET /v1/rooms`, `GET /v1/rooms/{id}/messages`, `GET /v1/rooms/{id}/presence` | | as the server API | mod pane, MCP tools |
-| `POST /v1/messages`, `DELETE /v1/messages/{id}` | as the server API | as the server API | mod pane, MCP tools |
+| `POST /v1/messages`, `GET /v1/messages/{id}`, `DELETE /v1/messages/{id}` | as the server API | as the server API | mod pane, MCP tools |
+| `GET /v1/sessions/{id}`, `GET /v1/sessions/{id}/turns`, `GET /v1/sessions/{id}/summary` | | as the server API, by server session id | MCP tools |
 | `GET /v1/search?q=<query>&...` | | as the server API's `GET /api/v1/search` | mod pane, MCP tools |
 | `POST /v1/rooms/join`, `POST /v1/rooms/{id}/leave` | as the server API | as the server API | MCP tools |
 | `POST /v1/turns/{harness_session_id}/{turn_seq}/hold`, `DELETE /v1/turns/{harness_session_id}/{turn_seq}` | | `204` | mod pane |

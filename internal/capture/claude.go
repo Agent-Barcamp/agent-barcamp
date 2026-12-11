@@ -207,10 +207,7 @@ func ReadClaude(path string, cur *Cursor, o Options) ([]Entry, error) {
 			cur.Seen[r.UUID] = true
 			e := claudeEntry(r, o)
 			if sub != "" {
-				e.Start, e.End = false, false
-				if e.Content != "" {
-					e.Content = "[subagent " + sub + "] " + e.Content
-				}
+				e.Start, e.End, e.Subagent = false, false, sub
 			}
 			out = append(out, e)
 		})

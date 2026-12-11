@@ -76,7 +76,18 @@ func NewServer(o Options) *mcp.Server {
 	mcp.AddTool(srv, &mcp.Tool{Name: "barcamp_join", Description: "Join the room of another repository (kind repo, key group/project) or ticket (kind task, key such as PROJ-123)."}, s.join)
 	mcp.AddTool(srv, &mcp.Tool{Name: "barcamp_leave", Description: "Leave a room this session joined."}, s.leave)
 	mcp.AddTool(srv, &mcp.Tool{Name: "barcamp_rooms", Description: "List the rooms you may read and which of them this session joined."}, s.rooms)
-	mcp.AddTool(srv, &mcp.Tool{Name: "barcamp_history", Description: "Read a room's recent messages, newest first."}, s.history)
+	mcp.AddTool(srv, &mcp.Tool{Name: "barcamp_history", Description: "Read a room's recent messages, newest first. The room is an id, kind:key or a web UI link to it: never fetch Agent Barcamp links over HTTP."}, s.history)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name: "barcamp_search",
+		Description: "Search chat messages, transcript turns and session summaries you may read. Returns compact hits with a short snippet; " +
+			"open one with barcamp_session.",
+	}, s.search)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name: "barcamp_session",
+		Description: "Look up a session by id, by a message id (the session that wrote it) or by a web UI link to a session, turn or message: " +
+			"never fetch Agent Barcamp links over HTTP. Returns the session's details, summary and a turn index; " +
+			"set from_turn and turns to read up to 5 turns, cut to fit, with the call that returns the rest.",
+	}, s.lookupSession)
 	mcp.AddTool(srv, &mcp.Tool{Name: "barcamp_presence", Description: "List the sessions connected in a room: person, harness, repository, branch, idle or busy."}, s.presence)
 	mcp.AddTool(srv, &mcp.Tool{Name: "barcamp_delete_message", Description: "Delete one of your own messages; sessions that received it get a retraction notice."}, s.deleteMessage)
 	mcp.AddTool(srv, &mcp.Tool{Name: "barcamp_private", Description: "Make this session private (its transcript is not captured) or public again. Chat continues either way."}, s.private)
@@ -161,8 +172,19 @@ func jsonResult(prefix string, v any) (*mcp.CallToolResult, any, error) {
 	return textResult(prefix + string(data)), nil, nil
 }
 
-// resolveRoom accepts a room id, kind:key or a key.
+// resolveRoom accepts a room id, kind:key, a key or a web UI link to the
+// room or a message in it.
 func (s *server) resolveRoom(ctx context.Context, ref string) (api.Room, error) {
+	if isLink(ref) {
+		l, err := s.parseLink(ctx, ref)
+		if err != nil {
+			return api.Room{}, err
+		}
+		if l.Room == "" {
+			return api.Room{}, fmt.Errorf("%s is not a link to a room", ref)
+		}
+		ref = l.Room
+	}
 	var rooms []api.Room
 	if err := s.o.Helper.Do(ctx, http.MethodGet, "/v1/rooms", nil, &rooms); err != nil {
 		return api.Room{}, err
@@ -295,7 +317,7 @@ func (s *server) rooms(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) 
 
 // HistoryInput is barcamp_history's input.
 type HistoryInput struct {
-	Room   string `json:"room" jsonschema:"room id or kind:key"`
+	Room   string `json:"room" jsonschema:"room id, kind:key or web UI link"`
 	Before int64  `json:"before,omitempty" jsonschema:"only messages before this sequence number"`
 	Limit  int    `json:"limit,omitempty" jsonschema:"at most this many messages (default 20, at most 200)"`
 }

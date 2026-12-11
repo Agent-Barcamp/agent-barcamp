@@ -102,7 +102,7 @@ func TestTools(t *testing.T) {
 	for _, tool := range tools.Tools {
 		names[tool.Name] = tool
 	}
-	for _, want := range []string{"barcamp_post", "barcamp_join", "barcamp_leave", "barcamp_rooms", "barcamp_history", "barcamp_presence", "barcamp_delete_message", "barcamp_private", "barcamp_statusline"} {
+	for _, want := range []string{"barcamp_post", "barcamp_join", "barcamp_leave", "barcamp_rooms", "barcamp_history", "barcamp_presence", "barcamp_delete_message", "barcamp_private", "barcamp_statusline", "barcamp_search", "barcamp_session"} {
 		if names[want] == nil {
 			t.Errorf("tool %s missing", want)
 		}

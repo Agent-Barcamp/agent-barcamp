@@ -116,7 +116,7 @@ func TurnText(entries []api.TranscriptEntry) string {
 		}
 		b.WriteString(e.Role)
 		b.WriteString(": ")
-		b.WriteString(e.Content)
+		b.WriteString(e.SubagentText())
 	}
 	return b.String()
 }

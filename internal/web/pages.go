@@ -22,6 +22,12 @@ type messageView struct {
 	Thread string
 }
 
+// TurnLink links to the author session's page at the message's time,
+// where the turn the message was posted in is marked.
+func (m messageView) TurnLink() string {
+	return "/sessions/" + url.PathEscape(m.Author.SessionID) + "?" + url.Values{"at": {m.CreatedAt.UTC().Format(time.RFC3339Nano)}}.Encode()
+}
+
 func (v *viewer) messages(msgs []api.Message) []messageView {
 	out := make([]messageView, len(msgs))
 	for i, m := range msgs {
