@@ -196,7 +196,7 @@ func (h offAware) Do(ctx context.Context, method, path string, body, out any) er
 	return err
 }
 
-var errBarcampOff = errors.New("Agent Barcamp is off on this workstation or for this person's account, so its tools do nothing. " +
+var errBarcampOff = errors.New("the person switched Agent Barcamp off on this workstation or for their account, so its tools do nothing. " +
 	"Only the person turns it back on: /barcamp on in Claude Code, agent-barcamp on in a terminal for Codex")
 
 // self resolves the calling session once.
