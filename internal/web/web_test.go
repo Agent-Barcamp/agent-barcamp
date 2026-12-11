@@ -513,6 +513,15 @@ func TestStaticAndHeaders(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(resp.Header.Get("Cache-Control"), "immutable") {
 		t.Fatalf("htmx: %d %s", resp.StatusCode, resp.Header.Get("Cache-Control"))
 	}
+	// Browsers ask for /favicon.ico before signing in; it was a 404.
+	resp, err = a.ts.Client().Get(a.url + "/favicon.ico")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "image/svg+xml" {
+		t.Fatalf("favicon: %d %s", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
 	b := a.login("alice")
 	req, _ := http.NewRequest("GET", a.url+"/rooms", nil)
 	resp, err = b.follow.Do(req)

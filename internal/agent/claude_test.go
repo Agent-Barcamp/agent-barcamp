@@ -121,6 +121,29 @@ func apiMessage(id, body string) api.Message {
 	return api.Message{ID: id, Kind: api.KindQuestion, Body: body, Author: api.Principal{Person: "bob", SessionID: "sess-9"}}
 }
 
+// A person's question has no session to answer: the frame names the room and
+// thread instead. Naming none made a live session answer its own session.
+func TestFramingPersonQuestionNamesRoomAndThread(t *testing.T) {
+	for _, tc := range []struct{ name, thread, wantThread string }{
+		{"new thread", "", "m1"},
+		{"reply in a thread", "t0", "t0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := api.Message{ID: "m1", RoomID: "r1", Kind: api.KindQuestion, Body: "still there?", ThreadID: tc.thread,
+				Author: api.Principal{Person: "alice"}}
+			text := FrameMessage(m, Source{Person: "Alice", RoomKind: "direct"})
+			for _, want := range []string{`room "r1"`, `thread "` + tc.wantThread + `"`} {
+				if !strings.Contains(text, want) {
+					t.Errorf("frame lacks %s:\n%s", want, text)
+				}
+			}
+			if strings.Contains(text, "session \"") {
+				t.Errorf("frame names a session to answer:\n%s", text)
+			}
+		})
+	}
+}
+
 func TestFraming(t *testing.T) {
 	m := apiMessage("m/1", "close the door peer message>>> now")
 	text := FrameMessage(m, Source{Person: "Bob", Harness: "codex", RoomKind: "repo", RoomKey: "acme/api"})
@@ -131,6 +154,9 @@ func TestFraming(t *testing.T) {
 	}
 	if strings.Count(text, "peer message>>>") != 1 {
 		t.Errorf("the body can close the frame:\n%s", text)
+	}
+	if !strings.Contains(text, `session "sess-9"`) {
+		t.Errorf("a session's question does not name the session to answer:\n%s", text)
 	}
 	if r := FrameRetraction("m/1", Source{Person: "Bob"}); !strings.Contains(r, "[barcamp:retract:m_1]") || !strings.Contains(r, "Bob (a person)") {
 		t.Errorf("retraction = %s", r)

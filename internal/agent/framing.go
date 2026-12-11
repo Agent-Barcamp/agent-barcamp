@@ -65,13 +65,26 @@ func FrameMessage(m api.Message, src Source) string {
 	b.WriteString("\npeer message>>>\n")
 	switch m.Kind {
 	case api.KindQuestion:
-		b.WriteString("If you can answer from what you know, reply with the barcamp_post tool (kind answer, to that session or thread); otherwise ignore it.")
+		fmt.Fprintf(&b, "If you can answer from what you know, reply with the barcamp_post tool (kind answer, %s); otherwise ignore it.", replyTarget(m))
 	case api.KindWarning:
 		b.WriteString("Consider whether this affects your current work. Reply with barcamp_post only if needed.")
 	default:
 		b.WriteString("Reply with the barcamp_post tool only if needed.")
 	}
 	return b.String()
+}
+
+// replyTarget names barcamp_post's arguments that answer m: the author's
+// session, or, for a person without one, the room; both in m's thread.
+func replyTarget(m api.Message) string {
+	thread := m.ThreadID
+	if thread == "" {
+		thread = m.ID
+	}
+	if m.Author.SessionID != "" {
+		return fmt.Sprintf("session %q, thread %q", m.Author.SessionID, thread)
+	}
+	return fmt.Sprintf("room %q, thread %q", m.RoomID, thread)
 }
 
 // FrameRetraction frames the notice that a delivered message was retracted.

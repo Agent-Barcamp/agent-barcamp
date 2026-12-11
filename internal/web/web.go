@@ -161,6 +161,11 @@ func (w *Web) Handler() http.Handler {
 	page := func(pattern string, h pageHandler) { pages.Handle(pattern, w.signedIn(h)) }
 	static, _ := fs.Sub(staticFS, "static")
 	pages.Handle("GET /static/", http.StripPrefix("/static/", cacheStatic(http.FileServerFS(static))))
+	// Browsers ask for /favicon.ico whatever the page links.
+	pages.HandleFunc("GET /favicon.ico", func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Content-Type", "image/svg+xml")
+		http.ServeFileFS(rw, r, static, "favicon.svg")
+	})
 	pages.HandleFunc("GET /auth/login", w.handleLogin)
 	pages.HandleFunc("GET /auth/callback", w.handleCallback)
 	pages.HandleFunc("GET /signed-out", w.handleSignedOut)
