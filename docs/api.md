@@ -189,7 +189,9 @@ The helper listens on a Unix socket, mode `0600`:
 | `POST /v1/messages`, `GET /v1/messages/{id}`, `DELETE /v1/messages/{id}` | as the server API | as the server API | mod pane, MCP tools |
 | `GET /v1/sessions/{id}`, `GET /v1/sessions/{id}/turns`, `GET /v1/sessions/{id}/summary` | | as the server API, by server session id | MCP tools |
 | `GET /v1/search?q=<query>&...` | | as the server API's `GET /api/v1/search` | mod pane, MCP tools |
-| `GET /v1/inbox`, `POST /v1/inbox/{id}/dismiss`, `GET /v1/activity?limit=` | | as the server API's `GET /api/v1/me/inbox`, `POST /api/v1/me/inbox/{id}/dismiss` and `GET /api/v1/me/activity`, query parameters passed on | mod band and pane; `barcamp_inbox` (`?session=`) |
+| `GET /v1/inbox`, `POST /v1/inbox/{id}/dismiss`, `POST /v1/inbox/{id}/restore`, `GET /v1/activity?limit=` | | as the server API's `GET /api/v1/me/inbox`, `POST /api/v1/me/inbox/{id}/dismiss`, `POST /api/v1/me/inbox/{id}/restore` and `GET /api/v1/me/activity`, query parameters passed on | mod band and pane; `barcamp_inbox` (`?session=`) |
+| `POST /v1/sessions/{id}/turns/{turn_seq}/release`, `DELETE /v1/sessions/{id}/turns/{turn_seq}` | | as the server API, by server session id: release or delete a held turn of any of the person's sessions | mod band and pane |
+| `POST /v1/preferences/refresh` | | status object; reads the person's preferences (`GET /api/v1/me/preferences`) and the workstation's switches again after an opt-out command changed them | `/barcamp on`, `off`, `private always`, `private default` |
 | `POST /v1/rooms/join`, `POST /v1/rooms/{id}/leave` | as the server API | as the server API | MCP tools |
 | `POST /v1/turns/{harness_session_id}/{turn_seq}/hold`, `DELETE /v1/turns/{harness_session_id}/{turn_seq}` | | `204` | mod pane; `DELETE` also `barcamp_delete_memory` after the person confirms |
 | `DELETE /v1/turns/{harness_session_id}/{turn_seq}/hold` | | `204`; the held turn uploads after a new hold window; a quarantined turn is released on the server | mod pane |
@@ -217,7 +219,7 @@ Turn object of `GET /v1/turns/{harness_session_id}`, with `state` one of `pendin
 {"turn_seq": 12, "state": "pending", "at": "2026-12-10T14:00:31Z", "upload_in_seconds": 100, "preview": "first line of the prompt"}
 ```
 
-Status object; `rooms` are in the order the status line shows them: the rooms proposed at start in their configured order, then the others in the order they were joined. `for_you` is the size of the person's inbox: the helper reads it from `GET /api/v1/me/inbox` each time the event stream connects and then follows the `count` of `inbox.changed` events:
+Status object; `rooms` are in the order the status line shows them: the rooms proposed at start in their configured order, then the others in the order they were joined. `for_you` is the size of the person's inbox: the helper reads it from `GET /api/v1/me/inbox` each time the event stream connects and then follows the `count` of `inbox.changed` events; `held_turns` is how many of them are held turns to review rather than questions. `opt_out` is what is switched off for this workstation's sessions, by the workstation's own switches (`enabled`, `memory` in `config.json`) or the person's server preferences, either one off winning: `off` (no hooks, rooms, chat or memory; helper routes that act for a session answer `503 barcamp_off`) and `memory_off` (every session starts private):
 
 ```json
 {
@@ -236,7 +238,9 @@ Status object; `rooms` are in the order the status line shows them: the rooms pr
     "warning": "3 turns have waited 25 days to upload; the harness deletes local transcripts after 30 days"
   },
   "enrolment": {"state": "enrolled", "server": "https://agent-relay.example.org"},
-  "for_you": 1
+  "for_you": 1,
+  "held_turns": 0,
+  "opt_out": {"off": false, "memory_off": false}
 }
 ```
 

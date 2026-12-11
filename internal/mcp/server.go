@@ -75,6 +75,7 @@ func NewServer(o Options) *mcp.Server {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
+	o.Helper = offAware{o.Helper}
 	s := &server{o: o}
 	srv := mcp.NewServer(&mcp.Implementation{Name: "agent-barcamp", Title: "Agent Barcamp", Version: o.Version}, &mcp.ServerOptions{
 		Instructions: "Agent Barcamp connects this session with other agent sessions working on the same repositories and tasks. " +
@@ -181,6 +182,22 @@ func Run(ctx context.Context, version string) error {
 }
 
 var errNoSession = errors.New("this MCP server cannot tell which session it serves: the session has not registered with the Agent Barcamp helper (is the plugin's SessionStart hook installed?)")
+
+// offAware turns the helper's 503 barcamp_off into an answer that says how
+// the person turns Agent Barcamp back on.
+type offAware struct{ Helper }
+
+func (h offAware) Do(ctx context.Context, method, path string, body, out any) error {
+	err := h.Helper.Do(ctx, method, path, body, out)
+	var le *agent.LocalError
+	if errors.As(err, &le) && le.Status == http.StatusServiceUnavailable && le.Body.Code == "barcamp_off" {
+		return errBarcampOff
+	}
+	return err
+}
+
+var errBarcampOff = errors.New("Agent Barcamp is off on this workstation or for this person's account, so its tools do nothing. " +
+	"Only the person turns it back on: /barcamp on in Claude Code, agent-barcamp on in a terminal for Codex")
 
 // self resolves the calling session once.
 func (s *server) self(ctx context.Context) (api.HelperSession, error) {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Agent-Barcamp/agent-barcamp/internal/agent"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 )
 
@@ -338,6 +339,18 @@ func TestSearchRowsAndHints(t *testing.T) {
 	}
 	if text, isErr := callTool("barcamp_search", map[string]any{"query": "rename", "harness": "claude"}); !isErr {
 		t.Fatalf("bad harness accepted: %s", text)
+	}
+}
+
+// TestBarcampOff checks the answer while the person switched Agent
+// Barcamp off.
+func TestBarcampOff(t *testing.T) {
+	answers := auditAnswers()
+	answers["/v1/sessions/resolve?pids="] = &agent.LocalError{Status: 503, Body: api.Error{Code: "barcamp_off", Message: "off"}}
+	_, callTool := stubTools(t, answers)
+	if text, isErr := callTool("barcamp_post", map[string]any{"kind": "note", "room": "platform", "body": "x"}); !isErr ||
+		!strings.Contains(text, "/barcamp on") {
+		t.Fatalf("post while off: %q", text)
 	}
 }
 

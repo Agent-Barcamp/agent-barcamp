@@ -129,6 +129,10 @@ type Status struct {
 	// ForYou counts what waits for the workstation's person: questions
 	// that ask them or their sessions and held turns (GET /v1/inbox).
 	ForYou int `json:"for_you"`
+	// HeldTurns counts the held turns among ForYou, so that a status line
+	// can show questions for the person (ForYou - HeldTurns) apart from
+	// turns to review.
+	HeldTurns int `json:"held_turns,omitempty"`
 	// Preferences are the person's opt-outs as the server last told them
 	// (RegisterSessionResponse.Preferences, GET /api/v1/me/preferences).
 	Preferences *Preferences `json:"preferences,omitempty"`
