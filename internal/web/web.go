@@ -124,6 +124,7 @@ var funcs = template.FuncMap{
 		return id
 	},
 	"marks":    marks,
+	"markdown": markdown,
 	"counts":   counts,
 	"duration": duration,
 	"preview":  preview,

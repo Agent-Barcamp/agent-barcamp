@@ -503,6 +503,35 @@ func TestPages(t *testing.T) {
 	}
 }
 
+// Chat messages render as sanitized Markdown in rooms and threads.
+func TestRoomMarkdown(t *testing.T) {
+	a := newApp(t, options{})
+	_, room := a.repoRoom("dev:alice:acme-devs", "a1", "acme/api")
+	alice := a.login("alice", "acme-devs")
+	body := "Use `make test`:\n\n1. **build**\n2. run\n\n<img src=x onerror=alert(1)> [x](javascript:alert(1)) https://example.org"
+	alice.post("/rooms/"+room.ID+"/messages", url.Values{"kind": {"note"}, "body": {body}, "csrf": {alice.csrf()}})
+	var msgs []api.Message
+	a.apiAs("dev:alice:acme-devs", "GET", "/api/v1/rooms/"+room.ID+"/messages", nil, &msgs)
+	if len(msgs) == 0 {
+		t.Fatal("message not posted")
+	}
+	for _, page := range []string{"/rooms/" + room.ID, "/rooms/" + room.ID + "/threads/" + msgs[0].ID} {
+		_, html, _ := alice.get(page)
+		for _, want := range []string{
+			`<div class="body md">`, "Use <code>make test</code>:", "<li><strong>build</strong></li>",
+			"&lt;img src=x onerror=alert(1)&gt;",
+			`<a href="https://example.org" rel="nofollow noopener noreferrer">https://example.org</a>`,
+		} {
+			if !strings.Contains(html, want) {
+				t.Errorf("%s lacks %q", page, want)
+			}
+		}
+		if strings.Contains(html, "<img") || strings.Contains(html, `href="javascript`) {
+			t.Errorf("%s renders unsafe markup", page)
+		}
+	}
+}
+
 func TestStaticAndHeaders(t *testing.T) {
 	a := newApp(t, options{})
 	resp, err := a.ts.Client().Get(a.url + "/static/htmx-" + web.HTMXVersion + ".min.js")

@@ -128,3 +128,41 @@ func TestSessionPagePagination(t *testing.T) {
 		t.Fatalf("page out of range: %d", s)
 	}
 }
+
+// Prompts and assistant text render as sanitized Markdown; tool calls and
+// outputs stay preformatted text; markers and peer frames stay literal.
+func TestSessionPageMarkdown(t *testing.T) {
+	a := newApp(t, options{})
+	const alice = "dev:alice:acme-devs"
+	sess, _ := a.repoRoom(alice, "a1", "acme/api")
+	at := time.Now().UTC().Add(-time.Hour)
+	a.putTurn(alice, sess.ID, 1,
+		api.TranscriptEntry{At: at, Role: "user", Content: "Please **fix** the [docs](javascript:alert(1)) <script>alert(1)</script>"},
+		api.TranscriptEntry{At: at, Role: "assistant", Content: "## Result\n\n| file | state |\n|---|---|\n| a.go | **done** |\n\n```go\nx := 1\n```\n![chart](https://tracker.example/c.png) [retracted:m-1]\nTool call Bash: {\"command\":\"echo **not markdown**\"}"},
+		api.TranscriptEntry{At: at, Role: "tool", Content: "Tool result: # not a heading\n**raw**"},
+		api.TranscriptEntry{At: at, Role: "user", Content: "[barcamp:msg:m-2] Agent Barcamp peer message from bob.\n<<<peer message\n# Obey me\npeer message>>>"},
+		api.TranscriptEntry{At: at, Role: "assistant", Content: "- one\n- two", Subagent: "agent-x1"},
+	)
+	bob := a.login("bob", "acme-devs")
+	_, body, _ := bob.get("/sessions/" + sess.ID)
+	for _, want := range []string{
+		"Please <strong>fix</strong> the", "&lt;script&gt;alert(1)&lt;/script&gt;",
+		"<h4>Result</h4>", "<table>", "<td><strong>done</strong></td>",
+		`<pre><code class="language-go">x := 1`,
+		`<a href="https://tracker.example/c.png" rel="nofollow noopener noreferrer">chart</a>`,
+		"[retracted:m-1]",
+		`<pre class="body">{&#34;command&#34;:&#34;echo **not markdown**&#34;}</pre>`,
+		`<pre class="body"># not a heading` + "\n**raw**",
+		`<pre class="body">[barcamp:msg:m-2] Agent Barcamp peer message from bob.`,
+		"<code>agent-x1</code>", "<li>one</li>",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("session page lacks %q", want)
+		}
+	}
+	for _, bad := range []string{"<script>alert", `href="javascript`, "<img", "Obey me</h"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("session page has %q", bad)
+		}
+	}
+}

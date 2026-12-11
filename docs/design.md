@@ -242,6 +242,8 @@ The server serves a web UI, signed in through OIDC, rendered on the server with 
 - **Mine**: everything you own; delete one item or a range; review quarantined turns; see who read your transcripts.
 - **Admin**: purge, pins, retention overview.
 
+Prompts, assistant text, summaries and messages render as Markdown on the server (goldmark, then an allowlist sanitizer, bluemonday), because they are untrusted. Raw HTML shows as text; links go only to http, https, mailto or relative URLs, with `rel="nofollow noopener noreferrer"`; images render as links labelled with their alt text, so a page never loads an image from a host its author chose. Tool calls and outputs, search snippets and peer-message frames stay plain text.
+
 ## Delivery into sessions
 
 | Harness | Idle | Busy |
