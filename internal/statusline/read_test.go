@@ -30,26 +30,30 @@ func (s *stubHelper) Do(_ context.Context, _, path string, _, out any) error {
 func TestClaudeCodeCommand(t *testing.T) {
 	h := &stubHelper{status: api.Status{Connected: true, Online: 2, Rooms: []api.StatusRoom{{Kind: api.RoomRepo, Key: "acme/api"}}, Memory: api.MemoryStatus{State: api.MemoryOff}}}
 	var out bytes.Buffer
-	if err := ClaudeCode(context.Background(), h, strings.NewReader(`{"session_id":"s-1","model":{"id":"x"}}`), &out); err != nil {
+	if err := ClaudeCode(context.Background(), h, strings.NewReader(`{"session_id":"s-1","model":{"id":"x"}}`), &out, env(map[string]string{"COLORTERM": "truecolor"})); err != nil {
 		t.Fatal(err)
 	}
 	if h.path != "/v1/status?harness_session_id=s-1" {
 		t.Fatalf("asked %s", h.path)
 	}
-	if got := out.String(); !strings.Contains(got, "acme/api   2 online   memory ") || !strings.Contains(got, "\x1b[32m●") || !strings.HasSuffix(got, "\n") {
+	if got := out.String(); !strings.Contains(got, "#\x1b[0mapi  ") || !strings.Contains(got, "●● 2 around the fire") || !strings.Contains(got, "\x1b[1;38;2;232;131;58m▲ barcamp") || !strings.HasSuffix(got, "\n") {
 		t.Fatalf("line = %q", got)
 	}
 
 	out.Reset()
 	absent := agent.Dial(filepath.Join(t.TempDir(), "none.sock"))
-	_ = ClaudeCode(context.Background(), absent, strings.NewReader(`{}`), &out)
-	if !strings.Contains(out.String(), "helper not running") {
+	_ = ClaudeCode(context.Background(), absent, strings.NewReader(`{}`), &out, env(map[string]string{"NO_COLOR": "1"}))
+	if out.String() != "△ barcamp  helper not running\n" {
 		t.Fatalf("absent line = %q", out.String())
 	}
 
 	out.Reset()
-	_ = ClaudeCode(context.Background(), &stubHelper{err: &agent.LocalError{Status: 500}}, strings.NewReader(`{}`), &out)
+	_ = ClaudeCode(context.Background(), &stubHelper{err: &agent.LocalError{Status: 500}}, strings.NewReader(`{}`), &out, env(nil))
 	if !strings.Contains(out.String(), "helper not answering") {
 		t.Fatalf("error line = %q", out.String())
 	}
+}
+
+func env(m map[string]string) func(string) string {
+	return func(k string) string { return m[k] }
 }

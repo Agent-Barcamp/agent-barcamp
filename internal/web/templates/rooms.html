@@ -6,7 +6,7 @@
   <tbody>
   {{range .Data}}
   <tr>
-    <td><a href="/rooms/{{.ID}}">{{if .Title}}{{.Title}}{{else}}{{.Key}}{{end}}</a></td>
+    <td><span class="hash" aria-hidden="true">#</span><a href="/rooms/{{.ID}}">{{if .Title}}{{.Title}}{{else}}{{.Key}}{{end}}</a></td>
     <td><span class="room-kind">{{.Kind}}</span></td>
     <td>{{.Online}}</td>
     <td>{{if .ClosedAt}}closed {{date .ClosedAt}}{{else}}open{{end}}</td>

@@ -4,15 +4,37 @@
 
 import type { Attribute, HelperStatus, Snapshot, StatusMemory, StatusRoom } from '../types'
 
-export type Color = 'green' | 'red' | 'yellow' | 'gray'
+/** The colour role of a run of text. `brand` is Agent Barcamp itself, never a state. */
+export type Color = 'brand' | 'ok' | 'error' | 'attention' | 'question' | 'muted'
+
+/**
+ * What Claude Code draws for each role: the person's theme colours for the
+ * states, so they follow light and dark themes, and the ember as it is.
+ */
+export const THEME: Record<Color, string> = {
+  brand: '#E8833A',
+  ok: 'success',
+  error: 'error',
+  attention: 'warning',
+  question: 'suggestion',
+  muted: 'inactive',
+}
 
 /** One run of text of the line; `color` absent draws in the default colour. */
-export type Segment = { text: string; color?: Color; dim?: boolean }
+export type Segment = { text: string; color?: Color; bold?: boolean }
 
 export type FormatOptions = {
   /** IANA zone for the `✓ 14:02` time; the host's zone when left out. */
   timeZone?: string
 }
+
+/** The glyphs the mod shares with the helper's line and the web UI. */
+const FIRE_LIT = '▲'
+const FIRE_OUT = '△'
+const SEAT = '●'
+/** The most sessions drawn as seats; more show the count alone. */
+const MAX_SEATS = 5
+const ENROL_COMMAND = '/barcamp enrol'
 
 /** `100` → `1:40`. */
 export function countdown(seconds: number): string {
@@ -45,25 +67,25 @@ export function memorySegment(
   switch (memory?.state) {
     case 'pending': {
       const left = (memory.upload_in_seconds ?? 0) - (options.elapsedSeconds ?? 0)
-      return { text: `↑ turn ${memory.pending_turn ?? '?'} in ${countdown(left)}` }
+      return { text: `↑ turn ${memory.pending_turn ?? '?'} in ${countdown(left)}`, color: 'muted' }
     }
     case 'uploading':
-      return { text: '↑ uploading' }
+      return { text: '↑ uploading', color: 'muted' }
     case 'ok': {
       const time = memory.last_upload ? clockTime(memory.last_upload, options.timeZone) : ''
-      return { text: time ? `✓ ${time}` : '✓', color: 'green' }
+      return { text: time ? `✓ ${time}` : '✓', color: 'ok' }
     }
     case 'failed':
-      return { text: `⚠ ${memory.queued ?? 0} queued`, color: 'red' }
+      return { text: `⚠ ${memory.queued ?? 0} queued`, color: 'error' }
     case 'quarantined':
       return {
         text: `⚠ review turn ${memory.quarantined_turns?.[0] ?? '?'}`,
-        color: 'yellow',
+        color: 'attention',
       }
     case 'private':
-      return { text: '○ private', dim: true }
+      return { text: '○ private', color: 'muted' }
     default:
-      return { text: 'off', dim: true }
+      return { text: 'off', color: 'muted' }
   }
 }
 
@@ -77,8 +99,49 @@ export function joinedRooms(status: HelperStatus | null): StatusRoom[] {
   return status?.rooms ?? []
 }
 
+/** How many sessions share the rooms, this one included: `alone so far`, `3 around the fire`. */
+function aroundTheFire(online: number): string {
+  return online <= 1 ? 'alone so far' : `${online} around the fire`
+}
+
+/** Up to five sessions as seats, none beyond that or for a session alone. */
+function seats(online: number): string {
+  return online <= 1 || online > MAX_SEATS ? '' : SEAT.repeat(online)
+}
+
 /**
- * The whole line: `barcamp ● acme/api · PROJ-319 · general   4 online   memory ✓ 14:02`.
+ * The rooms as the line shows them: a repository by the last part of its
+ * path unless another joined repository ends the same, the others by key.
+ */
+export function roomNames(rooms: readonly StatusRoom[]): string[] {
+  const short = (room: StatusRoom) => (room.kind === 'repo' ? room.key.slice(room.key.lastIndexOf('/') + 1) : room.key)
+  const count = new Map<string, number>()
+  for (const room of rooms) {
+    if (room.kind === 'repo') count.set(short(room), (count.get(short(room)) ?? 0) + 1)
+  }
+  return rooms.map(room => (room.kind === 'repo' && (count.get(short(room)) ?? 0) > 1 ? room.key : short(room)))
+}
+
+/** The head of the line when the fire is out: muted, or in the error colour while disconnected. */
+function fireOut(why: string, color: Color = 'muted', name = 'barcamp'): Segment[] {
+  return [
+    { text: `${FIRE_OUT} ${name}`, color },
+    { text: `  ${why}`, color },
+  ]
+}
+
+/** Why the helper cannot show the session, or null when it can. */
+function notShown(snapshot: Snapshot): string | null {
+  if (snapshot.reason === 'absent') return 'helper not running'
+  if (snapshot.status === null) return 'helper not answering'
+  const enrolment = snapshot.status.enrolment?.state
+  if (enrolment === 'not_enrolled' || enrolment === 'failed') return `not signed in · ${ENROL_COMMAND}`
+  if (enrolment === 'enrolling') return 'signing in'
+  return null
+}
+
+/**
+ * The whole line: `▲ barcamp  #api #PROJ-319 #general  ●●●● 4 around the fire  memory ✓ 14:02`.
  * `now` is when it is drawn, in milliseconds, to count a pending turn down.
  */
 export function statusSegments(
@@ -86,30 +149,47 @@ export function statusSegments(
   now: number,
   options: FormatOptions = {},
 ): Segment[] {
-  const head: Segment = { text: 'barcamp ' }
-  if (snapshot.reason === 'absent' || snapshot.status === null) {
-    const why = snapshot.reason === 'absent' ? 'helper not running' : 'helper not answering'
-    return [head, { text: '○', color: 'gray' }, { text: ` ${why}`, dim: true }]
-  }
+  const why = notShown(snapshot)
+  if (why !== null || snapshot.status === null) return fireOut(why ?? '')
   const status = snapshot.status
-  const enrolment = status.enrolment?.state
-  if (enrolment === 'not_enrolled' || enrolment === 'failed' || enrolment === 'enrolling') {
-    const why = enrolment === 'enrolling' ? 'signing in' : 'not signed in'
-    return [head, { text: '○', color: 'gray' }, { text: ` ${why}`, dim: true }]
-  }
   const elapsedSeconds = Math.max(0, (now - snapshot.at) / 1000)
   const memory = memorySegment(status.memory, { ...options, elapsedSeconds })
-  const memoryPart: Segment[] = [{ text: '   memory ' }, memory]
-  if (!status.connected) {
-    return [head, { text: '○', color: 'red' }, { text: ' disconnected', color: 'red' }, ...memoryPart]
-  }
-  const keys = joinedRooms(status).map(room => room.key)
+  const memoryPart: Segment[] = [{ text: '  memory ', color: 'muted' }, memory]
+  if (!status.connected) return [...fireOut('disconnected, retrying', 'error'), ...memoryPart]
+  const names = roomNames(joinedRooms(status))
+  const online = status.online ?? 0
+  const sessions = seats(online)
+  return [
+    { text: `${FIRE_LIT} barcamp`, color: 'brand', bold: true },
+    { text: ' ' },
+    ...(names.length === 0 ? [{ text: ' no rooms', color: 'muted' } as Segment] : []),
+    ...names.flatMap((name): Segment[] => [{ text: ' ' }, { text: '#', color: 'muted' }, { text: name }]),
+    { text: '  ' },
+    ...(sessions ? [{ text: `${sessions} ` }] : []),
+    { text: aroundTheFire(online) },
+    ...memoryPart,
+  ]
+}
+
+/**
+ * The pane's header: `▲ Agent Barcamp  #api · 3 around the fire` for the
+ * room open in the pane, or the line's reason with the fire out.
+ */
+export function paneHeader(snapshot: Snapshot, roomId: string): Segment[] {
+  const why = notShown(snapshot)
+  if (why !== null || snapshot.status === null) return fireOut(why ?? '', 'muted', 'Agent Barcamp')
+  if (!snapshot.status.connected) return fireOut('disconnected, retrying', 'error', 'Agent Barcamp')
+  const rooms = joinedRooms(snapshot.status)
+  const index = Math.max(0, rooms.findIndex(room => room.id === roomId))
+  const room = rooms[index]
+  const head: Segment = { text: `${FIRE_LIT} Agent Barcamp`, color: 'brand', bold: true }
+  if (room === undefined) return [head, { text: '  no rooms yet', color: 'muted' }]
   return [
     head,
-    { text: '●', color: 'green' },
-    { text: ` ${keys.length > 0 ? keys.join(' · ') : 'no rooms'}` },
-    { text: `   ${status.online ?? 0} online` },
-    ...memoryPart,
+    { text: '  ' },
+    { text: '#', color: 'muted' },
+    { text: roomNames(rooms)[index] ?? room.key },
+    { text: ` · ${aroundTheFire(room.online)}`, color: 'muted' },
   ]
 }
 

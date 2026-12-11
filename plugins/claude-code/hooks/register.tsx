@@ -5,9 +5,8 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { Tab } from '../types'
 import { enrol, join, PANE_ID, poll, refreshPane, setPrivate, statusText, switchTab } from './actions'
-import type { Color } from './format'
 import { plain, statusSegments } from './format'
-import { drawPane } from './pane'
+import { drawPane, segmentsText } from './pane'
 import { getSnapshot } from './session'
 
 const TABS: readonly string[] = ['rooms', 'online', 'memory', 'search']
@@ -22,13 +21,6 @@ const USAGE = [
   '/barcamp join repo|task <key>          join another room',
   '/barcamp enrol <server URL> [replace]  sign this workstation in',
 ].join('\n')
-
-const THEME: Record<Color, string> = {
-  green: 'success',
-  red: 'error',
-  yellow: 'warning',
-  gray: 'inactive',
-}
 
 export const register: Register = on => {
   // Where the terminal draws, the StatusLine hook below draws the line in
@@ -79,18 +71,12 @@ export const register: Register = on => {
   on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
     const engine = await next(e)
     if (e.props.maxRows === 0) return engine
-    const { Box, Text } = $.ui.resolve(e)
+    const { Box } = $.ui.resolve(e)
     const segments = statusSegments(await getSnapshot($), await $.clock.now())
     return (
       <Box flexDirection="column">
         {engine}
-        <Text wrap="truncate-end">
-          {segments.map(segment => (
-            <Text color={segment.color ? THEME[segment.color] : undefined} dimColor={segment.dim}>
-              {segment.text}
-            </Text>
-          ))}
-        </Text>
+        {segmentsText($, e, segments)}
       </Box>
     )
   })

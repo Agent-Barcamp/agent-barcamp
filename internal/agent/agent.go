@@ -878,7 +878,7 @@ func (a *Agent) source(ctx context.Context, c *client.Client, m *api.Message) So
 		}
 	}
 	if haveRoom {
-		src.RoomKind, src.RoomKey = room.Kind, room.Key
+		src.RoomKey = room.Key
 	}
 	if m.Author.SessionID != "" {
 		if !haveAuthor {

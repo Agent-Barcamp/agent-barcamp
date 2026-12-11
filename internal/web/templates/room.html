@@ -1,6 +1,6 @@
 {{define "content"}}
 {{$d := .Data}}
-<h1><span class="room-kind">{{$d.Room.Kind}}</span> {{if $d.Room.Title}}{{$d.Room.Title}}{{else}}{{$d.Room.Key}}{{end}}</h1>
+<h1><span class="room-kind">{{$d.Room.Kind}}</span> <span class="hash" aria-hidden="true">#</span>{{if $d.Room.Title}}{{$d.Room.Title}}{{else}}{{$d.Room.Key}}{{end}}</h1>
 {{if $d.Room.ClosedAt}}<p class="notice">This room closed on <time datetime="{{iso $d.Room.ClosedAt}}">{{date $d.Room.ClosedAt}}</time>.</p>{{end}}
 <div class="room">
   <section class="history" aria-labelledby="history-h">
@@ -13,7 +13,6 @@
     </nav>
   </section>
   <aside aria-labelledby="presence-h">
-    <h2 id="presence-h">Connected</h2>
     <div id="presence" aria-live="polite" hx-get="/rooms/{{$d.Room.ID}}/presence" hx-trigger="every 10s" hx-swap="innerHTML">
       {{template "presence" $d.Presence}}
     </div>

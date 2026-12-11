@@ -3,7 +3,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import type { HelperStatus, Message, Turn } from '../types'
+import type { HelperStatus, Message, Presence, Turn } from '../types'
 
 const SOCKET = '/run/user/1000/agent-barcamp/agent.sock'
 
@@ -93,10 +93,11 @@ function status(memory: HelperStatus['memory']): HelperStatus {
   return {
     connected: true,
     session_id: 'srv-1',
+    // in the order the helper gives them, as configured
     rooms: [
-      { id: 'g', kind: 'general', key: 'general', online: 9 },
       { id: 'r', kind: 'repo', key: 'acme/api', online: 4 },
       { id: 't', kind: 'task', key: 'PROJ-319', online: 2 },
+      { id: 'g', kind: 'general', key: 'general', online: 9 },
     ],
     online: 4,
     memory,
@@ -112,7 +113,7 @@ test('the terminal status line follows the helper and toasts a failure once', as
   await clock.advance(1000)
   const ui = await $.ui.mount(STATUS_LINE)
   expect((await ui.find({ type: 'Text', text: /barcamp/ }))?.text).toBe(
-    'barcamp ● acme/api · PROJ-319 · general   4 online   memory ↑ turn 12 in 1:40',
+    '▲ barcamp  #api #PROJ-319 #general  ●●●● 4 around the fire  memory ↑ turn 12 in 1:40',
   )
   expect(requests[0]?.path).toBe('/v1/status?harness_session_id=harness-1')
 
@@ -130,7 +131,7 @@ test('without a helper the line says so, and other surfaces get the plain line',
 
   await $.session.start({ cwd: '/work', surface: 'desktop', isInteractive: true })
   await clock.advance(1000)
-  expect(statuses.at(-1)).toBe('barcamp ○ helper not running')
+  expect(statuses.at(-1)).toBe('△ barcamp  helper not running')
 })
 
 test('the pane shows room history and posts as the person, on every surface', async ($, on) => {
@@ -156,6 +157,8 @@ test('the pane shows room history and posts as the person, on every surface', as
   for (const surface of ['terminal', 'desktop', 'vscode'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
     expect((await ui.find({ type: 'Text', text: /renaming/ }))?.text).toContain('Kim')
+    expect((await ui.find({ type: 'Text', text: /Agent Barcamp/ }))?.text).toBe('▲ Agent Barcamp  #api · 4 around the fire')
+    expect(await ui.find({ type: 'Button', text: '#PROJ-319 2' })).toBeDefined()
     await ui.input({ key: 'post', text: 'which migration?' })
     await ui.unmount()
   }
@@ -226,7 +229,7 @@ test('a workstation that is not signed in says so on the status line', async ($,
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
   await clock.advance(1000)
   const ui = await $.ui.mount(STATUS_LINE)
-  expect((await ui.find({ type: 'Text', text: /barcamp/ }))?.text).toBe('barcamp ○ not signed in')
+  expect((await ui.find({ type: 'Text', text: /barcamp/ }))?.text).toBe('△ barcamp  not signed in · /barcamp enrol')
   await ui.unmount()
 })
 
@@ -267,4 +270,25 @@ test('/barcamp enrol asks the helper to sign the workstation in', async ($, on) 
   await $.command.run({ ...TYPED, args: 'enrol https://barcamp.example.org replace' })
   const replaced = requests.filter(one => one.method === 'POST' && one.path === '/v1/enrol').at(-1)
   expect(JSON.parse(replaced?.body ?? '{}')).toEqual({ server: 'https://barcamp.example.org', replace: true })
+})
+
+test('the online tab shows busy sessions by the fire and idle ones calm', async ($, on) => {
+  const presence: Presence[] = [
+    { session: { id: 's1', owner: { person: 'p1', display_name: 'Kim' }, harness: 'codex', repo: 'acme/api', state: 'busy' }, last_seen: '2026-12-10T13:59:00Z' },
+    { session: { id: 's2', owner: { person: 'p2', display_name: 'Lee' }, harness: 'claude-code', state: 'idle' }, last_seen: '2026-12-10T13:59:00Z' },
+  ]
+  world(on, [
+    { method: 'GET', path: '/v1/status', body: status({ state: 'ok' }) },
+    { method: 'GET', path: '/v1/rooms/r/presence', body: presence },
+    { method: 'GET', path: '/v1/rooms/t/presence', body: [] },
+    { method: 'GET', path: '/v1/rooms/g/presence', body: [] },
+  ])
+
+  await $.command.run({ ...TYPED, args: 'online' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const drawn = JSON.stringify(await ui.drawn())
+  expect(drawn).toContain('{"type":"Text","props":{"color":"#E8833A"},"children":["● busy"]}')
+  expect(drawn).toContain('{"type":"Text","props":{"color":"success"},"children":["● idle"]}')
+  expect(await ui.find({ type: 'Text', text: 'r rooms · o online · m memory · s search' })).toBeDefined()
+  await ui.unmount()
 })

@@ -9,16 +9,20 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/statusline"
 )
 
 func (s *server) statusTool(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
-	hsid := ""
-	if me, err := s.self(ctx); err == nil {
-		hsid = me.HarnessSessionID
+	var me api.HelperSession
+	if found, err := s.self(ctx); err == nil {
+		me = found
+	} else if s.o.Getenv("CODEX_THREAD_ID") != "" {
+		me.Harness = api.HarnessCodex
 	}
-	snap := statusline.Read(ctx, s.o.Helper, hsid)
-	return textResult(statusline.Plain(statusline.Segments(snap, time.Now(), nil))), nil, nil
+	snap := statusline.Read(ctx, s.o.Helper, me.HarnessSessionID)
+	segments := statusline.Segments(snap, time.Now(), statusline.Options{EnrolCommand: statusline.EnrolCommandFor(me.Harness)})
+	return textResult(statusline.Plain(segments)), nil, nil
 }
 
 // codexSnapshot is the part of Codex's statusline snapshot used here.
@@ -45,7 +49,8 @@ func (s *server) statusline(ctx context.Context, req *mcp.ReadResourceRequest) (
 	// a failed read would stop Codex's reader until the person reselects the
 	// provider, so an absent helper is rendered, not returned as an error
 	status := statusline.Read(ctx, s.o.Helper, snap.Thread.ID)
-	tree := StatuslineTree(statusline.Segments(status, time.Now(), nil), snap.Thread.Model.DisplayName, snap.Thread.Workspace.Cwd)
+	codex := statusline.Options{EnrolCommand: statusline.EnrolCommandFor(api.HarnessCodex)}
+	tree := StatuslineTree(statusline.Segments(status, time.Now(), codex), snap.Thread.Model.DisplayName, snap.Thread.Workspace.Cwd)
 	data, err := json.Marshal(tree)
 	if err != nil {
 		return nil, err
@@ -59,8 +64,11 @@ type node struct {
 	Children []any          `json:"children"`
 }
 
+// treeColors are Codex's colours for the roles: the theme's own for
+// states, so they follow it, and the brand's ember as it is.
 var treeColors = map[statusline.Color]string{
-	statusline.Green: "green", statusline.Red: "red", statusline.Yellow: "yellow", statusline.Gray: "status-metadata",
+	statusline.Brand: "#e8833a", statusline.OK: "green", statusline.Error: "red",
+	statusline.Attention: "yellow", statusline.Muted: "status-metadata",
 }
 
 // StatuslineTree renders the line as a Codex statusline UI tree with
@@ -71,15 +79,18 @@ var treeColors = map[statusline.Color]string{
 func StatuslineTree(segments []statusline.Segment, model, cwd string) any {
 	var parts []any
 	for _, seg := range segments {
-		color, ok := treeColors[seg.Color]
-		if !ok && seg.Dim {
-			color, ok = "status-metadata", true
+		props := map[string]any{}
+		if color, ok := treeColors[seg.Color]; ok {
+			props["color"] = color
 		}
-		if !ok {
+		if seg.Bold {
+			props["weight"] = "bold"
+		}
+		if len(props) == 0 {
 			parts = append(parts, seg.Text)
 			continue
 		}
-		parts = append(parts, node{Type: "text", Props: map[string]any{"color": color}, Children: []any{seg.Text}})
+		parts = append(parts, node{Type: "text", Props: props, Children: []any{seg.Text}})
 	}
 	children := []any{node{Type: "text", Props: map[string]any{"preserveWhitespace": true}, Children: parts}}
 	var tail []string

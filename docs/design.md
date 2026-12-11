@@ -223,7 +223,7 @@ Search runs on PostgreSQL alone: turns are indexed as chunks of a few kilobytes 
 A mod in the plugin shows a status line below the prompt at all times:
 
 ```
-barcamp ● acme/api · PROJ-319 · general   4 online   memory ↑ turn 12 in 1:40
+▲ barcamp  #api #PROJ-319 #general  ●●●● 4 around the fire  memory ↑ turn 12 in 1:40
 ```
 
 | Memory state | Shown as |

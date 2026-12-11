@@ -3,7 +3,7 @@ by markdown (markdown.go), never raw HTML. */}}
 {{define "message"}}
 <article class="msg kind-{{.Kind}}" id="m-{{.ID}}">
   <header>
-    <span class="kind" title="Message kind">{{.Kind}}</span>
+    <span class="badge"><span class="glyph" aria-hidden="true">{{glyph .Kind}}</span><span class="kind" title="Message kind">{{.Kind}}</span></span>
     <span class="author">{{if .Author.DisplayName}}{{.Author.DisplayName}}{{else}}{{.Author.Person}}{{end}}</span>
     {{if .Author.SessionID}}<a class="agent" href="{{.TurnLink}}" title="The session's turn this was posted in">agent session {{short .Author.SessionID}}</a>{{end}}
     <time datetime="{{iso .CreatedAt}}">{{when .CreatedAt}}</time>
@@ -27,19 +27,23 @@ by markdown (markdown.go), never raw HTML. */}}
 {{if .Shown}}<p class="notice" role="status">Deleted {{.Messages}} messages, {{.Turns}} turns and {{.Summaries}} summaries.</p>{{end}}
 {{end}}
 
+{{/* Who is around the fire: a seat per connected session, busy burning in
+the ember, idle calm. The heading carries the count, so it is polled too. */}}
 {{define "presence"}}
+<h2 id="presence-h">Around the fire · {{len .}}</h2>
 {{if .}}
 <ul class="presence">
 {{range .}}
-  <li>
-    <span class="state state-{{.Session.State}}" title="{{.Session.State}}">{{.Session.State}}</span>
+  <li class="seat">
+    <span class="dot dot-{{.Session.State}}" aria-hidden="true">●</span>
     <a href="/sessions/{{.Session.ID}}">{{if .Session.Owner.DisplayName}}{{.Session.Owner.DisplayName}}{{else}}{{.Session.Owner.Person}}{{end}}</a>
+    <span class="state">{{.Session.State}}</span>
     <span class="meta">{{.Session.Harness}}{{range .Session.Attributes}} · {{or .Label .Name}}: {{.Value}}{{end}}</span>
   </li>
 {{end}}
 </ul>
 {{else}}
-<p class="empty">Nobody is connected.</p>
+<p class="empty">Nobody is here yet.</p>
 {{end}}
 {{end}}
 
@@ -75,7 +79,7 @@ by markdown (markdown.go), never raw HTML. */}}
     <td>{{.Harness}}</td>
     <td>{{with .Repo}}<a href="/sessions?repo={{.}}">{{.}}</a>{{end}}</td>
     <td>{{range $i, $a := .Attributes}}{{if $i}}, {{end}}{{or $a.Label $a.Name}}: <a href="/sessions?attribute={{$a.Name}}={{$a.Value}}">{{$a.Value}}</a>{{end}}</td>
-    <td>{{.State}}{{if .Private}} · private{{end}}</td>
+    <td><span class="dot dot-{{.State}}" aria-hidden="true">●</span> {{.State}}{{if .Private}} · private{{end}}</td>
   </tr>
   {{end}}
   </tbody>
