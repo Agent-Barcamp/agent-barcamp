@@ -218,7 +218,7 @@ func TestScanQuarantineRelease(t *testing.T) {
 	if hits, _ := s.SearchCandidates(ctx, SearchQuery{TSQuery: tsq("leaked")}, 10); len(hits) != 1 {
 		t.Fatalf("released turn not found: %+v", hits)
 	}
-	if got := eventTypes(t, s, w); !slices.Equal(got, []string{"turn.quarantined:1", "turn.released:1"}) {
+	if got := eventTypes(t, s, w); !slices.Equal(got, []string{"turn.quarantined:1", "inbox.changed:0", "turn.released:1", "inbox.changed:0"}) {
 		t.Fatalf("events %v", got)
 	}
 }

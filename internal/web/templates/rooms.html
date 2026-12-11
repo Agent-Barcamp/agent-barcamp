@@ -1,19 +1,16 @@
 {{define "content"}}
 <h1>Rooms</h1>
 {{if .Data}}
-<table class="list">
-  <thead><tr><th scope="col">Room</th><th scope="col">Kind</th><th scope="col">Online</th><th scope="col">State</th></tr></thead>
-  <tbody>
+<ul class="room-list">
   {{range .Data}}
-  <tr>
-    <td><span class="hash" aria-hidden="true">#</span><a href="/rooms/{{.ID}}">{{if .Title}}{{.Title}}{{else}}{{.Key}}{{end}}</a></td>
-    <td><span class="room-kind">{{.Kind}}</span></td>
-    <td>{{.Online}}</td>
-    <td>{{if .ClosedAt}}closed {{date .ClosedAt}}{{else}}open{{end}}</td>
-  </tr>
+  <li class="room-row{{if .Unread}} has-unread{{end}}">
+    <a class="room-link" href="/rooms/{{.ID}}#latest">{{if ne .Kind "direct"}}<span class="hash" aria-hidden="true">#</span>{{end}}{{if .Title}}{{.Title}}{{else}}{{room .Kind .Key}}{{end}}</a>
+    <span class="meta">{{with .LastMessageAt}}{{template "ago" .}}{{else}}no messages{{end}}{{if .ClosedAt}} · closed{{end}}</span>
+    {{if .Unread}}<span class="unread">{{if ge .Unread 100}}99+{{else}}{{.Unread}}{{end}}<span class="visually-hidden"> unread</span></span>{{end}}
+    <span class="people">{{if .People}}<span class="dot dot-idle" aria-hidden="true">●</span> {{range $i, $p := .People}}{{if $i}}, {{end}}{{$p}}{{end}}{{else}}nobody around the fire{{end}}</span>
+  </li>
   {{end}}
-  </tbody>
-</table>
+</ul>
 {{else}}
 <p class="empty">You may read no rooms yet. Rooms appear when sessions in repositories you may read join them.</p>
 {{end}}

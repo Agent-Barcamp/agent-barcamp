@@ -69,6 +69,9 @@ type SearchQuery struct {
 	// Own lists the owners whose turns and summaries the caller reads
 	// whatever their repository.
 	Own []string
+	// Room keeps the messages of a room and the turns and summaries of
+	// the sessions that joined it.
+	Room string
 }
 
 // SearchCandidate is one match before the permission check and without a
@@ -107,6 +110,9 @@ func sessionFilters(p, t string, q SearchQuery) string {
 	if q.Harness != "" {
 		f += " AND s.harness = @harness"
 	}
+	if q.Room != "" {
+		f += " AND EXISTS (SELECT 1 FROM memberships mb WHERE mb.room_id = @room::uuid AND mb.session_id = s.id)"
+	}
 	if len(q.SkipRepos) > 0 {
 		f += " AND NOT (s.repo = ANY(@skip) AND " + p + ".person <> ALL(@own))"
 	}
@@ -128,6 +134,9 @@ func messageFilters(q SearchQuery) string {
 	}
 	if q.Harness != "" {
 		f += " AND s.harness = @harness"
+	}
+	if q.Room != "" {
+		f += " AND m.room_id = @room::uuid"
 	}
 	if len(q.SkipRepos) > 0 {
 		f += " AND NOT (r.kind = 'repo' AND r.key = ANY(@skip))"
@@ -269,7 +278,7 @@ func (s *Store) SearchCandidates(ctx context.Context, q SearchQuery, limit int) 
 	trigram := s.trigram.Load() && len(q.Fragments) > 0
 	args := pgx.NamedArgs{"tsquery": q.TSQuery, "clauses": nonNil(q.Clauses), "repo": q.Repo, "attributes": attributeFilters(q.Attributes), "person": q.Person,
 		"harness": q.Harness, "skip": nonNil(q.SkipRepos), "own": nonNil(q.Own), "cap": searchCap, "limit": limit,
-		"after_score": nil, "after_at": nil, "after_key": ""}
+		"after_score": nil, "after_at": nil, "after_key": "", "room": nullable(q.Room)}
 	if q.Since != nil {
 		args["since"] = *q.Since
 	}

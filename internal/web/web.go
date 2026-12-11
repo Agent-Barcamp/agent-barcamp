@@ -91,7 +91,7 @@ type Web struct {
 
 // pageNames are the templates in templates/ besides layout.html and
 // partials.html.
-var pageNames = []string{"rooms", "room", "thread", "sessions", "session", "search", "me", "admin", "message"}
+var pageNames = []string{"home", "rooms", "room", "sessions", "session", "search", "me", "admin", "message"}
 
 // New parses the templates and returns the UI.
 func New(cfg Config) (*Web, error) {
@@ -114,9 +114,10 @@ func New(cfg Config) (*Web, error) {
 }
 
 var funcs = template.FuncMap{
-	"when": func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") },
+	"when": when,
 	"iso":  func(t time.Time) string { return t.UTC().Format(time.RFC3339) },
 	"date": func(t time.Time) string { return t.UTC().Format("2006-01-02") },
+	"ago":  func(t time.Time) string { return ago(time.Now(), t) },
 	"short": func(id string) string {
 		if len(id) > 8 {
 			return id[:8]
@@ -124,8 +125,13 @@ var funcs = template.FuncMap{
 		return id
 	},
 	"glyph":    func(k api.MessageKind) string { return kindGlyphs[k] },
+	"kindWord": func(k api.MessageKind) string { return kindWords[k] },
+	"agent":    agentName,
+	"who":      who,
+	"room":     roomName,
 	"marks":    marks,
 	"markdown": markdown,
+	"plain":    plain,
 	"counts":   counts,
 	"duration": duration,
 	"preview":  preview,
@@ -133,14 +139,69 @@ var funcs = template.FuncMap{
 	"lines":    lines,
 	"add":      func(a, b int) int { return a + b },
 	"msgctx":   func(m messageView, csrf, ret string) msgCtx { return msgCtx{messageView: m, CSRF: csrf, Return: ret} },
-	"postctx": func(room, csrf, key, thread string) postCtx {
-		return postCtx{Room: room, CSRF: csrf, Key: key, Thread: thread}
+	"postctx": func(room, csrf, key, thread, ret string) postCtx {
+		return postCtx{Room: room, CSRF: csrf, Key: key, Thread: thread, Return: ret}
 	},
 }
 
 // kindGlyphs mark message kinds as the status line and the pane do.
 var kindGlyphs = map[api.MessageKind]string{
 	api.KindQuestion: "?", api.KindAnswer: "=", api.KindWarning: "!", api.KindNote: "·",
+}
+
+// kindWords say what a message of a kind does, in plain words.
+var kindWords = map[api.MessageKind]string{
+	api.KindQuestion: "asks", api.KindAnswer: "answers", api.KindWarning: "warns everyone", api.KindNote: "note",
+}
+
+// when is the absolute time people see on hover.
+func when(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") }
+
+// ago says how long before now t was, in words: "4 min ago", "yesterday";
+// beyond a month, the date.
+func ago(now, t time.Time) string {
+	d := now.Sub(t)
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%d min ago", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%d h ago", int(d.Hours()))
+	case d < 48*time.Hour:
+		return "yesterday"
+	case d < 30*24*time.Hour:
+		return fmt.Sprintf("%d days ago", int(d.Hours()/24))
+	}
+	return t.UTC().Format("2 Jan 2006")
+}
+
+// agentNames name the harnesses as people know them.
+var agentNames = map[api.Harness]string{
+	api.HarnessClaudeCode: "Claude Code", api.HarnessCodex: "Codex", api.HarnessA2A: "In-cluster agent",
+}
+
+func agentName(h api.Harness) string {
+	if n, ok := agentNames[h]; ok {
+		return n
+	}
+	return string(h)
+}
+
+// who names a person: their display name, else their subject.
+func who(p api.Principal) string {
+	if p.DisplayName != "" {
+		return p.DisplayName
+	}
+	return p.Person
+}
+
+// roomName names a room for people; direct rooms have no name of their own.
+func roomName(kind api.RoomKind, key string) string {
+	if kind == api.RoomDirect {
+		return "direct messages"
+	}
+	return key
 }
 
 // msgCtx is what the message partial needs.
@@ -150,9 +211,10 @@ type msgCtx struct {
 	Return string
 }
 
-// postCtx is what the post form partial needs.
+// postCtx is what the composer partial needs: the room, the thread a reply
+// goes to and the page to go back to after posting.
 type postCtx struct {
-	Room, CSRF, Key, Thread string
+	Room, CSRF, Key, Thread, Return string
 }
 
 // viewer is the signed-in person of a request.
@@ -184,13 +246,11 @@ func (w *Web) Handler() http.Handler {
 	pages.HandleFunc("GET /signed-out", w.handleSignedOut)
 	page("POST /auth/logout", w.handleLogout)
 
-	page("GET /{$}", func(rw http.ResponseWriter, r *http.Request, _ *viewer) {
-		http.Redirect(rw, r, "/rooms", http.StatusSeeOther)
-	})
+	page("GET /{$}", w.handleHome)
+	page("POST /inbox/{id}/dismiss", w.handleDismiss)
 	page("GET /rooms", w.handleRooms)
 	page("GET /rooms/{id}", w.handleRoom)
 	page("GET /rooms/{id}/presence", w.handlePresence)
-	page("GET /rooms/{id}/threads/{msg}", w.handleThread)
 	page("POST /rooms/{id}/messages", w.handlePost)
 	page("POST /messages/{id}/delete", w.handleDeleteMessage)
 	page("GET /sessions", w.handleSessions)
@@ -356,12 +416,28 @@ type page struct {
 	Nav   string
 	V     *viewer
 	HTMX  string
-	Data  any
+	// Search fills the header's search field.
+	Search searchBox
+	Data   any
+}
+
+// searchBox is the header's search field: the query shown, and the room
+// it may keep to on a room's page.
+type searchBox struct {
+	Q        string
+	Room     string
+	RoomName string
 }
 
 // render writes a page with status.
 func (w *Web) render(rw http.ResponseWriter, r *http.Request, status int, name, title, nav string, v *viewer, data any) {
-	w.execute(rw, r, status, name, "layout.html", page{Title: title, Nav: nav, V: v, HTMX: HTMXVersion, Data: data})
+	w.renderPage(rw, r, status, name, page{Title: title, Nav: nav, V: v, Data: data})
+}
+
+// renderPage writes a page whose header needs more than a title.
+func (w *Web) renderPage(rw http.ResponseWriter, r *http.Request, status int, name string, p page) {
+	p.HTMX = HTMXVersion
+	w.execute(rw, r, status, name, "layout.html", p)
 }
 
 // execute renders a template of a page set into a buffer first, so a

@@ -288,8 +288,11 @@ func (q Query) matches(text string) []span {
 
 // Highlight returns a snippet of text of at most width characters around the
 // first match of the query, with matches wrapped in ** and … where text was
-// cut; without a match, the start of the text.
+// cut; without a match, the start of the text. So that every ** is a
+// marker, the text's own ** (Markdown's strong emphasis) are left out, and
+// so is a * right next to a match.
 func (q Query) Highlight(text string, width int) string {
+	text = strings.ReplaceAll(text, "**", "")
 	ms := q.matches(text)
 	start, end := 0, len(text)
 	if utf8.RuneCountInString(text) > width {
@@ -312,9 +315,12 @@ func (q Query) Highlight(text string, width int) string {
 		if m.from < start || m.to > end {
 			continue
 		}
-		b.WriteString(text[at:m.from])
+		b.WriteString(strings.TrimSuffix(text[min(at, m.from):m.from], "*"))
 		b.WriteString("**" + text[m.from:m.to] + "**")
 		at = m.to
+		if at < end && text[at] == '*' {
+			at++
+		}
 	}
 	b.WriteString(text[at:end])
 	if end < len(text) {

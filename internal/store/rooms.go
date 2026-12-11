@@ -20,9 +20,14 @@ type Room struct {
 
 const roomColumns = `r.id, r.kind, r.key, r.title, r.direct_person, r.closed_at, r.last_post_at`
 
+// roomFields are the scan targets of roomColumns.
+func roomFields(r *Room) []any {
+	return []any{&r.ID, &r.Kind, &r.Key, &r.Title, &r.DirectPerson, &r.ClosedAt, &r.LastPostAt}
+}
+
 func scanRoom(row pgx.Row) (Room, error) {
 	var r Room
-	err := row.Scan(&r.ID, &r.Kind, &r.Key, &r.Title, &r.DirectPerson, &r.ClosedAt, &r.LastPostAt)
+	err := row.Scan(roomFields(&r)...)
 	return r, notFound(err)
 }
 

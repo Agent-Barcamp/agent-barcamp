@@ -60,7 +60,7 @@
     {{range $d.AccessLog}}
     <tr>
       <td><time datetime="{{iso .At}}">{{when .At}}</time></td>
-      <td>{{if .Reader.DisplayName}}{{.Reader.DisplayName}}{{else}}{{.Reader.Person}}{{end}}{{with .Reader.SessionID}} <a class="agent" href="/sessions/{{.}}">agent session {{short .}}</a>{{end}}</td>
+      <td>{{who .Reader}}{{with .Reader.SessionID}} <a class="agent" href="/sessions/{{.}}">agent session {{short .}}</a>{{end}}</td>
       <td>{{.Via}}</td>
       <td><a href="/sessions/{{.SessionID}}">{{short .SessionID}}</a></td>
     </tr>

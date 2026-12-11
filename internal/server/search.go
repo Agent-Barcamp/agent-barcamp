@@ -42,7 +42,11 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, id auth.Id
 	}
 	query := store.SearchQuery{
 		TSQuery: parsed.TSQuery(false), Fragments: parsed.Fragments(), Repo: strings.Trim(q.Get("repo"), "/"),
-		Person: q.Get("person"), Harness: q.Get("harness"),
+		Person: q.Get("person"), Harness: q.Get("harness"), Room: q.Get("room"),
+	}
+	if query.Room != "" && !validID(query.Room) {
+		writeError(w, http.StatusBadRequest, "bad_request", "room must be a room id")
+		return
 	}
 	var ok bool
 	if query.Attributes, ok = attributeParams(w, r); !ok {
@@ -75,6 +79,9 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, id auth.Id
 	}
 	if err == nil {
 		err = s.Store.Snippets(ctx, parsed, hits)
+	}
+	if err == nil {
+		err = s.nameHitSessions(ctx, hits)
 	}
 	if err != nil {
 		s.fail(w, r, err)

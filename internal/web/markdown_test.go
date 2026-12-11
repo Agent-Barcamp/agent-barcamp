@@ -152,6 +152,22 @@ func TestMarkdownRawHTMLIsText(t *testing.T) {
 	}
 }
 
+// Lines such as a prompt's first line show Markdown as its plain text.
+func TestPlain(t *testing.T) {
+	for in, want := range map[string]string{
+		"Add a **retry budget** to `client.go`":      "Add a retry budget to client.go",
+		"## Plan\n\n- one\n- two":                    "Plan one two",
+		"see [docs](https://example.org) <b>now</b>": "see docs <b>now</b>",
+		"```\ncode block\n```":                       "code block",
+		"https://example.org/x and _em_":             "https://example.org/x and em",
+		"":                                           "",
+	} {
+		if got := plain(in); got != want {
+			t.Errorf("plain(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestMarkdownRenders(t *testing.T) {
 	in := "# Plan\n\nSome **bold**, *em*, ~~gone~~ and `code`.\nNext line.\n\n" +
 		"1. one\n2. two\n\n- [x] done\n- [ ] open\n\n" +

@@ -318,7 +318,7 @@ func (s *Store) deleteTurns(ctx context.Context, tx pgx.Tx, f TurnFilter, delete
 		return out, errors.New("empty turn filter")
 	}
 	rows, err := tx.Query(ctx, `DELETE FROM turns WHERE `+where+`
-		RETURNING id, session_id, turn_seq, created_at, person, COALESCE(body_key, '')`, args...)
+		RETURNING id, session_id, turn_seq, created_at, person, COALESCE(body_key, ''), scan_state = 'hit'`, args...)
 	if err != nil {
 		return out, err
 	}
@@ -327,10 +327,11 @@ func (s *Store) deleteTurns(ctx context.Context, tx pgx.Tx, f TurnFilter, delete
 		seq         int64
 		createdAt   time.Time
 		person, key string
+		held        bool
 	}
 	deleted, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (gone, error) {
 		var g gone
-		return g, r.Scan(&g.id, &g.session, &g.seq, &g.createdAt, &g.person, &g.key)
+		return g, r.Scan(&g.id, &g.session, &g.seq, &g.createdAt, &g.person, &g.key, &g.held)
 	})
 	if err != nil {
 		return out, err
@@ -376,6 +377,16 @@ func (s *Store) deleteTurns(ctx context.Context, tx pgx.Tx, f TurnFilter, delete
 		return out, err
 	}
 	out.Summaries = tag.RowsAffected()
+	// A held turn leaves its owner's inbox.
+	heldOwners := map[string]bool{}
+	for _, g := range deleted {
+		if g.held && !heldOwners[g.person] {
+			heldOwners[g.person] = true
+			if err := s.inboxEvent(ctx, tx, g.person); err != nil {
+				return out, err
+			}
+		}
+	}
 	if f.SessionID != "" && f.TurnSeq == 0 {
 		person := sessions[f.SessionID]
 		if person == "" {
@@ -412,9 +423,11 @@ func (s *Store) ReleaseTurn(ctx context.Context, sessionID string, turnSeq int64
 			WHERE session_id = $1 AND turn_seq = $2`, sessionID, turnSeq); err != nil {
 			return err
 		}
-		_, err = s.insertEvent(ctx, tx, api.Event{Type: api.EventTurnReleased, SessionID: sessionID, TurnSeq: turnSeq},
-			eventRef{SessionID: sessionID, Person: person})
-		return err
+		if _, err = s.insertEvent(ctx, tx, api.Event{Type: api.EventTurnReleased, SessionID: sessionID, TurnSeq: turnSeq},
+			eventRef{SessionID: sessionID, Person: person}); err != nil {
+			return err
+		}
+		return s.inboxEvent(ctx, tx, person)
 	})
 }
 
@@ -456,9 +469,11 @@ func (s *Store) FinishScan(ctx context.Context, claimed Turn, rules []string) (b
 			return err
 		}
 		quarantined = true
-		_, err = s.insertEvent(ctx, tx, api.Event{Type: api.EventTurnQuarantined, SessionID: claimed.SessionID,
-			TurnSeq: claimed.TurnSeq}, eventRef{SessionID: claimed.SessionID, Person: claimed.Owner.Person})
-		return err
+		if _, err = s.insertEvent(ctx, tx, api.Event{Type: api.EventTurnQuarantined, SessionID: claimed.SessionID,
+			TurnSeq: claimed.TurnSeq}, eventRef{SessionID: claimed.SessionID, Person: claimed.Owner.Person}); err != nil {
+			return err
+		}
+		return s.inboxEvent(ctx, tx, claimed.Owner.Person)
 	})
 	return quarantined, err
 }

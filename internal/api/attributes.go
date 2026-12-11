@@ -135,6 +135,18 @@ func AttributeValue(attrs []Attribute, name string) string {
 	return ""
 }
 
+// SessionName names a session for people: what it is working on (the
+// working_on attribute), else its branch, else the start of its id. It is
+// "" without a session.
+func SessionName(attrs []Attribute, id string) string {
+	for _, name := range []string{"working_on", "branch"} {
+		if v := AttributeValue(attrs, name); v != "" {
+			return v
+		}
+	}
+	return Cap(id, 8)
+}
+
 // AttributeFilter selects sessions whose attribute Name has Value.
 type AttributeFilter struct {
 	Name  string `json:"name"`

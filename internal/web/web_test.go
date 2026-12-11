@@ -394,8 +394,8 @@ func TestPermissions(t *testing.T) {
 	if strings.Contains(body, "<script>alert") || !strings.Contains(body, "&lt;script&gt;alert(1)&lt;/script&gt; **bold**") {
 		t.Fatalf("message body not escaped as text: %s", body)
 	}
-	if !strings.Contains(body, "expires") || !strings.Contains(body, "kind-warning") {
-		t.Fatalf("no expiry or kind marker: %s", body)
+	if !strings.Contains(body, "kept for 90 days") || !strings.Contains(body, "kind-warning") {
+		t.Fatalf("no retention or kind marker: %s", body)
 	}
 
 	// Bob may not read the repository: no room in the list, no page, no
@@ -444,7 +444,7 @@ func TestPages(t *testing.T) {
 
 	// Room: presence, thread, reply.
 	_, body, _ := alice.get("/rooms/" + room.ID)
-	for _, want := range []string{"Around the fire · 1", `hx-get="/rooms/` + room.ID + `/presence"`, "why?", "/threads/" + root.ID} {
+	for _, want := range []string{"Around the fire · 1", `hx-get="/rooms/` + room.ID + `/presence"`, "why?", "?thread=" + root.ID} {
 		if !strings.Contains(body, want) {
 			t.Errorf("room page lacks %q", want)
 		}
@@ -454,10 +454,11 @@ func TestPages(t *testing.T) {
 		t.Fatalf("presence fragment: %d %s", s, frag)
 	}
 	s, loc, _ := alice.post("/rooms/"+room.ID+"/messages", url.Values{"kind": {"answer"}, "body": {"because"}, "thread": {root.ID}, "csrf": {token}})
-	if s != http.StatusSeeOther || loc != "/rooms/"+room.ID+"/threads/"+root.ID {
+	if s != http.StatusSeeOther || loc != "/rooms/"+room.ID+"?thread="+root.ID {
 		t.Fatalf("reply: %d %s", s, loc)
 	}
-	_, body, _ = alice.get("/rooms/" + room.ID + "/threads/" + root.ID)
+	_, body, _ = alice.get(loc)
+	body = body[strings.Index(body, `id="thread-h"`):]
 	if i, j := strings.Index(body, "why?"), strings.Index(body, "because"); i < 0 || j < i {
 		t.Fatalf("thread page: %s", body)
 	}
@@ -478,10 +479,10 @@ func TestPages(t *testing.T) {
 		t.Fatalf("sessions by another attribute value: %s", body)
 	}
 	_, body, _ = alice.get("/sessions/" + sess.ID)
-	if !strings.Contains(body, "<dt>Ticket</dt>") || !strings.Contains(body, "**owner only** &lt;b&gt;x&lt;/b&gt;") {
+	if !strings.Contains(body, `<span class="detail">Ticket: `) || !strings.Contains(body, "**owner only** &lt;b&gt;x&lt;/b&gt;") {
 		t.Fatalf("session page lacks its attributes: %s", body)
 	}
-	if _, body, _ = a.login("carl", "acme-devs").get("/sessions/" + sess.ID); !strings.Contains(body, "<dt>Ticket</dt>") || strings.Contains(body, "owner only") {
+	if _, body, _ = a.login("carl", "acme-devs").get("/sessions/" + sess.ID); !strings.Contains(body, `<span class="detail">Ticket: `) || strings.Contains(body, "owner only") {
 		t.Fatalf("another reader's session page: %s", body)
 	}
 	if s, _, _ := a.login("bob").get("/sessions/" + sess.ID); s != http.StatusNotFound {
@@ -531,7 +532,7 @@ func TestRoomMarkdown(t *testing.T) {
 	if len(msgs) == 0 {
 		t.Fatal("message not posted")
 	}
-	for _, page := range []string{"/rooms/" + room.ID, "/rooms/" + room.ID + "/threads/" + msgs[0].ID} {
+	for _, page := range []string{"/rooms/" + room.ID, "/rooms/" + room.ID + "?thread=" + msgs[0].ID} {
 		_, html, _ := alice.get(page)
 		for _, want := range []string{
 			`<div class="body md">`, "Use <code>make test</code>:", "<li><strong>build</strong></li>",

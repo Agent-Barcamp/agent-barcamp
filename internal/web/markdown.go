@@ -18,6 +18,8 @@ import (
 	"github.com/yuin/goldmark/renderer/html"
 	"github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
+
+	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 )
 
 // Markdown in the web UI
@@ -204,18 +206,37 @@ func insideLink(n ast.Node) bool {
 	return false
 }
 
-// plainText is the text of a node's inline children without markup.
+// plainText is the text of a node without markup; line breaks and the
+// ends of blocks become newlines.
 func plainText(n ast.Node, source []byte) []byte {
 	var b bytes.Buffer
 	_ = ast.Walk(n, func(c ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
+			if c.Type() == ast.TypeBlock {
+				b.WriteByte('\n')
+			}
 			return ast.WalkContinue, nil
 		}
 		switch c := c.(type) {
 		case *ast.Text:
 			b.Write(c.Segment.Value(source))
+			if c.SoftLineBreak() || c.HardLineBreak() {
+				b.WriteByte('\n')
+			}
 		case *ast.String:
 			b.Write(c.Value)
+		case *ast.AutoLink:
+			b.Write(c.Label(source))
+		case *ast.RawHTML:
+			for i := range c.Segments.Len() {
+				seg := c.Segments.At(i)
+				b.Write(seg.Value(source))
+			}
+		case *ast.CodeBlock, *ast.FencedCodeBlock, *ast.HTMLBlock:
+			for i := range c.Lines().Len() {
+				line := c.Lines().At(i)
+				b.Write(line.Value(source))
+			}
 		case *ast.CodeSpan:
 			for g := c.FirstChild(); g != nil; g = g.NextSibling() {
 				if t, ok := g.(*ast.Text); ok {
@@ -227,6 +248,13 @@ func plainText(n ast.Node, source []byte) []byte {
 		return ast.WalkContinue, nil
 	})
 	return b.Bytes()
+}
+
+// plain renders Markdown as one line of its text, for places such as a
+// prompt's first line or an excerpt where markup would show as noise.
+func plain(s string) string {
+	src := []byte(s)
+	return api.OneLine(string(plainText(md.Parser().Parse(text.NewReader(src)), src)))
 }
 
 // literalHTML renders raw HTML in Markdown as the text it is, so that

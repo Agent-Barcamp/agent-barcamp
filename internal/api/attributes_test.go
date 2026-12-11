@@ -6,6 +6,26 @@ import (
 	"testing"
 )
 
+func TestSessionName(t *testing.T) {
+	id := "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+	for _, c := range []struct {
+		attrs []Attribute
+		want  string
+	}{
+		{[]Attribute{{Name: "branch", Value: "feat/limits"}, {Name: "working_on", Value: "Token bucket rate limiting"}}, "Token bucket rate limiting"},
+		{[]Attribute{{Name: "branch", Value: "feat/limits"}}, "feat/limits"},
+		{[]Attribute{{Name: "ticket", Value: "PROJ-1"}}, "0f1e2d3c"},
+		{nil, "0f1e2d3c"},
+	} {
+		if got := SessionName(c.attrs, id); got != c.want {
+			t.Errorf("SessionName(%v) = %q, want %q", c.attrs, got, c.want)
+		}
+	}
+	if got := SessionName(nil, ""); got != "" {
+		t.Errorf("no session: %q", got)
+	}
+}
+
 func TestNormalizeAttributes(t *testing.T) {
 	got, err := NormalizeAttributes([]Attribute{
 		{Name: "branch", Label: " Branch ", Value: " main\n"},

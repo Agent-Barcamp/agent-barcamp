@@ -74,6 +74,8 @@ type Principal struct {
 	DisplayName string `json:"display_name,omitempty"`
 	// SessionID is set when an agent session wrote the item.
 	SessionID string `json:"session_id,omitempty"`
+	// SessionName names that session for people (see SessionName).
+	SessionName string `json:"session_name,omitempty"`
 }
 
 // Room is a chat room.
@@ -84,20 +86,38 @@ type Room struct {
 	Title    string     `json:"title,omitempty"`
 	ClosedAt *time.Time `json:"closed_at,omitempty"`
 	Online   int        `json:"online"`
+	// Unread counts, up to MaxUnread, the messages others wrote after the
+	// caller's read marker; set in the room list.
+	Unread int `json:"unread"`
+	// LastMessageAt is when the room's newest message was written; set in
+	// the room list, which is ordered by it.
+	LastMessageAt *time.Time `json:"last_message_at,omitempty"`
+}
+
+// MaxUnread caps a room's unread count.
+const MaxUnread = 100
+
+// RoomLink names a room in items that point to it.
+type RoomLink struct {
+	ID   string   `json:"id"`
+	Kind RoomKind `json:"kind"`
+	Key  string   `json:"key"`
 }
 
 // Message is one chat message.
 type Message struct {
-	ID        string      `json:"id"`
-	Seq       int64       `json:"seq"`
-	RoomID    string      `json:"room_id"`
-	Author    Principal   `json:"author"`
-	Kind      MessageKind `json:"kind"`
-	Body      string      `json:"body"`
-	ThreadID  string      `json:"thread_id,omitempty"`
-	Mentions  []string    `json:"mentions,omitempty"`
-	CreatedAt time.Time   `json:"created_at"`
-	ExpiresAt time.Time   `json:"expires_at"`
+	ID       string      `json:"id"`
+	Seq      int64       `json:"seq"`
+	RoomID   string      `json:"room_id"`
+	Author   Principal   `json:"author"`
+	Kind     MessageKind `json:"kind"`
+	Body     string      `json:"body"`
+	ThreadID string      `json:"thread_id,omitempty"`
+	Mentions []string    `json:"mentions,omitempty"`
+	// Replies counts the messages in the message's thread.
+	Replies   int       `json:"replies,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
 }
 
 // Session is one agent session.
@@ -106,6 +126,8 @@ type Session struct {
 	Owner            Principal `json:"owner"`
 	Harness          Harness   `json:"harness"`
 	HarnessSessionID string    `json:"harness_session_id"`
+	// SessionName names the session for people: see SessionName.
+	SessionName string `json:"session_name"`
 	// Repo is the repository the session works in, the key of access
 	// control.
 	Repo string `json:"repo,omitempty"`
@@ -210,6 +232,9 @@ const (
 	// EventTurnRedacted tells the owner that the text of the deleted
 	// message message_id was replaced in the turn by [retracted:<id>].
 	EventTurnRedacted EventType = "turn.redacted"
+	// EventInboxChanged tells a person that their inbox changed; count is
+	// the inbox's count when the event is sent.
+	EventInboxChanged EventType = "inbox.changed"
 )
 
 // Delivery tells the helper which of its sessions get a message, and how.
@@ -231,6 +256,8 @@ type Event struct {
 	Presence   *Presence  `json:"presence,omitempty"`
 	SessionID  string     `json:"session_id,omitempty"`
 	TurnSeq    int64      `json:"turn_seq,omitempty"`
+	// Count is the inbox count of inbox.changed.
+	Count *int `json:"count,omitempty"`
 }
 
 // TranscriptEntry is one redacted entry of a harness transcript.
@@ -491,4 +518,84 @@ type LeaveRoomRequest struct {
 type AckDeliveryRequest struct {
 	MessageID string `json:"message_id"`
 	SessionID string `json:"session_id"`
+}
+
+// Inbox item types.
+const (
+	InboxQuestion = "question"
+	InboxHeldTurn = "held_turn"
+)
+
+// MaxInbox caps the items of an inbox.
+const MaxInbox = 50
+
+// InboxItem is something that waits for the caller: a question that asks
+// them or one of their sessions and that they have neither answered nor
+// dismissed, or a turn of one of their sessions held for review.
+type InboxItem struct {
+	// ID is the question's message id, or "turn:<session id>:<turn_seq>".
+	ID        string    `json:"id"`
+	Type      string    `json:"type"`
+	CreatedAt time.Time `json:"created_at"`
+	// Room and ThreadID are set for questions: the thread to answer in is
+	// the question's thread, or the question itself.
+	Room     *RoomLink `json:"room,omitempty"`
+	ThreadID string    `json:"thread_id,omitempty"`
+	// Author asked the question, or is the session of the held turn.
+	Author      Principal `json:"author"`
+	Body        string    `json:"body,omitempty"`
+	ToSessionID string    `json:"to_session_id,omitempty"`
+	// SessionID, TurnSeq and Rules describe a held turn.
+	SessionID string   `json:"session_id,omitempty"`
+	TurnSeq   int64    `json:"turn_seq,omitempty"`
+	Rules     []string `json:"rules,omitempty"`
+}
+
+// HeldTurnID is the inbox id of a held turn.
+func HeldTurnID(sessionID string, turnSeq int64) string {
+	return fmt.Sprintf("turn:%s:%d", sessionID, turnSeq)
+}
+
+// Inbox is the answer of GET /api/v1/me/inbox.
+type Inbox struct {
+	Items []InboxItem `json:"items"`
+	Count int         `json:"count"`
+}
+
+// Activity item types.
+const (
+	ActivityMessage      = "message"
+	ActivitySessionEnded = "session_ended"
+)
+
+// ActivityItem is one entry of the activity feed: a message in a room the
+// caller may read, or a session that ended.
+type ActivityItem struct {
+	Type string    `json:"type"`
+	At   time.Time `json:"at"`
+	// Room, ID, ThreadID, Kind, Excerpt and Replies describe a message.
+	Room     *RoomLink   `json:"room,omitempty"`
+	ID       string      `json:"id,omitempty"`
+	ThreadID string      `json:"thread_id,omitempty"`
+	Kind     MessageKind `json:"kind,omitempty"`
+	// Author wrote the message, or owned the session that ended.
+	Author Principal `json:"author"`
+	// Excerpt is the first line of the message's text, Markdown, cut to
+	// 200 characters.
+	Excerpt string `json:"excerpt,omitempty"`
+	Replies int    `json:"replies,omitempty"`
+	// SessionID and SessionName name the session that wrote the message
+	// or ended.
+	SessionID   string `json:"session_id,omitempty"`
+	SessionName string `json:"session_name,omitempty"`
+}
+
+// Activity is the answer of GET /api/v1/me/activity.
+type Activity struct {
+	Items []ActivityItem `json:"items"`
+}
+
+// ReadRequest moves the caller's read marker of a room.
+type ReadRequest struct {
+	Seq int64 `json:"seq"`
 }

@@ -98,6 +98,17 @@ func TestHighlight(t *testing.T) {
 	if got := Parse("absent").Highlight("short text", 300); got != "short text" {
 		t.Fatalf("no match %q", got)
 	}
+	// Markdown emphasis in the text never runs into the markers, so that
+	// splitting at ** finds exactly the matches.
+	for text, want := range map[string]string{
+		"Add a **retry budget**: at most 10%": "Add a **retry** **budget**: at most 10%",
+		"an *retry* and 2 ** 3":               "an **retry** and 2  3",
+		"**retry*budget**":                    "**retry****budget**",
+	} {
+		if got := Parse("retry budget").Highlight(text, 300); got != want {
+			t.Errorf("emphasis: %q gives %q, want %q", text, got, want)
+		}
+	}
 	// non-ASCII text keeps its offsets
 	if got := Parse("straße").Highlight("Die STRASSE und die Straße", 300); got != "Die STRASSE und die **Straße**" {
 		t.Fatalf("unicode %q", got)

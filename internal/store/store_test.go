@@ -243,6 +243,11 @@ func TestMessagesEventsAndDeletion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A question that mentions bob's session also changes bob's inbox.
+	if len(evB) != 4 || evB[1].Type != api.EventInboxChanged || evB[3].Type != api.EventInboxChanged {
+		t.Fatalf("bob's events %+v", evB)
+	}
+	evB = slices.DeleteFunc(evB, func(e api.Event) bool { return e.Type == api.EventInboxChanged })
 	if len(evB) != 2 || evB[0].Message.ID != m1.ID || evB[1].Message.ID != m2.ID {
 		t.Fatalf("bob's events %+v", evB)
 	}
@@ -292,6 +297,10 @@ func TestMessagesEventsAndDeletion(t *testing.T) {
 		t.Fatalf("tombstone %+v %v", ts, err)
 	}
 	evB, _ = s.EventsFor(ctx, wb.ID, start, math.MaxInt64, 100)
+	if n := len(evB); n != 5 || evB[n-1].Type != api.EventInboxChanged {
+		t.Fatalf("a deleted question does not change bob's inbox: %+v", evB)
+	}
+	evB = slices.DeleteFunc(evB, func(e api.Event) bool { return e.Type == api.EventInboxChanged })
 	if len(evB) != 2 || evB[0].Message.ID != m2.ID || evB[1].Type != api.EventMessageRetracted || evB[1].MessageID != m1.ID {
 		t.Fatalf("events after deletion %+v", evB)
 	}
