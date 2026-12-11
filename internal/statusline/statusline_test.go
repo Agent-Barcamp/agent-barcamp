@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +27,7 @@ func TestSharedCases(t *testing.T) {
 				Status *api.Status `json:"status"`
 			} `json:"snapshot"`
 			Line        string `json:"line"`
+			HeadColor   string `json:"head_color"`
 			MemoryColor string `json:"memory_color"`
 		} `json:"cases"`
 	}
@@ -43,9 +43,12 @@ func TestSharedCases(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			segs := Segments(Snapshot{Reason: c.Snapshot.Reason, At: time.UnixMilli(c.Snapshot.At), Status: c.Snapshot.Status}, time.UnixMilli(c.Now), loc)
+			segs := Segments(Snapshot{Reason: c.Snapshot.Reason, At: time.UnixMilli(c.Snapshot.At), Status: c.Snapshot.Status}, time.UnixMilli(c.Now), Options{Location: loc})
 			if got := Plain(segs); got != c.Line {
 				t.Errorf("line = %q, want %q", got, c.Line)
+			}
+			if got := segs[0].Color; string(got) != c.HeadColor {
+				t.Errorf("head colour = %q, want %q", got, c.HeadColor)
 			}
 			if got := MemoryColor(segs); string(got) != c.MemoryColor {
 				t.Errorf("memory colour = %q, want %q", got, c.MemoryColor)
@@ -55,11 +58,46 @@ func TestSharedCases(t *testing.T) {
 }
 
 func TestANSI(t *testing.T) {
-	got := ANSI([]Segment{{Text: "a"}, {Text: "b", Color: Green}, {Text: "c", Dim: true}})
-	if got != "a\x1b[32mb\x1b[0m\x1b[2mc\x1b[0m" {
-		t.Fatalf("ANSI = %q", got)
+	segs := []Segment{{Text: "a"}, {Text: "b", Color: Brand, Bold: true}, {Text: "c", Color: Muted}}
+	for _, c := range []struct {
+		mode ColorMode
+		want string
+	}{
+		{TrueColor, "a\x1b[1;38;2;232;131;58mb\x1b[0m\x1b[38;2;138;147;166mc\x1b[0m"},
+		{Color256, "a\x1b[1;38;5;173mb\x1b[0m\x1b[38;5;103mc\x1b[0m"},
+		{NoColor, "abc"},
+	} {
+		if got := ANSI(segs, c.mode); got != c.want {
+			t.Errorf("mode %d: ANSI = %q, want %q", c.mode, got, c.want)
+		}
 	}
-	if !strings.Contains(ANSI(Segments(Snapshot{Reason: ReasonAbsent}, time.Now(), nil)), "helper not running") {
-		t.Fatal("absent line")
+}
+
+func TestColorModeFrom(t *testing.T) {
+	for _, c := range []struct {
+		env  map[string]string
+		want ColorMode
+	}{
+		{map[string]string{}, Color256},
+		{map[string]string{"COLORTERM": "truecolor"}, TrueColor},
+		{map[string]string{"COLORTERM": "24bit"}, TrueColor},
+		{map[string]string{"COLORTERM": "yes"}, Color256},
+		{map[string]string{"COLORTERM": "truecolor", "NO_COLOR": "1"}, NoColor},
+	} {
+		if got := ColorModeFrom(func(k string) string { return c.env[k] }); got != c.want {
+			t.Errorf("%v: mode %d, want %d", c.env, got, c.want)
+		}
+	}
+}
+
+func TestEnrolCommandPerHarness(t *testing.T) {
+	st := &api.Status{Enrolment: api.EnrolStatus{State: api.EnrolNone}}
+	snap := Snapshot{Reason: ReasonOK, Status: st}
+	codex := Plain(Segments(snap, time.Now(), Options{EnrolCommand: EnrolCommandFor(api.HarnessCodex)}))
+	if codex != "△ barcamp  not signed in · agent-barcamp enrol" {
+		t.Errorf("codex line = %q", codex)
+	}
+	if got := EnrolCommandFor(api.HarnessClaudeCode); got != "/barcamp enrol" {
+		t.Errorf("claude code enrol = %q", got)
 	}
 }

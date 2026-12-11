@@ -213,7 +213,7 @@ func runStatusline(ctx context.Context, args []string) int {
 		fmt.Fprintf(os.Stderr, "agent-barcamp statusline: %v\n", err)
 		return 1
 	}
-	if err := statusline.ClaudeCode(ctx, agent.Dial(paths.Socket), os.Stdin, os.Stdout); err != nil {
+	if err := statusline.ClaudeCode(ctx, agent.Dial(paths.Socket), os.Stdin, os.Stdout, os.Getenv); err != nil {
 		return 1
 	}
 	return 0

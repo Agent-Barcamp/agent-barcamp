@@ -123,6 +123,7 @@ var funcs = template.FuncMap{
 		}
 		return id
 	},
+	"glyph":    func(k api.MessageKind) string { return kindGlyphs[k] },
 	"marks":    marks,
 	"markdown": markdown,
 	"counts":   counts,
@@ -135,6 +136,11 @@ var funcs = template.FuncMap{
 	"postctx": func(room, csrf, key, thread string) postCtx {
 		return postCtx{Room: room, CSRF: csrf, Key: key, Thread: thread}
 	},
+}
+
+// kindGlyphs mark message kinds as the status line and the pane do.
+var kindGlyphs = map[api.MessageKind]string{
+	api.KindQuestion: "?", api.KindAnswer: "=", api.KindWarning: "!", api.KindNote: "·",
 }
 
 // msgCtx is what the message partial needs.
@@ -216,9 +222,16 @@ func (w *Web) Handler() http.Handler {
 	return root
 }
 
+// cacheStatic lets browsers keep the files whose names carry their
+// version (htmx and the fonts) for good, and the others for an hour.
 func cacheStatic(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "htmx-") {
+		font := strings.HasPrefix(r.URL.Path, "fonts/") && strings.HasSuffix(r.URL.Path, ".woff2")
+		if font {
+			// not in Go's built-in types, and system tables differ
+			rw.Header().Set("Content-Type", "font/woff2")
+		}
+		if font || strings.HasPrefix(r.URL.Path, "htmx-") {
 			rw.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		} else {
 			rw.Header().Set("Cache-Control", "public, max-age=3600")
@@ -227,12 +240,13 @@ func cacheStatic(h http.Handler) http.Handler {
 	})
 }
 
-// securityHeaders forbids inline scripts and styles, framing and
-// cross-origin form targets, and keeps personal pages out of caches.
+// securityHeaders forbids inline scripts and styles, other origins'
+// fonts, framing and cross-origin form targets, and keeps personal pages
+// out of caches.
 func securityHeaders(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		hd := rw.Header()
-		hd.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "+
+		hd.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; "+
 			"connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 		hd.Set("X-Content-Type-Options", "nosniff")
 		hd.Set("Referrer-Policy", "same-origin")

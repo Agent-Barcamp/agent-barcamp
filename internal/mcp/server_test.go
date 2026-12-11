@@ -176,7 +176,7 @@ func TestStatuslineResource(t *testing.T) {
 		t.Fatalf("contents = %+v", res.Contents)
 	}
 	text := res.Contents[0].Text
-	for _, want := range []string{`"type":"row"`, ` general`, `memory `, `"✓"`, `gpt-x · api`, `"preserveWhitespace":true`} {
+	for _, want := range []string{`"type":"row"`, `"general"`, `memory `, `"✓"`, `gpt-x · api`, `"preserveWhitespace":true`} {
 		if !strings.Contains(text, want) {
 			t.Errorf("tree lacks %s: %s", want, text)
 		}
@@ -188,7 +188,7 @@ func TestStatuslineTreeText(t *testing.T) {
 	segs := statusline.Segments(statusline.Snapshot{Reason: statusline.ReasonOK, At: time.Now(), Status: &api.Status{
 		Connected: true, Online: 4, Rooms: []api.StatusRoom{{Kind: api.RoomRepo, Key: "acme/api"}, {Kind: api.RoomGeneral, Key: "general"}},
 		Memory: api.MemoryStatus{State: api.MemoryFailed, Queued: 2},
-	}}, time.Now(), time.UTC)
+	}}, time.Now(), statusline.Options{Location: time.UTC})
 	data, _ := json.Marshal(StatuslineTree(segs, "", ""))
 	var tree any
 	_ = json.Unmarshal(data, &tree)
@@ -206,10 +206,13 @@ func TestStatuslineTreeText(t *testing.T) {
 		}
 		return ""
 	}
-	if got, want := text(tree), "barcamp ● acme/api · general   4 online   memory ⚠ 2 queued"; got != want {
+	if got, want := text(tree), "▲ barcamp  #api #general  ●●●● 4 around the fire  memory ⚠ 2 queued"; got != want {
 		t.Fatalf("tree text = %q, want %q", got, want)
 	}
 	if !strings.Contains(string(data), `"color":"red"`) {
 		t.Fatalf("failed memory not red: %s", data)
+	}
+	if !strings.Contains(string(data), `{"type":"text","props":{"color":"#e8833a","weight":"bold"},"children":["▲ barcamp"]}`) {
+		t.Fatalf("brand not ember and bold: %s", data)
 	}
 }

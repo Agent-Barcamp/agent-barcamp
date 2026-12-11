@@ -13,22 +13,24 @@ import (
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 )
 
-// Color names a segment colour; "" is the terminal's default.
+// Color names the role of a segment's colour; "" is the terminal's
+// default. Brand is Agent Barcamp itself and never a state.
 type Color string
 
-// Segment colours.
+// Segment colour roles.
 const (
-	Green  Color = "green"
-	Red    Color = "red"
-	Yellow Color = "yellow"
-	Gray   Color = "gray"
+	Brand     Color = "brand"
+	OK        Color = "ok"
+	Error     Color = "error"
+	Attention Color = "attention"
+	Muted     Color = "muted"
 )
 
 // Segment is one run of the line.
 type Segment struct {
 	Text  string
 	Color Color
-	Dim   bool
+	Bold  bool
 }
 
 // Reasons a snapshot was taken with.
@@ -46,6 +48,32 @@ type Snapshot struct {
 	Status *api.Status
 }
 
+// Options adjust the line to where it is drawn.
+type Options struct {
+	// Location is the zone of the upload time; time.Local when nil.
+	Location *time.Location
+	// EnrolCommand is how the person signs the workstation in;
+	// EnrolCommandFor gives it per harness.
+	EnrolCommand string
+}
+
+// The glyphs the line shares with the pane and the web UI.
+const (
+	fireLit = "▲" // connected to Agent Barcamp
+	fireOut = "△" // not signed in, helper down or disconnected
+	seat    = "●" // a session around the fire
+	// maxSeats is the most sessions drawn as seats; more show the count alone.
+	maxSeats = 5
+)
+
+// EnrolCommandFor is what a person of harness h types to sign in.
+func EnrolCommandFor(h api.Harness) string {
+	if h == api.HarnessCodex {
+		return "agent-barcamp enrol"
+	}
+	return "/barcamp enrol"
+}
+
 func countdown(seconds float64) string {
 	total := int(math.Max(0, math.Round(seconds)))
 	return fmt.Sprintf("%d:%02d", total/60, total%60)
@@ -55,26 +83,26 @@ func countdown(seconds float64) string {
 func Memory(m api.MemoryStatus, elapsed time.Duration, loc *time.Location) Segment {
 	switch m.State {
 	case api.MemoryPending:
-		return Segment{Text: fmt.Sprintf("↑ turn %s in %s", turnOrUnknown(m.PendingTurn), countdown(float64(m.UploadInSeconds)-elapsed.Seconds()))}
+		return Segment{Text: fmt.Sprintf("↑ turn %s in %s", turnOrUnknown(m.PendingTurn), countdown(float64(m.UploadInSeconds)-elapsed.Seconds())), Color: Muted}
 	case api.MemoryUploading:
-		return Segment{Text: "↑ uploading"}
+		return Segment{Text: "↑ uploading", Color: Muted}
 	case api.MemoryOK:
 		if m.LastUpload != nil {
-			return Segment{Text: "✓ " + m.LastUpload.In(loc).Format("15:04"), Color: Green}
+			return Segment{Text: "✓ " + m.LastUpload.In(loc).Format("15:04"), Color: OK}
 		}
-		return Segment{Text: "✓", Color: Green}
+		return Segment{Text: "✓", Color: OK}
 	case api.MemoryFailed:
-		return Segment{Text: fmt.Sprintf("⚠ %d queued", m.Queued), Color: Red}
+		return Segment{Text: fmt.Sprintf("⚠ %d queued", m.Queued), Color: Error}
 	case api.MemoryQuarantined:
 		turn := "?"
 		if len(m.QuarantinedTurns) > 0 {
 			turn = fmt.Sprint(m.QuarantinedTurns[0])
 		}
-		return Segment{Text: "⚠ review turn " + turn, Color: Yellow}
+		return Segment{Text: "⚠ review turn " + turn, Color: Attention}
 	case api.MemoryPrivate:
-		return Segment{Text: "○ private", Dim: true}
+		return Segment{Text: "○ private", Color: Muted}
 	}
-	return Segment{Text: "off", Dim: true}
+	return Segment{Text: "off", Color: Muted}
 }
 
 func turnOrUnknown(n int64) string {
@@ -84,46 +112,96 @@ func turnOrUnknown(n int64) string {
 	return fmt.Sprint(n)
 }
 
-// Segments renders the line at now; loc is the zone of the upload time.
-func Segments(s Snapshot, now time.Time, loc *time.Location) []Segment {
+// aroundTheFire says how many sessions share the rooms, this one included.
+func aroundTheFire(online int) string {
+	if online <= 1 {
+		return "alone so far"
+	}
+	return fmt.Sprintf("%d around the fire", online)
+}
+
+// seats draws up to maxSeats sessions as seats, none beyond that or for
+// a session alone.
+func seats(online int) string {
+	if online <= 1 || online > maxSeats {
+		return ""
+	}
+	return strings.Repeat(seat, online)
+}
+
+// roomNames are the rooms as the line shows them: a repository by the last
+// part of its path unless another joined repository ends the same, the
+// other rooms by their key.
+func roomNames(rooms []api.StatusRoom) []string {
+	short := func(r api.StatusRoom) string {
+		if r.Kind != api.RoomRepo {
+			return r.Key
+		}
+		return r.Key[strings.LastIndex(r.Key, "/")+1:]
+	}
+	count := map[string]int{}
+	for _, r := range rooms {
+		if r.Kind == api.RoomRepo {
+			count[short(r)]++
+		}
+	}
+	names := make([]string, 0, len(rooms))
+	for _, r := range rooms {
+		name := short(r)
+		if r.Kind == api.RoomRepo && count[name] > 1 {
+			name = r.Key
+		}
+		names = append(names, name)
+	}
+	return names
+}
+
+// Segments renders the line at now.
+func Segments(s Snapshot, now time.Time, o Options) []Segment {
+	loc := o.Location
 	if loc == nil {
 		loc = time.Local
 	}
-	head := Segment{Text: "barcamp "}
+	enrol := o.EnrolCommand
+	if enrol == "" {
+		enrol = EnrolCommandFor(api.HarnessClaudeCode)
+	}
+	out := func(why string, c Color) []Segment {
+		return []Segment{{Text: fireOut + " barcamp", Color: c}, {Text: "  " + why, Color: c}}
+	}
 	if s.Reason == ReasonAbsent || s.Status == nil {
-		why := "helper not answering"
 		if s.Reason == ReasonAbsent {
-			why = "helper not running"
+			return out("helper not running", Muted)
 		}
-		return []Segment{head, {Text: "○", Color: Gray}, {Text: " " + why, Dim: true}}
+		return out("helper not answering", Muted)
 	}
 	st := s.Status
 	switch st.Enrolment.State {
 	case api.EnrolNone, api.EnrolFailed:
-		return []Segment{head, {Text: "○", Color: Gray}, {Text: " not signed in", Dim: true}}
+		return out("not signed in · "+enrol, Muted)
 	case api.EnrolRunning:
-		return []Segment{head, {Text: "○", Color: Gray}, {Text: " signing in", Dim: true}}
+		return out("signing in", Muted)
 	}
 	elapsed := max(now.Sub(s.At), 0)
-	memory := []Segment{{Text: "   memory "}, Memory(st.Memory, elapsed, loc)}
+	memory := []Segment{{Text: "  memory ", Color: Muted}, Memory(st.Memory, elapsed, loc)}
 	if !st.Connected {
-		return append([]Segment{head, {Text: "○", Color: Red}, {Text: " disconnected", Color: Red}}, memory...)
+		return append(out("disconnected, retrying", Error), memory...)
 	}
+	line := []Segment{{Text: fireLit + " barcamp", Color: Brand, Bold: true}, {Text: " "}}
 	// the helper orders the rooms as configured
-	var keys []string
-	for _, r := range st.Rooms {
-		keys = append(keys, r.Key)
+	names := roomNames(st.Rooms)
+	if len(names) == 0 {
+		line = append(line, Segment{Text: " no rooms", Color: Muted})
 	}
-	rooms := "no rooms"
-	if len(keys) > 0 {
-		rooms = strings.Join(keys, " · ")
+	for _, name := range names {
+		line = append(line, Segment{Text: " "}, Segment{Text: "#", Color: Muted}, Segment{Text: name})
 	}
-	return append([]Segment{
-		head,
-		{Text: "●", Color: Green},
-		{Text: " " + rooms},
-		{Text: fmt.Sprintf("   %d online", st.Online)},
-	}, memory...)
+	line = append(line, Segment{Text: "  "})
+	if drawn := seats(st.Online); drawn != "" {
+		line = append(line, Segment{Text: drawn + " "})
+	}
+	line = append(line, Segment{Text: aroundTheFire(st.Online)})
+	return append(line, memory...)
 }
 
 // Plain joins the segments' text.
@@ -135,37 +213,11 @@ func Plain(segments []Segment) string {
 	return b.String()
 }
 
-var ansi = map[Color]string{Green: "32", Red: "31", Yellow: "33", Gray: "90"}
-
-// ANSI joins the segments with terminal colours.
-func ANSI(segments []Segment) string {
-	var b strings.Builder
-	for _, s := range segments {
-		var codes []string
-		if s.Dim {
-			codes = append(codes, "2")
-		}
-		if c, ok := ansi[s.Color]; ok {
-			codes = append(codes, c)
-		}
-		if len(codes) == 0 {
-			b.WriteString(s.Text)
-			continue
-		}
-		fmt.Fprintf(&b, "\x1b[%sm%s\x1b[0m", strings.Join(codes, ";"), s.Text)
-	}
-	return b.String()
-}
-
 // MemoryColor returns the colour of the memory segment, as the shared test
 // cases name it.
 func MemoryColor(segments []Segment) Color {
-	if len(segments) == 0 {
+	if len(segments) < 2 || segments[len(segments)-2].Text != "  memory " {
 		return ""
 	}
-	last := segments[len(segments)-1]
-	if len(segments) >= 2 && segments[len(segments)-2].Text == "   memory " {
-		return last.Color
-	}
-	return ""
+	return segments[len(segments)-1].Color
 }

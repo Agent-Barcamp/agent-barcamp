@@ -2,7 +2,7 @@
 
 import type { EngineInterface, RenderInput } from 'claude-code'
 
-import type { Message, MessageKind, Presence, SearchHit, Snapshot, Tab, Turn } from '../types'
+import type { Message, MessageKind, Presence, SearchHit, Session, Snapshot, Tab, Turn } from '../types'
 import {
   currentRoom,
   deleteSession,
@@ -15,7 +15,8 @@ import {
   search,
   switchTab,
 } from './actions'
-import { attributeText, clockTime, countdown, joinedRooms, plain, statusSegments } from './format'
+import type { Color, Segment } from './format'
+import { attributeText, clockTime, countdown, joinedRooms, paneHeader, plain, roomNames, statusSegments, THEME } from './format'
 import { getPane, getPostKind, getSnapshot, getTab, setPostKind } from './session'
 
 const TABS: readonly { id: Tab; label: string; hotkey: string }[] = [
@@ -25,14 +26,15 @@ const TABS: readonly { id: Tab; label: string; hotkey: string }[] = [
   { id: 'search', label: 'Search', hotkey: 's' },
 ]
 
-const KIND_MARK: Record<MessageKind, { mark: string; color?: string }> = {
-  question: { mark: '?', color: 'suggestion' },
-  answer: { mark: '=', color: 'success' },
-  warning: { mark: '!', color: 'warning' },
-  note: { mark: '·' },
+const KIND_MARK: Record<MessageKind, { mark: string; color: Color }> = {
+  question: { mark: '?', color: 'question' },
+  answer: { mark: '=', color: 'ok' },
+  warning: { mark: '!', color: 'attention' },
+  note: { mark: '·', color: 'muted' },
 }
 
-const ROOM_MARK: Record<string, string> = { repo: 'repo', task: 'task', general: '#', direct: '@' }
+/** A busy session's seat burns in the ember; an idle one is calm. */
+const SEAT_COLOR: Record<Session['state'], Color> = { busy: 'brand', idle: 'ok', ended: 'muted' }
 
 const MESSAGES_SHOWN = 30
 
@@ -40,11 +42,10 @@ export async function drawPane($: EngineInterface, e: RenderInput) {
   const { Box, Text, Button } = $.ui.resolve(e)
   const current = await getSnapshot($)
   const now = await $.clock.now()
-  const line = plain(statusSegments(current, now))
 
   // The desktop app's minimized pane: a glance only.
   if (e.props && 'placement' in e.props && e.props.placement === 'widget') {
-    return <Text wrap="truncate-end">{line}</Text>
+    return <Text wrap="truncate-end">{plain(statusSegments(current, now))}</Text>
   }
 
   const shown = await getTab($)
@@ -52,9 +53,7 @@ export async function drawPane($: EngineInterface, e: RenderInput) {
 
   return (
     <Box flexDirection="column">
-      <Text dimColor wrap="truncate-end">
-        {line}
-      </Text>
+      {segmentsText($, e, paneHeader(current, await currentRoom($, current.status)))}
       <Box flexDirection="row" gap={1}>
         {TABS.map(one => (
           <Button
@@ -81,7 +80,22 @@ export async function drawPane($: EngineInterface, e: RenderInput) {
       ) : (
         searchTab($, e, data.query, data.hits)
       )}
+      <Text color={THEME.muted}>{TABS.map(one => `${one.hotkey} ${one.label.toLowerCase()}`).join(' · ')}</Text>
     </Box>
+  )
+}
+
+/** Runs of text in their roles' colours, on one truncated row. */
+export function segmentsText($: EngineInterface, e: RenderInput, segments: readonly Segment[]) {
+  const { Text } = $.ui.resolve(e)
+  return (
+    <Text wrap="truncate-end">
+      {segments.map(segment => (
+        <Text color={segment.color ? THEME[segment.color] : undefined} weight={segment.bold ? 'bold' : undefined}>
+          {segment.text}
+        </Text>
+      ))}
+    </Text>
   )
 }
 
@@ -91,28 +105,29 @@ async function rooms($: EngineInterface, e: RenderInput, current: Snapshot, mess
   if (joined.length === 0) return <Text dimColor>This session has joined no room yet.</Text>
   const open = await currentRoom($, current.status)
   const kind = await getPostKind($)
+  const names = roomNames(joined)
   return (
     <Box flexDirection="column">
       <Box flexDirection="row" gap={1} flexWrap="wrap">
-        {joined.map(one => (
+        {joined.map((one, i) => (
           <Button
             key={`room-${one.id}`}
             plain
             variant={one.id === open ? 'primary' : 'secondary'}
             onPress={() => pickRoom($, one.id)}
           >
-            {`${ROOM_MARK[one.kind] ?? one.kind} ${one.key} `}
-            <Text dimColor>{String(one.online)}</Text>
+            {`#${names[i] ?? one.key} `}
+            <Text color={THEME.muted}>{String(one.online)}</Text>
           </Button>
         ))}
       </Box>
       {messages.length === 0 && <Text dimColor>No messages yet.</Text>}
       {messages.slice(-MESSAGES_SHOWN).map(message => (
         <Text>
-          <Text color={KIND_MARK[message.kind]?.color}>{KIND_MARK[message.kind]?.mark ?? '·'}</Text>
-          <Text dimColor>{` ${clockTime(message.created_at)} `}</Text>
-          <Text weight="semibold">{message.author.display_name ?? message.author.person}</Text>
-          {message.author.session_id ? <Text dimColor> (agent)</Text> : ''}
+          <Text color={THEME[KIND_MARK[message.kind]?.color ?? 'muted']}>{KIND_MARK[message.kind]?.mark ?? '·'}</Text>
+          <Text color={THEME.muted}>{` ${clockTime(message.created_at)} `}</Text>
+          <Text weight="bold">{message.author.display_name ?? message.author.person}</Text>
+          {message.author.session_id ? <Text color={THEME.muted}> (agent)</Text> : ''}
           {`: ${message.body}`}
         </Text>
       ))}
@@ -140,7 +155,7 @@ async function rooms($: EngineInterface, e: RenderInput, current: Snapshot, mess
 
 function online($: EngineInterface, e: RenderInput, presence: Presence[]) {
   const { Box, Text } = $.ui.resolve(e)
-  if (presence.length === 0) return <Text dimColor>Nobody else is online in this session's rooms.</Text>
+  if (presence.length === 0) return <Text dimColor>Nobody else is here yet.</Text>
   const people = new Map<string, Presence[]>()
   for (const one of presence) {
     const name = one.session.owner.display_name ?? one.session.owner.person
@@ -155,7 +170,7 @@ function online($: EngineInterface, e: RenderInput, presence: Presence[]) {
             <Text>
               {'  '}
               {[session.harness, session.repo, attributeText(session.attributes)].filter(Boolean).join(' · ')}{' '}
-              <Text color={session.state === 'busy' ? 'warning' : 'success'}>{session.state}</Text>
+              <Text color={THEME[SEAT_COLOR[session.state]]}>{`● ${session.state}`}</Text>
             </Text>
           ))}
         </Box>

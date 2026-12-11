@@ -444,7 +444,7 @@ func TestPages(t *testing.T) {
 
 	// Room: presence, thread, reply.
 	_, body, _ := alice.get("/rooms/" + room.ID)
-	for _, want := range []string{"Connected", `hx-get="/rooms/` + room.ID + `/presence"`, "why?", "/threads/" + root.ID} {
+	for _, want := range []string{"Around the fire · 1", `hx-get="/rooms/` + room.ID + `/presence"`, "why?", "/threads/" + root.ID} {
 		if !strings.Contains(body, want) {
 			t.Errorf("room page lacks %q", want)
 		}

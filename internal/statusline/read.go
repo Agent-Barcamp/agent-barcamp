@@ -43,9 +43,10 @@ func Read(ctx context.Context, h Helper, hsid string) Snapshot {
 
 // ClaudeCode is the classic Claude Code statusLine command: it reads Claude
 // Code's status JSON from in, takes session_id as the harness session id
-// and prints the line with ANSI colours. It never starts the helper, since
-// it runs often and a session without the helper has nothing to show.
-func ClaudeCode(ctx context.Context, h Helper, in io.Reader, out io.Writer) error {
+// and prints the line with ANSI colours as getenv allows (ColorModeFrom).
+// It never starts the helper, since it runs often and a session without
+// the helper has nothing to show.
+func ClaudeCode(ctx context.Context, h Helper, in io.Reader, out io.Writer, getenv func(string) string) error {
 	var input struct {
 		SessionID string `json:"session_id"`
 	}
@@ -53,6 +54,6 @@ func ClaudeCode(ctx context.Context, h Helper, in io.Reader, out io.Writer) erro
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	snap := Read(ctx, h, input.SessionID)
-	_, err := fmt.Fprintln(out, ANSI(Segments(snap, time.Now(), nil)))
+	_, err := fmt.Fprintln(out, ANSI(Segments(snap, time.Now(), Options{}), ColorModeFrom(getenv)))
 	return err
 }
