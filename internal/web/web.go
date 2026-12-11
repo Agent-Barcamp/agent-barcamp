@@ -24,6 +24,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -72,6 +73,11 @@ type Config struct {
 	API http.Handler
 	// SessionTTL is how long a sign-in lasts.
 	SessionTTL time.Duration
+	// Signals says when events may have changed what a page shows; nil
+	// leaves live updates to polling.
+	Signals Signals
+	// EventPoll is how often live updates look without a signal.
+	EventPoll time.Duration
 	// Freshness decides whether a session's groups still count.
 	Freshness auth.Freshness
 	// Group may use the web UI; empty admits every signed-in person.
@@ -138,10 +144,57 @@ var funcs = template.FuncMap{
 	"rest":     rest,
 	"lines":    lines,
 	"add":      func(a, b int) int { return a + b },
-	"msgctx":   func(m messageView, csrf, ret string) msgCtx { return msgCtx{messageView: m, CSRF: csrf, Return: ret} },
-	"postctx": func(room, csrf, key, thread, ret string) postCtx {
-		return postCtx{Room: room, CSRF: csrf, Key: key, Thread: thread, Return: ret}
+	"msgctx": func(m messageView, csrf, ret string, prefix ...string) msgCtx {
+		c := msgCtx{messageView: m, CSRF: csrf, Return: ret, Prefix: "m-"}
+		if len(prefix) > 0 && prefix[0] != "" {
+			c.Prefix = prefix[0]
+		}
+		return c
 	},
+	"kindLabel": func(k api.MessageKind) string { return kindLabels[k] },
+	"ruleName":  ruleName,
+	"plural":    plural,
+	"count":     count,
+	"timeline":  func(session string, e []indexEntry) timelineCtx { return timelineCtx{Session: session, Entries: e} },
+	"clock":     func(t time.Time) string { return t.UTC().Format("15:04") },
+	"day":       func(t time.Time) string { return t.UTC().Format("Monday, 2 January 2006") },
+}
+
+// kindLabels name message kinds in badges, in the composer's words.
+var kindLabels = map[api.MessageKind]string{
+	api.KindQuestion: "Ask", api.KindAnswer: "Answer", api.KindWarning: "Warning", api.KindNote: "Note",
+}
+
+// ruleNames say in plain words what the secret scan's common rules found.
+var ruleNames = map[string]string{
+	"generic-api-key": "an API key", "aws-access-token": "an AWS access key", "private-key": "a private key",
+	"github-pat": "a GitHub token", "github-fine-grained-pat": "a GitHub token", "gitlab-pat": "a GitLab token",
+	"slack-bot-token": "a Slack token", "slack-user-token": "a Slack token", "jwt": "a signed token (JWT)",
+	"password": "a password", "stripe-access-token": "a Stripe key", "gcp-api-key": "a Google Cloud key",
+}
+
+// count writes a count with its noun: "no summaries", "1 message",
+// "3 messages".
+func count(n int64, noun string) string {
+	many := noun + "s"
+	if strings.HasSuffix(noun, "y") {
+		many = strings.TrimSuffix(noun, "y") + "ies"
+	}
+	switch n {
+	case 0:
+		return "no " + many
+	case 1:
+		return "1 " + noun
+	}
+	return strconv.FormatInt(n, 10) + " " + many
+}
+
+// ruleName says what a scan rule found, in words.
+func ruleName(rule string) string {
+	if n, ok := ruleNames[strings.ToLower(rule)]; ok {
+		return n
+	}
+	return "something like " + strings.ReplaceAll(rule, "-", " ")
 }
 
 // kindGlyphs mark message kinds as the status line and the pane do.
@@ -154,7 +207,8 @@ var kindWords = map[api.MessageKind]string{
 	api.KindQuestion: "asks", api.KindAnswer: "answers", api.KindWarning: "warns everyone", api.KindNote: "note",
 }
 
-// when is the absolute time people see on hover.
+// when is the absolute time people see on hover; the page's script
+// replaces it with the reader's local time.
 func when(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") }
 
 // ago says how long before now t was, in words: "4 min ago", "yesterday";
@@ -204,17 +258,28 @@ func roomName(kind api.RoomKind, key string) string {
 	return key
 }
 
-// msgCtx is what the message partial needs.
+// msgCtx is what the message partial needs. Prefix starts the element
+// id: "m-" in the conversation, "t-" in the thread beside it.
 type msgCtx struct {
 	messageView
 	CSRF   string
 	Return string
+	Prefix string
+}
+
+// messagesCtx renders a run of messages.
+type messagesCtx struct {
+	Messages             []messageView
+	CSRF, Return, Prefix string
 }
 
 // postCtx is what the composer partial needs: the room, the thread a reply
-// goes to and the page to go back to after posting.
+// goes to and the page to go back to after posting; whom an Ask can ask,
+// and for a reply whether it answers by default.
 type postCtx struct {
 	Room, CSRF, Key, Thread, Return string
+	Ask                             addressees
+	Answer                          bool
 }
 
 // viewer is the signed-in person of a request.
@@ -248,9 +313,18 @@ func (w *Web) Handler() http.Handler {
 
 	page("GET /{$}", w.handleHome)
 	page("POST /inbox/{id}/dismiss", w.handleDismiss)
+	page("POST /inbox/{id}/restore", w.handleRestore)
 	page("GET /rooms", w.handleRooms)
 	page("GET /rooms/{id}", w.handleRoom)
+	// Thread pages before 0.6.0 had their own address; links to them live
+	// on in agents' transcripts and people's notes.
+	pages.HandleFunc("GET /rooms/{id}/threads/{msg}", func(rw http.ResponseWriter, r *http.Request) {
+		http.Redirect(rw, r, threadLink(r.PathValue("id"), r.PathValue("msg")), http.StatusMovedPermanently)
+	})
 	page("GET /rooms/{id}/presence", w.handlePresence)
+	page("GET /rooms/{id}/since", w.handleSince)
+	page("GET /events", w.handleEvents)
+	pages.HandleFunc("GET /auth/state", w.handleSignInState)
 	page("POST /rooms/{id}/messages", w.handlePost)
 	page("POST /messages/{id}/delete", w.handleDeleteMessage)
 	page("GET /sessions", w.handleSessions)
@@ -264,11 +338,14 @@ func (w *Web) Handler() http.Handler {
 	page("GET /search", w.handleSearch)
 	page("GET /me", w.handleMe)
 	page("POST /me/purge", w.handleMyPurge)
+	page("POST /me/preferences", w.handlePreferences)
 	page("POST /me/workstations/{id}/revoke", w.handleRevoke)
 	page("GET /admin", w.handleAdmin)
 	page("POST /admin/purge", w.handleAdminPurge)
 	pages.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
-		w.message(rw, r, nil, http.StatusNotFound, "Not found", "There is no such page.")
+		// A signed-in visitor gets the header and a way back.
+		v, _ := w.viewer(r)
+		w.message(rw, r, v, http.StatusNotFound, "Not found", "There is no such page.")
 	})
 
 	// Browsers send Sec-Fetch-Site or Origin; cross-origin form posts are
@@ -385,17 +462,44 @@ func (w *Web) viewer(r *http.Request) (*viewer, error) {
 }
 
 // toLogin sends a visitor without a session to the sign-in.
+//
+// A form sent after the sign-in expired cannot follow a redirect to the
+// identity provider: the page's form-action allows only this site, so the
+// browser would silently drop the navigation and the text with it. Such a
+// request gets a page of this site instead that says nothing was sent,
+// shows the text and leads to the sign-in and back. Requests of the page's
+// own scripts get a bare 401, which the page turns into a notice.
 func (w *Web) toLogin(rw http.ResponseWriter, r *http.Request) {
-	target := "/auth/login?return=" + url.QueryEscape(r.URL.RequestURI())
-	if r.Method != http.MethodGet || isHTMX(r) {
-		target = "/auth/login"
-	}
-	if isHTMX(r) {
-		rw.Header().Set("HX-Redirect", target)
+	if isHTMX(r) || r.Header.Get("Accept") == "text/event-stream" {
 		rw.WriteHeader(http.StatusUnauthorized)
 		return
 	}
-	http.Redirect(rw, r, target, http.StatusSeeOther)
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		r.Body = http.MaxBytesReader(rw, r.Body, maxForm)
+		back := safeReturn(r.PostFormValue("return"), sameOriginPath(r, "/"))
+		w.render(rw, r, http.StatusUnauthorized, "message", "Sign-in expired", "", nil, messagePage{
+			Heading: "Your sign-in expired",
+			Text:    "Nothing was sent. Sign in again, then send it once more: this browser puts your text back into the form.",
+			Draft:   r.PostFormValue("body"), Back: loginLink(back), BackText: "Sign in again",
+		})
+		return
+	}
+	http.Redirect(rw, r, loginLink(r.URL.RequestURI()), http.StatusSeeOther)
+}
+
+// loginLink starts a sign-in that comes back to path.
+func loginLink(path string) string {
+	return "/auth/login?return=" + url.QueryEscape(path)
+}
+
+// sameOriginPath returns the path of the page a request came from when that
+// page is on this site, else fallback.
+func sameOriginPath(r *http.Request, fallback string) string {
+	ref, err := url.Parse(r.Referer())
+	if err != nil || ref.Host != r.Host {
+		return fallback
+	}
+	return safeReturn(ref.RequestURI(), fallback)
 }
 
 // safeReturn accepts only a path on this site as a place to go back to.
@@ -418,7 +522,9 @@ type page struct {
 	HTMX  string
 	// Search fills the header's search field.
 	Search searchBox
-	Data   any
+	// Live is the room whose messages the page follows, if any.
+	Live string
+	Data any
 }
 
 // searchBox is the header's search field: the query shown, and the room
@@ -457,7 +563,11 @@ func (w *Web) execute(rw http.ResponseWriter, r *http.Request, status int, set, 
 type messagePage struct {
 	Heading string
 	Text    string
-	Back    string
+	// Back and BackText name the way on; without them a signed-in viewer
+	// gets a link to Now.
+	Back, BackText string
+	// Draft is text a form sent that was not posted, shown to copy.
+	Draft string
 }
 
 // message renders a short page with a heading and a text.

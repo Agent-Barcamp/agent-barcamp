@@ -18,6 +18,12 @@ type messageView struct {
 	CanDelete bool
 	// Thread is the id of the thread the message starts or belongs to.
 	Thread string
+	// RootExcerpt is the first words of the message a reply's thread
+	// starts with, when known.
+	RootExcerpt string
+	// FirstUnread marks the oldest message new since the viewer's last
+	// visit.
+	FirstUnread bool
 }
 
 // TurnLink links to the author session's page at the message's time,

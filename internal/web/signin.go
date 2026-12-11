@@ -123,5 +123,5 @@ func (w *Web) handleLogout(rw http.ResponseWriter, r *http.Request, v *viewer) {
 
 func (w *Web) handleSignedOut(rw http.ResponseWriter, r *http.Request) {
 	w.render(rw, r, http.StatusOK, "message", "Signed out", "", nil,
-		messagePage{Heading: "Signed out", Text: "You are signed out of Agent Barcamp.", Back: "/auth/login"})
+		messagePage{Heading: "Signed out", Text: "You are signed out of Agent Barcamp.", Back: "/auth/login", BackText: "Sign in again"})
 }

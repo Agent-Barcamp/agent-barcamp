@@ -53,7 +53,7 @@ func TestMemoryViews(t *testing.T) {
 
 	// Search finds turns, highlights matches and marks peer content.
 	_, body, _ = bob.get("/search?q=widget")
-	for _, want := range []string{"<mark>widget</mark>", "peer content", page + "?turn=1#turn-1"} {
+	for _, want := range []string{"<mark>widget</mark>", "peer content", page + "?turn=1&amp;q=widget#turn-1"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("search lacks %q: %s", want, body)
 		}
@@ -94,7 +94,7 @@ func TestMemoryViews(t *testing.T) {
 		t.Fatalf("owner's quarantine view: %s", body)
 	}
 	token := alice.csrf()
-	if s, loc, _ := alice.post(page+"/turns/2/release", url.Values{"csrf": {token}}); s != http.StatusSeeOther || loc != page+"?turn=2#turn-2" {
+	if s, loc, _ := alice.post(page+"/turns/2/release", url.Values{"csrf": {token}}); s != http.StatusSeeOther || loc != page+"?turn=2&done=released#turn-2" {
 		t.Fatalf("release: %d %s", s, loc)
 	}
 	if _, body, _ := bob.get(page); !strings.Contains(body, "rollback plan") {
@@ -147,7 +147,7 @@ func TestAdminPurge(t *testing.T) {
 	if s != http.StatusSeeOther || loc != "/admin?messages=1&summaries=0&turns=1" {
 		t.Fatalf("admin purge: %d %s", s, loc)
 	}
-	if _, body, _ := root.get(loc); !strings.Contains(body, "Deleted 1 messages, 1 turns and 0 summaries") {
+	if _, body, _ := root.get(loc); !strings.Contains(body, "Deleted 1 message, 1 transcript part and no summaries") {
 		t.Fatalf("admin page after purge: %s", body)
 	}
 }

@@ -26,6 +26,8 @@ type turnView struct {
 	Blocks  []block
 	// Open renders the turn expanded; Target marks the turn a link named.
 	Open, Target bool
+	// Marks are where the server's scan found what holds the turn.
+	Marks []secretMark
 }
 
 // block is one part of a turn, or a run of consecutive entries of one
@@ -123,12 +125,23 @@ func counts(o transcript.Outline) string {
 	return strings.Join(out, " · ")
 }
 
-// duration writes how long a turn ran, or nothing under a second.
+// duration writes how long a turn ran as people say it: "45 s", "4 min",
+// "1 h 5 min"; nothing under a second.
 func duration(d time.Duration) string {
-	if d < time.Second {
+	switch {
+	case d < time.Second:
 		return ""
+	case d < time.Minute:
+		return fmt.Sprintf("%d s", int(d.Round(time.Second).Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%d min", int(d.Round(time.Minute).Minutes()))
 	}
-	return d.Round(time.Second).String()
+	d = d.Round(time.Minute)
+	h, m := int(d.Hours()), int(d.Minutes())%60
+	if m == 0 {
+		return fmt.Sprintf("%d h", h)
+	}
+	return fmt.Sprintf("%d h %d min", h, m)
 }
 
 // preview is the start of a tool output, ending at a line break when

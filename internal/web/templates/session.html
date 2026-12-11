@@ -4,6 +4,7 @@
   <h1>{{$s.SessionName}} <span class="state-badge state-{{$s.State}}"><span class="dot dot-{{$s.State}}" aria-hidden="true">●</span> {{$s.State}}{{if $s.Private}} · private, not recorded{{end}}</span></h1>
   <p class="byline">{{who $s.Owner}} · {{agent $s.Harness}}{{with $s.Repo}} · <a href="/sessions?repo={{.}}">{{.}}</a>{{end}} · started {{template "ago" $s.StartedAt}}{{with $s.EndedAt}} · ended {{template "ago" .}}{{end}}</p>
   {{with $s.Attributes}}<p class="details">{{range .}}{{if ne .Name "working_on"}}<span class="detail">{{or .Label .Name}}: <a href="/sessions?attribute={{.Name}}={{.Value}}">{{.Value}}</a>{{if eq .Visibility "owner"}} <span class="meta">(only you see this)</span>{{end}}</span> {{end}}{{end}}</p>{{end}}
+  {{with $d.Done}}<p class="notice ok" role="status">{{.}}</p>{{end}}
   {{with $d.Pin}}<p class="notice">Pinned until <time datetime="{{iso .Until}}" title="{{when .Until}}">{{date .Until}}</time> by {{.PinnedBy}}: {{.Reason}}</p>{{end}}
 </header>
 
@@ -23,28 +24,26 @@
 <section aria-labelledby="timeline-h">
   <h2 id="timeline-h">What it did</h2>
   <p class="meta">{{len $d.Index}} prompts{{with counts $d.Totals}} · {{.}}{{end}}{{with $d.KeptDays}} · The transcript is kept for {{.}} days{{end}}</p>
-  <ol class="timeline">
-  {{range $d.Index}}
-    <li>
-      {{template "ago" .Start}}
-      <a class="prompt-line" href="/sessions/{{$s.ID}}?turn={{.Seq}}#turn-{{.Seq}}">{{with plain .Prompt}}{{.}}{{else}}(no prompt){{end}}</a>
-      {{with counts .Outline}}<span class="counts">{{.}}</span>{{end}}
-      {{if .Held}}<span class="peer">held for review</span>{{end}}
-    </li>
+  {{template "timeline" (timeline $s.ID $d.Head)}}
+  {{with $d.Rest}}
+  <details class="more-prompts">
+    <summary>Show the other {{len .}} prompts</summary>
+    {{template "timeline" (timeline $s.ID .)}}
+  </details>
   {{end}}
-  </ol>
 </section>
 
 <details class="transcript" id="transcript"{{if $d.Open}} open{{end}}>
 <summary>Show the full transcript</summary>
-<section aria-labelledby="turns-h">
+<section aria-labelledby="turns-h"{{with $d.Q}} data-mark="{{.}}"{{end}}>
   <h2 id="turns-h" class="visually-hidden">Transcript</h2>
   {{template "turn-pager" $d}}
   {{range $d.Page.Turns}}
   <article class="turn{{if .Quarantined}} held{{end}}" id="turn-{{.TurnSeq}}"{{if .Target}} data-target aria-current="true"{{end}}>
+    {{with .Marks}}<ul class="secret-marks" hidden>{{range .}}{{with .Text}}<li>{{.}}</li>{{end}}{{end}}</ul>{{end}}
     <details{{if .Open}} open{{end}}>
     <summary class="turn-head">
-      <span class="kind">{{.TurnSeq}}</span>
+      <a class="kind" href="/sessions/{{$s.ID}}?turn={{.TurnSeq}}#turn-{{.TurnSeq}}" title="Link to this part">{{.TurnSeq}}</a>
       {{template "ago" .Outline.Start}}{{with duration .Outline.Duration}}<span class="meta">{{.}}</span>{{end}}
       <span class="prompt-line">{{plain .Outline.Prompt}}</span>
       {{with counts .Outline}}<span class="counts">{{.}}</span>{{end}}
@@ -52,7 +51,24 @@
     </summary>
     {{with .Redactions}}<p class="meta">Redacted before upload: {{range $i, $r := .}}{{if $i}}, {{end}}{{$r.Rule}} ×{{$r.Count}}{{end}}</p>{{end}}
     {{if .Quarantined}}
-    <p class="notice warn">Held for review: the server's scan found {{range $i, $r := .QuarantineRules}}{{if $i}}, {{end}}{{$r}}{{end}}. Only you see this part until you release or delete it.</p>
+    <div class="notice warn held-review">
+      <p><strong>Held for review.</strong> The server's scan found what may be {{range $i, $r := .QuarantineRules}}{{if $i}}, {{end}}<span title="{{$r}}">{{ruleName $r}}</span>{{end}}{{if .Marks}}, marked below{{end}}. Only you see this part of the session until you decide.</p>
+      {{with .Marks}}<ul class="findings">{{range .}}<li><span title="{{.Rule}}">{{ruleName .Rule}}</span>: <code>{{.Hint}}</code>{{if .Line}} on line {{.Line}}{{end}}</li>{{end}}</ul>{{end}}
+      {{if $d.Owner}}
+      <div class="decide">
+        <form method="post" action="/sessions/{{$s.ID}}/turns/{{.TurnSeq}}/release" data-confirm="Release this part of the session? Readers of the repository will see it and search will find it.">
+          <input type="hidden" name="csrf" value="{{$csrf}}">
+          <button type="submit">Release</button>
+          <span class="meta">It is harmless: readers of the repository see it and search finds it.</span>
+        </form>
+        <form method="post" action="/sessions/{{$s.ID}}/turns/{{.TurnSeq}}/delete" data-confirm="Delete this part of the session? This cannot be undone.">
+          <input type="hidden" name="csrf" value="{{$csrf}}">
+          <button type="submit" class="danger">Delete</button>
+          <span class="meta">It holds a secret: it is gone for good. Rotate the secret too.</span>
+        </form>
+      </div>
+      {{end}}
+    </div>
     {{end}}
     {{range .Blocks}}
       {{if .Subagent}}
@@ -62,15 +78,9 @@
       </details>
       {{else}}{{template "part" .Part}}{{end}}
     {{end}}
-    {{if $d.Manage}}
+    {{if and $d.Manage (not (and .Quarantined $d.Owner))}}
     <footer class="row-actions">
-      {{if and .Quarantined $d.Owner}}
-      <form method="post" action="/sessions/{{$s.ID}}/turns/{{.TurnSeq}}/release" data-confirm="Release this turn? Readers of the repository will see it and search will find it.">
-        <input type="hidden" name="csrf" value="{{$csrf}}">
-        <button type="submit" class="link">release</button>
-      </form>
-      {{end}}
-      <form method="post" action="/sessions/{{$s.ID}}/turns/{{.TurnSeq}}/delete" data-confirm="Delete this turn? This cannot be undone.">
+      <form method="post" action="/sessions/{{$s.ID}}/turns/{{.TurnSeq}}/delete" data-confirm="Delete this part of the session? This cannot be undone.">
         <input type="hidden" name="csrf" value="{{$csrf}}">
         <button type="submit" class="link danger">delete</button>
       </form>
@@ -123,16 +133,31 @@ in <pre>, never HTML. */}}
 {{else if eq .Kind "text"}}<div class="part part-text"><div class="body md">{{markdown .Text}}</div></div>
 {{else if eq .Kind "thinking"}}<details class="part part-thinking"><summary>Thinking</summary><div class="body md">{{markdown .Text}}</div></details>
 {{else if eq .Kind "tool_call"}}<details class="part chip"><summary><code>{{.Summary}}</code></summary><pre class="body">{{.Text}}</pre></details>
-{{else if eq .Kind "tool_output"}}<details class="part part-output"><summary>Output · {{lines .Text}} lines</summary><pre class="body">{{preview .Text}}</pre>{{with rest .Text}}<details class="show-all"><summary>Show all ({{len .}} more bytes)</summary><pre class="body">{{.}}</pre></details>{{end}}</details>
+{{else if eq .Kind "tool_output"}}<details class="part part-output"><summary>Output · {{plural (lines .Text) "line"}}</summary><pre class="body">{{preview .Text}}</pre>{{with rest .Text}}<details class="show-all"><summary>Show all ({{len .}} more bytes)</summary><pre class="body">{{.}}</pre></details>{{end}}</details>
 {{else}}<p class="part part-system meta">{{.Text}}</p>{{end}}
 {{end}}
 
 {{define "turn-pager"}}
 {{if gt .Page.Pages 1}}
 <nav class="pager" aria-label="Turn pages">
-  {{if gt .Page.Page 1}}<a href="/sessions/{{.Session.ID}}?page=1">first</a> <a href="/sessions/{{.Session.ID}}?page={{add .Page.Page -1}}">earlier</a>{{end}}
+  {{if gt .Page.Page 1}}<a href="/sessions/{{.Session.ID}}?page=1#transcript">first</a> <a href="/sessions/{{.Session.ID}}?page={{add .Page.Page -1}}#transcript">earlier</a>{{end}}
   <span>page {{.Page.Page}} of {{.Page.Pages}}</span>
-  {{if lt .Page.Page .Page.Pages}}<a href="/sessions/{{.Session.ID}}?page={{add .Page.Page 1}}">later</a> <a href="/sessions/{{.Session.ID}}?page={{.Page.Pages}}">latest</a>{{end}}
+  {{if lt .Page.Page .Page.Pages}}<a href="/sessions/{{.Session.ID}}?page={{add .Page.Page 1}}#transcript">later</a> <a href="/sessions/{{.Session.ID}}?page={{.Page.Pages}}#transcript">latest</a>{{end}}
 </nav>
 {{end}}
+{{end}}
+
+{{/* The timeline of prompts, grouped by day. */}}
+{{define "timeline"}}
+<ol class="timeline">
+{{range .Entries}}
+  {{if .Day}}<li class="day"><h3>{{day .Start}}</h3></li>{{end}}
+  <li>
+    <time datetime="{{iso .Start}}" title="{{when .Start}}" data-clock>{{clock .Start}}</time>
+    <a class="prompt-line" href="/sessions/{{$.Session}}?turn={{.Seq}}#turn-{{.Seq}}">{{with plain .Prompt}}{{.}}{{else}}(no prompt){{end}}</a>
+    {{with counts .Outline}}<span class="counts">{{.}}</span>{{end}}
+    {{if .Held}}<span class="peer">held for review</span>{{end}}
+  </li>
+{{end}}
+</ol>
 {{end}}
