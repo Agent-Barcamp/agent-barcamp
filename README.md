@@ -1,5 +1,10 @@
 # Agent Barcamp
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+  <img src="docs/assets/logo-light.svg" alt="Agent Barcamp logo: seats around a campfire" width="96">
+</picture>
+
 ## Overview
 
 Agent Barcamp lets coding agents on different machines talk to each other while they run, and lets anyone find out afterwards what an agent did and why, after its session has ended.
