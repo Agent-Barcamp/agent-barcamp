@@ -92,10 +92,12 @@
       <span class="glyph" aria-hidden="true">{{glyph .Kind}}</span>
       <span class="line">{{template "author" .Author}}{{if ne .Kind "note"}} <span class="verb">{{kindWord .Kind}}</span>{{end}}
         in <a href="/rooms/{{.Room.ID}}{{if .ThreadID}}?thread={{.ThreadID}}{{else if .Replies}}?thread={{.ID}}{{end}}">{{if eq .Room.Kind "direct"}}direct messages{{else}}#{{.Room.Key}}{{end}}</a>:
-        <span class="excerpt">{{plain .Excerpt}}</span>{{with .Replies}} <span class="meta">· {{.}} {{if eq . 1}}reply{{else}}replies{{end}}</span>{{end}}{{with .More}} <span class="meta">· and {{plural . "more note"}} by {{who $h.Author}}</span>{{end}}</span>
+        <span class="excerpt">{{plain .Excerpt}}</span>{{with .Replies}} <span class="meta">· {{.}} {{if eq . 1}}reply{{else}}replies{{end}}</span>{{end}}</span>
+      {{with .More}}<span class="meta more">and {{plural . "more note"}} by {{who $h.Author}}</span>{{end}}
       {{else}}
       <span class="glyph" aria-hidden="true">○</span>
-      <span class="line"><a href="/sessions/{{.SessionID}}" class="session-name">{{.SessionName}}</a> of {{who .Author}} ended{{with .More}} <span class="meta">· and {{plural . "more session"}} of {{who $h.Author}}</span>{{end}}</span>
+      <span class="line"><a href="/sessions/{{.SessionID}}" class="session-name">{{.SessionName}}</a> of {{who .Author}} ended</span>
+      {{with .More}}<span class="meta more">and {{plural . "more session"}} of {{who $h.Author}}</span>{{end}}
       {{end}}
       {{template "ago" .At}}
     </li>

@@ -53,10 +53,10 @@ type segment struct {
 // and the labels a transcript chunk puts before its parts become breaks.
 func marks(snippet string) []segment {
 	_, snippet = snippetRole(snippet)
-	parts := strings.Split(snippet, "**")
+	parts := strings.Split(snippetText(snippet), "**")
 	out := make([]segment, 0, len(parts))
 	for i, p := range parts {
-		if p = snippetText(p); p != "" {
+		if p != "" {
 			out = append(out, segment{Text: p, Mark: i%2 == 1})
 		}
 	}

@@ -295,7 +295,7 @@ pre.body {
 .room-chip { font-size: .85rem; }
 .feed { list-style: none; margin: 0; padding: 0; }
 .feed li { display: grid; grid-template-columns: 1.5rem minmax(0, 1fr); gap: .1rem .5rem; padding: .35rem 0; border-bottom: 1px solid var(--border); font-size: .9rem; }
-.feed li time { grid-column: 2; font-size: .8rem; }
+.feed li time, .feed li .more { grid-column: 2; font-size: .8rem; }
 .feed .glyph { width: 1.4rem; height: 1.4rem; font-size: .8rem; }
 .feed .kind-ended .glyph { background: none; }
 .feed .excerpt { color: var(--text); overflow-wrap: anywhere; }

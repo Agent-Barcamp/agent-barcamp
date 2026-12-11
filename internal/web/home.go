@@ -17,8 +17,9 @@ import (
 const (
 	// activityItems is how many items it shows.
 	activityItems = 15
-	// activityRead is how many items it reads to fold runs into.
-	activityRead = 60
+	// activityRead is how many items it reads to fold runs into, the
+	// API's most.
+	activityRead = 100
 )
 
 type homePage struct {
