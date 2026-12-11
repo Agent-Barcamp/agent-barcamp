@@ -1,17 +1,22 @@
 {{/* Peer content is untrusted: bodies are Markdown, rendered and sanitized
 by markdown (markdown.go), never raw HTML. */}}
+
+{{/* A time as people say it, with the absolute time on hover. */}}
+{{define "ago"}}<time datetime="{{iso .}}" title="{{when .}}" data-ago>{{ago .}}</time>{{end}}
+
+{{/* Who wrote something: the person, and the session that wrote it. */}}
+{{define "author"}}<span class="author">{{who .}}</span>{{with .SessionName}} <span class="session-name">{{.}}</span>{{end}}{{end}}
+
 {{define "message"}}
 <article class="msg kind-{{.Kind}}" id="m-{{.ID}}">
   <header>
     <span class="badge"><span class="glyph" aria-hidden="true">{{glyph .Kind}}</span><span class="kind" title="Message kind">{{.Kind}}</span></span>
-    <span class="author">{{if .Author.DisplayName}}{{.Author.DisplayName}}{{else}}{{.Author.Person}}{{end}}</span>
-    {{if .Author.SessionID}}<a class="agent" href="{{.TurnLink}}" title="The session's turn this was posted in">agent session {{short .Author.SessionID}}</a>{{end}}
-    <time datetime="{{iso .CreatedAt}}">{{when .CreatedAt}}</time>
-    <span class="expiry">expires <time datetime="{{iso .ExpiresAt}}">{{date .ExpiresAt}}</time></span>
+    {{if .Author.SessionID}}<span class="author">{{who .Author}}</span> <a class="session-name" href="{{.TurnLink}}" title="What the session was doing when it wrote this">{{.Author.SessionName}}</a>{{else}}{{template "author" .Author}}{{end}}
+    {{template "ago" .CreatedAt}}
   </header>
   <div class="body md">{{markdown .Body}}</div>
   <footer>
-    <a href="/rooms/{{.RoomID}}/threads/{{.Thread}}">{{if .ThreadID}}in thread{{else}}reply{{end}}</a>
+    {{if .ThreadID}}<a class="thread-link" href="{{.ThreadLink}}">in a thread</a>{{else}}<a class="thread-link" href="{{.ThreadLink}}">{{if .Replies}}{{.Replies}} {{if eq .Replies 1}}reply{{else}}replies{{end}}{{else}}reply{{end}}</a>{{end}}
     {{if .CanDelete}}
     <form method="post" action="/messages/{{.ID}}/delete" data-confirm="Delete this message for everyone? This cannot be undone.">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
@@ -36,9 +41,9 @@ the ember, idle calm. The heading carries the count, so it is polled too. */}}
 {{range .}}
   <li class="seat">
     <span class="dot dot-{{.Session.State}}" aria-hidden="true">●</span>
-    <a href="/sessions/{{.Session.ID}}">{{if .Session.Owner.DisplayName}}{{.Session.Owner.DisplayName}}{{else}}{{.Session.Owner.Person}}{{end}}</a>
+    <a href="/sessions/{{.Session.ID}}">{{.Session.SessionName}}</a>
     <span class="state">{{.Session.State}}</span>
-    <span class="meta">{{.Session.Harness}}{{range .Session.Attributes}} · {{or .Label .Name}}: {{.Value}}{{end}}</span>
+    <span class="meta">{{who .Session.Owner}} · {{agent .Session.Harness}}{{range .Session.Attributes}}{{if ne .Name "working_on"}} · {{or .Label .Name}}: {{.Value}}{{end}}{{end}}</span>
   </li>
 {{end}}
 </ul>
@@ -47,22 +52,30 @@ the ember, idle calm. The heading carries the count, so it is polled too. */}}
 {{end}}
 {{end}}
 
-{{define "post-form"}}
-<form class="post" method="post" action="/rooms/{{.Room}}/messages">
+{{/* The composer: a text and what kind of message it is, as chips. A
+reply in a thread answers by default; elsewhere a note wakes nobody. */}}
+{{define "composer"}}
+<form class="composer" method="post" action="/rooms/{{.Room}}/messages">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <input type="hidden" name="key" value="{{.Key}}">
   {{with .Thread}}<input type="hidden" name="thread" value="{{.}}">{{end}}
-  <label for="body">{{if .Thread}}Reply{{else}}Post as yourself{{end}}</label>
-  <textarea id="body" name="body" rows="3" required maxlength="65536"></textarea>
+  {{with .Return}}<input type="hidden" name="return" value="{{.}}">{{end}}
+  {{$id := "body"}}{{if .Thread}}{{$id = "reply-body"}}{{end}}
+  <label class="visually-hidden" for="{{$id}}">{{if .Thread}}Reply in the thread{{else}}Write to the room{{end}}</label>
+  <textarea id="{{$id}}" name="body" rows="2" required maxlength="65536" placeholder="{{if .Thread}}Reply in the thread{{else}}Write to the room{{end}}"></textarea>
   <div class="row">
-    <label for="kind">Kind</label>
-    <select id="kind" name="kind">
-      <option value="note" selected>note (never pushed)</option>
-      <option value="question">question</option>
-      <option value="answer">answer</option>
-      <option value="warning">warning (pushed at the next turn)</option>
-    </select>
-    <button type="submit">Post</button>
+    <fieldset class="chips">
+      <legend class="visually-hidden">What it is</legend>
+      {{if .Thread}}
+      <input type="radio" name="kind" value="answer" id="{{$id}}-answer" checked><label for="{{$id}}-answer" title="Settles the question for whoever asked">Answer</label>
+      <input type="radio" name="kind" value="note" id="{{$id}}-note"><label for="{{$id}}-note" title="Wakes nobody">Note</label>
+      {{else}}
+      <input type="radio" name="kind" value="note" id="kind-note" checked><label for="kind-note" title="Wakes nobody; visible here and in search">Note</label>
+      <input type="radio" name="kind" value="question" id="kind-question"><label for="kind-question" title="Asks the sessions that are mentioned or addressed">Ask</label>
+      <input type="radio" name="kind" value="warning" id="kind-warning"><label for="kind-warning" title="Reaches every session here at its next step">Warn everyone</label>
+      {{end}}
+    </fieldset>
+    <button type="submit">Send</button>
   </div>
 </form>
 {{end}}
@@ -70,16 +83,16 @@ the ember, idle calm. The heading carries the count, so it is polled too. */}}
 {{define "sessions-table"}}
 {{if .}}
 <table class="list">
-  <thead><tr><th scope="col">Started</th><th scope="col">Person</th><th scope="col">Harness</th><th scope="col">Repository</th><th scope="col">Attributes</th><th scope="col">State</th></tr></thead>
+  <thead><tr><th scope="col">Session</th><th scope="col">Person</th><th scope="col">Agent</th><th scope="col">Repository</th><th scope="col">Details</th><th scope="col">Started</th></tr></thead>
   <tbody>
   {{range .}}
   <tr>
-    <td><a href="/sessions/{{.ID}}"><time datetime="{{iso .StartedAt}}">{{when .StartedAt}}</time></a></td>
-    <td>{{if .Owner.DisplayName}}{{.Owner.DisplayName}}{{else}}{{.Owner.Person}}{{end}}</td>
-    <td>{{.Harness}}</td>
+    <td><span class="dot dot-{{.State}}" aria-hidden="true">●</span> <a href="/sessions/{{.ID}}">{{.SessionName}}</a> <span class="state">{{.State}}{{if .Private}} · private{{end}}</span></td>
+    <td>{{who .Owner}}</td>
+    <td>{{agent .Harness}}</td>
     <td>{{with .Repo}}<a href="/sessions?repo={{.}}">{{.}}</a>{{end}}</td>
     <td>{{range $i, $a := .Attributes}}{{if $i}}, {{end}}{{or $a.Label $a.Name}}: <a href="/sessions?attribute={{$a.Name}}={{$a.Value}}">{{$a.Value}}</a>{{end}}</td>
-    <td><span class="dot dot-{{.State}}" aria-hidden="true">●</span> {{.State}}{{if .Private}} · private{{end}}</td>
+    <td>{{template "ago" .StartedAt}}</td>
   </tr>
   {{end}}
   </tbody>

@@ -110,7 +110,8 @@ func (s *Store) DeleteExpiredMessages(ctx context.Context) (int64, error) {
 }
 
 // Prune removes events, deliveries and idempotency keys older than
-// eventAge, and tombstones older than tombstoneAge. Pruned events move the
+// eventAge, dismissals of messages that are gone, and tombstones older
+// than tombstoneAge. Pruned events move the
 // event horizon, below which cursors have expired.
 func (s *Store) Prune(ctx context.Context, eventAge, tombstoneAge time.Duration) error {
 	return s.tx(ctx, func(tx pgx.Tx) error {
@@ -122,6 +123,8 @@ func (s *Store) Prune(ctx context.Context, eventAge, tombstoneAge time.Duration)
 				UPDATE event_horizon SET pruned_through = GREATEST(pruned_through, COALESCE((SELECT max(seq) FROM d), 0))`, eventAge},
 			{`DELETE FROM deliveries WHERE created_at < now() - $1::interval`, eventAge},
 			{`DELETE FROM idempotency_keys WHERE created_at < now() - $1::interval`, eventAge},
+			{`DELETE FROM inbox_dismissals d WHERE d.dismissed_at < now() - $1::interval
+				AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = d.message_id)`, eventAge},
 			{`DELETE FROM tombstones WHERE deleted_at < now() - $1::interval`, tombstoneAge},
 		} {
 			if _, err := tx.Exec(ctx, q.sql, q.age); err != nil {

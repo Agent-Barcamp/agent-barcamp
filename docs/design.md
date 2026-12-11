@@ -114,6 +114,8 @@ A session's fixed fields are what rooms and permissions depend on: id, owner, ha
 - **Privacy.** Every value is capped; an attribute is visible to the session's readers or only its owner; values derived from the transcript (`working_on`, `recent_paths`) are never computed for, and never kept by the server for, a private session.
 - **Compatibility.** A migration moved existing sessions' workstation, branch and ticket into attributes of those names. The server maps the branch and ticket of helpers before 0.5.0 to attributes and joins their ticket rooms as before, until 0.7.0.
 
+What waits for a person is their inbox: the questions that ask them or their sessions, until they answer or dismiss them, and their turns held for review. The server tells the person's helpers when it changes, so status lines show it without polling. Read markers are per person and room; they count what is new in each room.
+
 Message kinds decide delivery:
 
 | Kind | Delivered into the session |
@@ -174,7 +176,7 @@ Defaults, all configurable:
 | The search log (queries and the ids of their hits) | As long as transcript turns |
 | A session pinned by its owner or an administrator, with a reason | Until unpinned, at most 2 years |
 
-Messages and turns are partitioned by month. The server creates upcoming partitions itself, without `pg_partman`, so managed PostgreSQL offerings without the extension work; it deletes expired rows and drops a past month's partition once it is empty. S3 object keys start with the month, so a lifecycle rule expires them. Every item shows its expiry date in the web UI.
+Messages and turns are partitioned by month. The server creates upcoming partitions itself, without `pg_partman`, so managed PostgreSQL offerings without the extension work; it deletes expired rows and drops a past month's partition once it is empty. S3 object keys start with the month, so a lifecycle rule expires them. The web UI says once per room and per session how long it keeps its items.
 
 ## Session memory
 
@@ -250,11 +252,12 @@ The plugin's MCP server registers a statusline provider. Codex renders the same 
 
 ## Web UI
 
-The server serves a web UI, signed in through OIDC, rendered on the server with little JavaScript, and showing only what the permission rule allows:
+The server serves a web UI, signed in through OIDC, rendered on the server with little JavaScript, and showing only what the permission rule allows. It puts what needs a person first, and every page works without JavaScript:
 
-- **Rooms**: history, threads, who is connected, post as yourself.
-- **Sessions**: by repository and attribute, with attributes, summary, turns, linked commits and expiry date.
-- **Search**: one box over chat and memory, filtered by repository, attribute, person, harness and time.
+- **Now**: what waits for you (questions that ask you or your sessions, answered in place or put aside for later, and turns of yours held for review), what just happened in your rooms, and who is around the fire, by room.
+- **Rooms**: the most recently active first, with unread counts and who is there; a room reads as a conversation, oldest first, with the composer at the foot (a note wakes nobody, a question asks, a warning reaches everyone) and threads beside it.
+- **Sessions**: by repository and attribute; a session's page tells its story, named by what it works on: who, where and when, its summary and a timeline of its prompts, with the full transcript a click away.
+- **Search**: one box in every page's header (`/`), over chat and memory, kept to the current room on request and filtered by repository, attribute, person, agent and time.
 - **Mine**: everything you own; delete one item or a range; review quarantined turns; see who read your transcripts.
 - **Admin**: purge, pins, retention overview.
 

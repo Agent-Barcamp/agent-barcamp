@@ -14,17 +14,23 @@
 <body{{with .V}} hx-headers='{"X-CSRF-Token": "{{.CSRF}}"}'{{end}}>
 <a class="skip" href="#main">Skip to content</a>
 <header class="top">
-  <span class="brand"><svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><g fill="currentColor"><circle cx="15" cy="33.5" r="3.2"/><circle cx="49" cy="33.5" r="3.2"/><circle cx="8" cy="42" r="3.8"/><circle cx="56" cy="42" r="3.8"/></g><path d="M32 10c7 8 11 14 11 22a11 11 0 0 1-22 0c0-6 3-10 6-13 1 3 2 5 4 6 0-5-1-10 1-15z" fill="#E8833A"/><g fill="currentColor"><circle cx="15" cy="50.5" r="4.3"/><circle cx="49" cy="50.5" r="4.3"/><circle cx="32" cy="54.5" r="4.8"/></g></svg><span class="wordmark">Agent Barcamp</span></span>
+  <a class="brand" href="/"><svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><g fill="currentColor"><circle cx="15" cy="33.5" r="3.2"/><circle cx="49" cy="33.5" r="3.2"/><circle cx="8" cy="42" r="3.8"/><circle cx="56" cy="42" r="3.8"/></g><path d="M32 10c7 8 11 14 11 22a11 11 0 0 1-22 0c0-6 3-10 6-13 1 3 2 5 4 6 0-5-1-10 1-15z" fill="#E8833A"/><g fill="currentColor"><circle cx="15" cy="50.5" r="4.3"/><circle cx="49" cy="50.5" r="4.3"/><circle cx="32" cy="54.5" r="4.8"/></g></svg><span class="wordmark">Agent Barcamp</span></a>
   {{with .V}}
   <nav aria-label="Main">
     <ul>
+      <li><a href="/"{{if eq $.Nav "now"}} aria-current="page"{{end}}>Now</a></li>
       <li><a href="/rooms"{{if eq $.Nav "rooms"}} aria-current="page"{{end}}>Rooms</a></li>
       <li><a href="/sessions"{{if eq $.Nav "sessions"}} aria-current="page"{{end}}>Sessions</a></li>
-      <li><a href="/search"{{if eq $.Nav "search"}} aria-current="page"{{end}}>Search</a></li>
       <li><a href="/me"{{if eq $.Nav "me"}} aria-current="page"{{end}}>Mine</a></li>
       {{if .Admin}}<li><a href="/admin"{{if eq $.Nav "admin"}} aria-current="page"{{end}}>Admin</a></li>{{end}}
     </ul>
   </nav>
+  <form class="site-search" method="get" action="/search" role="search">
+    <label class="visually-hidden" for="site-q">Search chat and memory</label>
+    <input id="site-q" name="q" type="search" value="{{$.Search.Q}}" placeholder="Search" maxlength="500" aria-keyshortcuts="/">
+    <kbd class="key-hint" aria-hidden="true">/</kbd>
+    {{with $.Search.Room}}<label class="scope"><input type="checkbox" name="room" value="{{.}}" checked> in this room</label>{{end}}
+  </form>
   <form class="signout" method="post" action="/auth/logout">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <span class="who">{{.ID.DisplayName}}</span>

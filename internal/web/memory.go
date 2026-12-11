@@ -1,6 +1,7 @@
 package web
 
 import (
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -63,14 +64,27 @@ type sessionPage struct {
 	// its turns and summary.
 	Transcript bool
 	// Index outlines every turn; the page renders the turns of one page.
-	Index   []transcript.Outline
+	Index   []indexEntry
 	Page    turnPage
 	Summary *api.Summary
 	Pin     *api.Pin
-	// Owner may release quarantined turns; Manage (owner or
-	// administrator) may delete, pin and purge.
+	// Owner may release held turns; Manage (owner or administrator) may
+	// delete, pin and purge.
 	Owner  bool
 	Manage bool
+	// Totals adds up the turns' outlines.
+	Totals transcript.Outline
+	// KeptDays is how long the transcript is kept, 0 when unknown.
+	KeptDays int
+	// Open opens the transcript, for a link to one of its turns.
+	Open bool
+}
+
+// indexEntry is a turn in the session's timeline; Held is set while the
+// server's scan holds it for review.
+type indexEntry struct {
+	transcript.Outline
+	Held bool
 }
 
 // pageTarget is the turn a session page link names: ?turn=, or the turn
@@ -115,11 +129,21 @@ func (w *Web) handleSession(rw http.ResponseWriter, r *http.Request, v *viewer) 
 		return
 	}
 	for _, t := range turns {
-		p.Index = append(p.Index, transcript.OutlineOf(t))
+		o := transcript.OutlineOf(t)
+		p.Index = append(p.Index, indexEntry{Outline: o, Held: t.Quarantined})
+		p.Totals.ToolCalls += o.ToolCalls
+		p.Totals.EditedFiles += o.EditedFiles
+		p.Totals.MessagesPosted += o.MessagesPosted
+		p.Totals.Subagents += o.Subagents
+	}
+	if len(turns) > 0 {
+		p.KeptDays = int(math.Round(turns[0].ExpiresAt.Sub(turns[0].CreatedAt).Hours() / 24))
 	}
 	q := r.URL.Query()
 	page, _ := strconv.Atoi(q.Get("page"))
-	p.Page = pageOf(turns, pageTarget(q, turns), page)
+	target := pageTarget(q, turns)
+	p.Page = pageOf(turns, target, page)
+	p.Open = target != 0 || q.Get("page") != ""
 	if p.Transcript {
 		var s api.Summary
 		ok, err := optional(c.do(ctx, "GET", base+"/summary", nil, nil, &s))
@@ -140,7 +164,7 @@ func (w *Web) handleSession(rw http.ResponseWriter, r *http.Request, v *viewer) 
 	if ok {
 		p.Pin = &pin
 	}
-	w.render(rw, r, http.StatusOK, "session", "Session "+p.Session.ID[:min(8, len(p.Session.ID))], "sessions", v, p)
+	w.render(rw, r, http.StatusOK, "session", p.Session.SessionName, "sessions", v, p)
 }
 
 // sessionAction runs one API call on a session's memory and goes back to
@@ -204,20 +228,34 @@ func (w *Web) handlePurgeSession(rw http.ResponseWriter, r *http.Request, v *vie
 type searchPage struct {
 	// Attribute filters by one attribute of the writing session, name=value.
 	Q, Repo, Attribute, Person, Harness, Since, Until string
-	Searched                                          bool
-	Hits                                              []api.SearchHit
+	// Room keeps the search to one room, named RoomName.
+	Room, RoomName string
+	Searched       bool
+	Hits           []api.SearchHit
+	// Filtered is set when a filter other than the room is set.
+	Filtered bool
 }
 
 func (w *Web) handleSearch(rw http.ResponseWriter, r *http.Request, v *viewer) {
 	q := r.URL.Query()
 	p := searchPage{Q: q.Get("q"), Repo: q.Get("repo"), Attribute: q.Get("attribute"), Person: q.Get("person"),
-		Harness: q.Get("harness"), Since: q.Get("since"), Until: q.Get("until")}
+		Harness: q.Get("harness"), Since: q.Get("since"), Until: q.Get("until"), Room: q.Get("room")}
+	p.Filtered = p.Repo != "" || p.Attribute != "" || p.Person != "" || p.Harness != "" || p.Since != "" || p.Until != ""
+	if p.Room != "" {
+		var room api.Room
+		if err := w.api(v).do(r.Context(), "GET", "/api/v1/rooms/"+url.PathEscape(p.Room), nil, nil, &room); err != nil {
+			w.fail(rw, r, v, err)
+			return
+		}
+		p.RoomName = roomTitle(room)
+	}
+	box := searchBox{Q: p.Q, Room: p.Room, RoomName: p.RoomName}
 	if strings.TrimSpace(p.Q) == "" {
-		w.render(rw, r, http.StatusOK, "search", "Search", "search", v, p)
+		w.renderPage(rw, r, http.StatusOK, "search", page{Title: "Search", Nav: "search", V: v, Search: box, Data: p})
 		return
 	}
 	aq := url.Values{"q": {p.Q}, "limit": {"50"}}
-	setNonEmpty(aq, "repo", p.Repo, "attribute", p.Attribute, "person", p.Person, "harness", p.Harness)
+	setNonEmpty(aq, "repo", p.Repo, "attribute", p.Attribute, "person", p.Person, "harness", p.Harness, "room", p.Room)
 	// Date inputs give days; until includes its whole day.
 	for k, val := range map[string]string{"since": p.Since, "until": p.Until} {
 		if val == "" {
@@ -238,7 +276,7 @@ func (w *Web) handleSearch(rw http.ResponseWriter, r *http.Request, v *viewer) {
 		w.fail(rw, r, v, err)
 		return
 	}
-	w.render(rw, r, http.StatusOK, "search", "Search", "search", v, p)
+	w.renderPage(rw, r, http.StatusOK, "search", page{Title: "Search", Nav: "search", V: v, Search: box, Data: p})
 }
 
 type mePage struct {

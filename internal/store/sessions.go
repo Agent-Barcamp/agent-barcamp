@@ -27,14 +27,26 @@ const sessionColumns = `s.id, s.person, s.display_name, s.workstation_id, s.harn
 
 const sessionFrom = ` FROM sessions s`
 
-func scanSession(row pgx.Row) (Session, error) {
-	var s Session
-	err := row.Scan(&s.ID, &s.Owner.Person, &s.Owner.DisplayName, &s.WorkstationID,
+// sessionFields are the scan targets of sessionColumns.
+func sessionFields(s *Session) []any {
+	return []any{&s.ID, &s.Owner.Person, &s.Owner.DisplayName, &s.WorkstationID,
 		&s.Harness, &s.HarnessSessionID, &s.Repo, &s.Attributes, &s.State, &s.Private,
-		&s.StartedAt, &s.EndedAt, &s.LastSeen)
+		&s.StartedAt, &s.EndedAt, &s.LastSeen}
+}
+
+// finish completes a scanned session: its attributes are never nil, and
+// its name is the one its owner sees.
+func (s *Session) finish() {
 	if s.Attributes == nil {
 		s.Attributes = []api.Attribute{}
 	}
+	s.SessionName = api.SessionName(s.Attributes, s.ID)
+}
+
+func scanSession(row pgx.Row) (Session, error) {
+	var s Session
+	err := row.Scan(sessionFields(&s)...)
+	s.finish()
 	return s, notFound(err)
 }
 
@@ -45,6 +57,25 @@ func getSession(ctx context.Context, q querier, id string) (Session, error) {
 // GetSession returns a session.
 func (s *Store) GetSession(ctx context.Context, id string) (Session, error) {
 	return getSession(ctx, s.pool, id)
+}
+
+// SessionNames returns the names of sessions as their readers see them,
+// from the attributes visible to readers (api.SessionName).
+func (s *Store) SessionNames(ctx context.Context, ids []string) (map[string]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id, attributes FROM sessions WHERE id = ANY($1::uuid[])`, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	var (
+		id    string
+		attrs []api.Attribute
+	)
+	_, err = pgx.ForEachRow(rows, []any{&id, &attrs}, func() error {
+		out[id] = api.SessionName(api.ReaderAttributes(attrs), id)
+		return nil
+	})
+	return out, err
 }
 
 // NewSession is a session to register. Its attributes are normalised
@@ -174,6 +205,7 @@ func (s *Store) EndSession(ctx context.Context, id string) (Session, error) {
 func (s *Store) presenceEvent(ctx context.Context, tx pgx.Tx, sess Session) error {
 	p := sess.Presence()
 	p.Session.Attributes = api.ReaderAttributes(p.Session.Attributes)
+	p.Session.SessionName = api.SessionName(p.Session.Attributes, p.Session.ID)
 	_, err := s.insertEvent(ctx, tx, api.Event{Type: api.EventPresenceChanged, SessionID: sess.ID, Presence: &p},
 		eventRef{SessionID: sess.ID})
 	return err

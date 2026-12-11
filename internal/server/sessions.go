@@ -196,6 +196,7 @@ func visibleSession(id auth.Identity, sess store.Session) api.Session {
 	out := sess.Session
 	if !id.Owns(out.Owner.Person) {
 		out.Attributes = api.ReaderAttributes(out.Attributes)
+		out.SessionName = api.SessionName(out.Attributes, out.ID)
 	}
 	return out
 }

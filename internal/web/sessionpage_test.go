@@ -53,7 +53,7 @@ func TestSessionPageStructure(t *testing.T) {
 	_, body, _ := bob.get("/sessions/" + sess.ID)
 
 	for _, want := range []string{
-		`aria-labelledby="index-h"`,
+		`aria-labelledby="timeline-h"`,
 		`href="/sessions/` + sess.ID + `?turn=2#turn-2"`,
 		"move the queue to the new broker",
 		"1 tool call", "1 file", "1 subagent",

@@ -10,35 +10,18 @@ import (
 	"github.com/Agent-Barcamp/agent-barcamp/internal/store"
 )
 
+// handleListRooms lists the rooms the caller may read, with what they have
+// not read, the most recently active first.
 func (s *Server) handleListRooms(w http.ResponseWriter, r *http.Request, id auth.Identity) {
-	all, err := s.Store.ListRooms(r.Context(), id.Person)
+	readable, err := s.readableRooms(r.Context(), id)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	rd := s.reader(r.Context(), id)
-	var repos []string
-	for _, room := range all {
-		if room.Kind == api.RoomRepo {
-			repos = append(repos, room.Key)
-		}
-	}
-	if err := rd.prefetch(repos); err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	var readable []store.Room
-	for _, room := range all {
-		ok, err := rd.room(room)
-		if err != nil {
-			s.fail(w, r, err)
-			return
-		}
-		if ok {
-			readable = append(readable, room)
-		}
-	}
 	rooms, err := s.withOnline(r.Context(), readable)
+	if err == nil {
+		err = s.withActivity(r.Context(), id, rooms)
+	}
 	if err != nil {
 		s.fail(w, r, err)
 		return

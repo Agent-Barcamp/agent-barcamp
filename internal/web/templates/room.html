@@ -1,21 +1,30 @@
 {{define "content"}}
 {{$d := .Data}}
-<h1><span class="room-kind">{{$d.Room.Kind}}</span> <span class="hash" aria-hidden="true">#</span>{{if $d.Room.Title}}{{$d.Room.Title}}{{else}}{{$d.Room.Key}}{{end}}</h1>
-{{if $d.Room.ClosedAt}}<p class="notice">This room closed on <time datetime="{{iso $d.Room.ClosedAt}}">{{date $d.Room.ClosedAt}}</time>.</p>{{end}}
-<div class="room">
-  <section class="history" aria-labelledby="history-h">
-    <h2 id="history-h">History</h2>
-    {{if and $d.Newest (not $d.Room.ClosedAt)}}{{template "post-form" (postctx $d.Room.ID $.V.CSRF $d.PostKey "")}}{{end}}
-    {{range $d.Messages}}{{template "message" (msgctx . $.V.CSRF $d.Return)}}{{else}}<p class="empty">No messages.</p>{{end}}
-    <nav class="pager" aria-label="History pages">
-      {{if not $d.Newest}}<a href="/rooms/{{$d.Room.ID}}">Newest</a>{{end}}
-      {{with $d.Older}}<a href="/rooms/{{$d.Room.ID}}?before={{.}}">Older messages</a>{{end}}
-    </nav>
+<header class="room-head">
+  <h1><span class="hash" aria-hidden="true">#</span>{{if $d.Room.Title}}{{$d.Room.Title}}{{else}}{{room $d.Room.Kind $d.Room.Key}}{{end}} <span class="room-kind">{{$d.Room.Kind}}</span></h1>
+  <p class="meta">{{if $d.Room.ClosedAt}}This room closed {{template "ago" $d.Room.ClosedAt}}. {{end}}{{with $d.KeptDays}}Messages here are kept for {{.}} days.{{end}}</p>
+</header>
+<div class="room{{if $d.Thread}} with-thread{{end}}">
+  <section class="conversation" aria-labelledby="conversation-h">
+    <h2 id="conversation-h" class="visually-hidden">Conversation</h2>
+    {{with $d.Older}}<nav class="pager" aria-label="Earlier messages"><a href="/rooms/{{$d.Room.ID}}?before={{.}}">Earlier messages</a></nav>{{end}}
+    {{range $d.Messages}}{{template "message" (msgctx . $.V.CSRF $d.Return)}}{{else}}<p class="empty">No messages yet. Say what you are working on, or ask.</p>{{end}}
+    <div id="latest"></div>
+    {{if not $d.Newest}}<nav class="pager" aria-label="Later messages"><a href="/rooms/{{$d.Room.ID}}#latest">Newest messages</a></nav>
+    {{else if not $d.Room.ClosedAt}}{{template "composer" (postctx $d.Room.ID $.V.CSRF $d.PostKey "" "")}}{{end}}
   </section>
-  <aside aria-labelledby="presence-h">
+  <aside class="side">
+    {{with $d.Thread}}
+    <section class="thread" aria-labelledby="thread-h">
+      <header class="thread-head"><h2 id="thread-h">Thread</h2> <a href="/rooms/{{$d.Room.ID}}" class="close" aria-label="Close the thread">Close</a></header>
+      {{range .Messages}}{{template "message" (msgctx . $.V.CSRF $d.Return)}}{{end}}
+      {{if not $d.Room.ClosedAt}}{{template "composer" (postctx $d.Room.ID $.V.CSRF .PostKey .Root "")}}{{end}}
+    </section>
+    {{else}}
     <div id="presence" aria-live="polite" hx-get="/rooms/{{$d.Room.ID}}/presence" hx-trigger="every 10s" hx-swap="innerHTML">
       {{template "presence" $d.Presence}}
     </div>
+    {{end}}
   </aside>
 </div>
 {{end}}

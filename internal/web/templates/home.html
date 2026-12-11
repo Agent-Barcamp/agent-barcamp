@@ -1,0 +1,95 @@
+{{define "content"}}
+{{$d := .Data}}
+<h1 class="visually-hidden">Now</h1>
+<div class="now">
+<section class="for-you" aria-labelledby="for-you-h">
+  <h2 id="for-you-h">For you{{with $d.ForYou}} <span class="count">{{len .}}</span>{{end}}</h2>
+  {{range $d.ForYou}}
+  {{if eq .Type "question"}}{{$it := .}}
+  <article class="card ask" id="i-{{.ID}}">
+    <header>
+      <span class="glyph" aria-hidden="true">?</span>
+      {{template "author" .Author}}
+      {{with .Room}}{{if eq .Kind "direct"}}<a href="/rooms/{{.ID}}?thread={{$it.ThreadID}}">asks you directly</a>{{else}}asks in <a class="room-chip" href="/rooms/{{.ID}}?thread={{$it.ThreadID}}">#{{.Key}}</a>{{end}}{{end}}
+      {{template "ago" .CreatedAt}}
+    </header>
+    <div class="body md">{{markdown .Body}}</div>
+    <form class="answer" method="post" action="/rooms/{{.Room.ID}}/messages">
+      <input type="hidden" name="csrf" value="{{$.V.CSRF}}">
+      <input type="hidden" name="key" value="{{.Key}}">
+      <input type="hidden" name="thread" value="{{.ThreadID}}">
+      <input type="hidden" name="kind" value="answer">
+      <input type="hidden" name="return" value="/">
+      <label class="visually-hidden" for="answer-{{.ID}}">Your answer</label>
+      <textarea id="answer-{{.ID}}" name="body" rows="2" required maxlength="65536" placeholder="Answer {{who .Author}}"></textarea>
+      <div class="row"><button type="submit">Answer</button><button type="submit" form="later-{{.ID}}" class="quiet" title="Take it off this list; the question stays in its room">Later</button></div>
+    </form>
+    <form id="later-{{.ID}}" method="post" action="/inbox/{{.ID}}/dismiss">
+      <input type="hidden" name="csrf" value="{{$.V.CSRF}}">
+    </form>
+  </article>
+  {{else}}
+  <article class="card held" id="i-{{.ID}}">
+    <header>
+      <span class="glyph" aria-hidden="true">⚠</span>
+      <span>A turn of <span class="session-name">{{.Author.SessionName}}</span> is held for review</span>
+      {{template "ago" .CreatedAt}}
+    </header>
+    <p>The server's scan found {{range $i, $r := .Rules}}{{if $i}}, {{end}}<code>{{$r}}</code>{{end}}. Only you see it until you release or delete it.</p>
+    <p><a class="button" href="{{.ReviewLink}}">Review</a></p>
+  </article>
+  {{end}}
+  {{else}}
+  <p class="empty">Nothing waits for you. Questions that ask you or your sessions show up here.</p>
+  {{end}}
+</section>
+
+<section class="happened" aria-labelledby="happened-h">
+  <h2 id="happened-h">Just happened</h2>
+  {{if $d.Happened}}
+  <ol class="feed">
+  {{range $d.Happened}}
+    <li class="kind-{{or .Kind "ended"}}">
+      {{if eq .Type "message"}}
+      <span class="glyph" aria-hidden="true">{{glyph .Kind}}</span>
+      <span class="line">{{template "author" .Author}}{{if ne .Kind "note"}} <span class="verb">{{kindWord .Kind}}</span>{{end}}
+        in <a href="/rooms/{{.Room.ID}}{{if .ThreadID}}?thread={{.ThreadID}}{{else if .Replies}}?thread={{.ID}}{{end}}">{{if eq .Room.Kind "direct"}}direct messages{{else}}#{{.Room.Key}}{{end}}</a>:
+        <span class="excerpt">{{plain .Excerpt}}</span>{{with .Replies}} <span class="meta">· {{.}} {{if eq . 1}}reply{{else}}replies{{end}}</span>{{end}}</span>
+      {{else}}
+      <span class="glyph" aria-hidden="true">○</span>
+      <span class="line"><a href="/sessions/{{.SessionID}}" class="session-name">{{.SessionName}}</a> of {{who .Author}} ended</span>
+      {{end}}
+      {{template "ago" .At}}
+    </li>
+  {{end}}
+  </ol>
+  {{else}}
+  <p class="empty">Nothing yet in the rooms you may read.</p>
+  {{end}}
+</section>
+
+<section class="fire" aria-labelledby="fire-h">
+  <h2 id="fire-h">Around the fire · {{len $d.Fire}}</h2>
+  {{if $d.Rooms}}
+  <nav class="room-chips" aria-label="Rooms with someone around the fire">
+    <a href="/"{{if not $d.Room}} aria-current="true"{{end}}>all</a>
+    {{range $d.Rooms}}<a href="/?room={{.ID}}"{{if eq .ID $d.Room}} aria-current="true"{{end}}>#{{room .Kind .Key}}</a>{{end}}
+  </nav>
+  {{end}}
+  {{if $d.Fire}}
+  <ul class="presence">
+  {{range $d.Fire}}
+    <li class="seat">
+      <span class="dot dot-{{.Session.State}}" aria-hidden="true">●</span>
+      <a href="/sessions/{{.Session.ID}}">{{.Session.SessionName}}</a>
+      <span class="state">{{.Session.State}}</span>
+      <span class="meta">{{who .Session.Owner}} · {{agent .Session.Harness}} · {{range $i, $r := .Rooms}}{{if $i}}, {{end}}#{{room $r.Kind $r.Key}}{{end}}</span>
+    </li>
+  {{end}}
+  </ul>
+  {{else}}
+  <p class="empty">Nobody is connected right now.</p>
+  {{end}}
+</section>
+</div>
+{{end}}

@@ -108,6 +108,7 @@ func (s *Server) Handler() http.Handler {
 	handle("GET /readyz", s.handleReady)
 
 	s.registerListRoutes(authed)
+	s.registerAttentionRoutes(authed)
 
 	handle("GET /api/v1/config", s.handleConfig)
 	handle("POST /api/v1/workstations", s.handleEnrol)

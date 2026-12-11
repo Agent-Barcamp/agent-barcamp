@@ -32,10 +32,10 @@ func TestMemoryViews(t *testing.T) {
 	carol := a.login("carol")
 	page := "/sessions/" + sess.ID
 
-	// Turns render as escaped text with their expiry; only the owner
-	// manages them.
+	// Turns render as escaped text, with the retention once; only the
+	// owner manages them.
 	_, body, _ := alice.get(page)
-	for _, want := range []string{"turn 1", "deploy the &lt;b&gt;widget&lt;/b&gt; pipeline", "expires", "Pin past retention", "Delete transcript"} {
+	for _, want := range []string{page + "?turn=1#turn-1", "deploy the &lt;b&gt;widget&lt;/b&gt; pipeline", "kept for 90 days", "Pin past retention", "Delete transcript"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("owner's session page lacks %q", want)
 		}
@@ -90,7 +90,7 @@ func TestMemoryViews(t *testing.T) {
 		t.Fatal("reader sees a quarantined turn")
 	}
 	_, body, _ = alice.get(page)
-	if !strings.Contains(body, "Quarantined") || !strings.Contains(body, "FakeKey") || !strings.Contains(body, "/turns/2/release") {
+	if !strings.Contains(body, "Held for review") || !strings.Contains(body, "FakeKey") || !strings.Contains(body, "/turns/2/release") {
 		t.Fatalf("owner's quarantine view: %s", body)
 	}
 	token := alice.csrf()

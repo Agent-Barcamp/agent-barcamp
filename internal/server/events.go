@@ -73,6 +73,14 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request, id auth.Id
 	}
 
 	write := func(ev api.Event, withID bool) error {
+		if ev.Type == api.EventInboxChanged {
+			// The count is the inbox as the stream's person may see it now.
+			n, err := s.inboxCount(ctx, id)
+			if err != nil {
+				return err
+			}
+			ev.Count = &n
+		}
 		data, err := json.Marshal(ev)
 		if err != nil {
 			return err

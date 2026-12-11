@@ -32,24 +32,47 @@ type Message struct {
 	ToSessionID string
 }
 
-const messageColumns = `id, seq, room_id, author_person, author_display, author_session, kind, body,
-	thread_id, mentions, to_session_id, created_at, expires_at`
+// messageColumns select a message of the table messages, with the
+// attributes of its author's session, which name it, and the number of
+// replies in its thread.
+const messageColumns = `messages.id, messages.seq, messages.room_id, messages.author_person, messages.author_display,
+	messages.author_session, messages.kind, messages.body, messages.thread_id, messages.mentions,
+	messages.to_session_id, messages.created_at, messages.expires_at,
+	(SELECT s.attributes FROM sessions s WHERE s.id = messages.author_session),
+	(SELECT count(*) FROM messages r WHERE r.thread_id = messages.id AND r.retracted_at IS NULL)`
 
-func scanMessage(row pgx.Row) (Message, error) {
-	var (
-		m                         Message
-		authorSession, thread, to *string
-	)
-	err := row.Scan(&m.ID, &m.Seq, &m.RoomID, &m.Author.Person, &m.Author.DisplayName, &authorSession,
-		&m.Kind, &m.Body, &thread, &m.Mentions, &to, &m.CreatedAt, &m.ExpiresAt)
-	if err != nil {
-		return Message{}, notFound(err)
-	}
-	m.Author.SessionID, m.ThreadID, m.ToSessionID = deref(authorSession), deref(thread), deref(to)
+// messageRow holds the scan targets of messageColumns.
+type messageRow struct {
+	m                         Message
+	authorSession, thread, to *string
+	attrs                     []api.Attribute
+}
+
+func (r *messageRow) fields() []any {
+	m := &r.m
+	return []any{&m.ID, &m.Seq, &m.RoomID, &m.Author.Person, &m.Author.DisplayName, &r.authorSession,
+		&m.Kind, &m.Body, &r.thread, &m.Mentions, &r.to, &m.CreatedAt, &m.ExpiresAt, &r.attrs, &m.Replies}
+}
+
+// message completes the scanned message.
+func (r *messageRow) message() Message {
+	m := r.m
+	m.Author.SessionID, m.ThreadID, m.ToSessionID = deref(r.authorSession), deref(r.thread), deref(r.to)
+	// Messages reach every reader of their room, so only attributes
+	// visible to readers name the author's session.
+	m.Author.SessionName = api.SessionName(api.ReaderAttributes(r.attrs), m.Author.SessionID)
 	if len(m.Mentions) == 0 {
 		m.Mentions = nil
 	}
-	return m, nil
+	return m
+}
+
+func scanMessage(row pgx.Row) (Message, error) {
+	var r messageRow
+	if err := row.Scan(r.fields()...); err != nil {
+		return Message{}, notFound(err)
+	}
+	return r.message(), nil
 }
 
 // DeliveryFunc decides which member sessions of a room get a new message
@@ -122,7 +145,7 @@ func (s *Store) PostMessage(ctx context.Context, n NewMessage, deliver DeliveryF
 				return err
 			}
 		}
-		return nil
+		return s.inboxChanged(ctx, tx, room, out)
 	})
 	if err != nil {
 		return Message{}, false, err
@@ -159,12 +182,12 @@ func (s *Store) ListMessages(ctx context.Context, roomID string, before int64, l
 // reads its text from the row and then hard-deletes it (see Retraction).
 func (s *Store) DeleteMessage(ctx context.Context, id, deletedBy string) error {
 	return s.tx(ctx, func(tx pgx.Tx) error {
-		var roomID, owner string
-		err := tx.QueryRow(ctx, `UPDATE messages SET retracted_at = now() WHERE id = $1 AND retracted_at IS NULL
-			RETURNING room_id, author_person`, id).Scan(&roomID, &owner)
+		msg, err := scanMessage(tx.QueryRow(ctx, `UPDATE messages SET retracted_at = now() WHERE id = $1 AND retracted_at IS NULL
+			RETURNING `+messageColumns, id))
 		if err != nil {
-			return notFound(err)
+			return err
 		}
+		roomID, owner := msg.RoomID, msg.Author.Person
 		var (
 			sessions  []string
 			delivered []time.Time
@@ -202,9 +225,15 @@ func (s *Store) DeleteMessage(ctx context.Context, id, deletedBy string) error {
 			VALUES ($1, 'message', $2, $3, $4)`, id, roomID, owner, deletedBy); err != nil {
 			return err
 		}
-		_, err = s.insertEvent(ctx, tx, api.Event{Type: api.EventMessageRetracted, MessageID: id, RoomID: roomID},
-			eventRef{RoomID: roomID, MessageID: id})
-		return err
+		if _, err = s.insertEvent(ctx, tx, api.Event{Type: api.EventMessageRetracted, MessageID: id, RoomID: roomID},
+			eventRef{RoomID: roomID, MessageID: id}); err != nil {
+			return err
+		}
+		room, err := scanRoom(tx.QueryRow(ctx, `SELECT `+roomColumns+` FROM rooms r WHERE r.id = $1`, roomID))
+		if err != nil {
+			return err
+		}
+		return s.inboxChanged(ctx, tx, room, msg)
 	})
 }
 
