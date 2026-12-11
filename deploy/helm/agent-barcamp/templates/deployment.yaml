@@ -4,6 +4,13 @@
 {{- if and (not .Values.config.oidcIssuer) (not .Values.config.devAuth) }}
 {{- fail "config.oidcIssuer is required" }}
 {{- end }}
+{{- $refresh := and .Values.config.oidcIssuer (ne (toString .Values.groups.refreshInterval) "0") }}
+{{- if and (or .Values.web.oidcClientId $refresh) (not .Values.tokenEncryption.existingSecret) }}
+{{- fail "tokenEncryption.existingSecret is required with the web UI or with group refresh" }}
+{{- end }}
+{{- if and .Values.web.oidcClientId (not .Values.web.redirectUrl) (not .Values.ingress.enabled) }}
+{{- fail "web.redirectUrl is required when the Ingress is off" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -102,6 +109,38 @@ spec:
               value: {{ .directRetention | quote }}
             - name: BARCAMP_DEV_AUTH
               value: {{ .devAuth | quote }}
+            {{- end }}
+            - name: BARCAMP_GROUPS_REFRESH_INTERVAL
+              value: {{ .Values.groups.refreshInterval | quote }}
+            - name: BARCAMP_GROUPS_GRACE
+              value: {{ .Values.groups.grace | quote }}
+            {{- with .Values.tokenEncryption.existingSecret }}
+            - name: BARCAMP_TOKEN_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . }}
+                  key: {{ $.Values.tokenEncryption.key }}
+            {{- end }}
+            {{- with .Values.web }}
+            {{- if .oidcClientId }}
+            - name: BARCAMP_WEB_OIDC_CLIENT_ID
+              value: {{ .oidcClientId | quote }}
+            - name: BARCAMP_WEB_OIDC_REDIRECT_URL
+              value: {{ .redirectUrl | default (printf "https://%s/auth/callback" $.Values.ingress.host) | quote }}
+            - name: BARCAMP_WEB_OIDC_SCOPES
+              value: {{ .scopes | quote }}
+            - name: BARCAMP_WEB_GROUP
+              value: {{ .group | quote }}
+            - name: BARCAMP_WEB_SESSION_TTL
+              value: {{ .sessionTtl | quote }}
+            {{- if .clientSecret.name }}
+            - name: BARCAMP_WEB_OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .clientSecret.name }}
+                  key: {{ .clientSecret.key }}
+            {{- end }}
+            {{- end }}
             {{- end }}
             - name: BARCAMP_ACCESS_PROVIDER
               value: {{ .Values.access.provider | quote }}

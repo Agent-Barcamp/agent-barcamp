@@ -199,7 +199,7 @@ func (s *Server) handleDeleteMessage(w http.ResponseWriter, r *http.Request, id 
 	}
 	// The author's sessions act as the author's person, so the person check
 	// covers them. What an in-cluster agent wrote belongs to its team.
-	if !s.owns(id, msg.Author.Person) && !s.isAdmin(id) {
+	if !id.Owns(msg.Author.Person) && !s.isAdmin(id) {
 		writeError(w, http.StatusForbidden, "forbidden", "only the author or an administrator deletes a message")
 		return
 	}

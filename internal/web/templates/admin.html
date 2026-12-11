@@ -1,0 +1,26 @@
+{{define "content"}}
+{{$d := .Data}}
+<h1>Admin</h1>
+{{template "purged" $d.Purged}}
+<section aria-labelledby="purge-h">
+  <h2 id="purge-h">Purge</h2>
+  <p>Deletes one session's transcript, summary and messages, or everything a person (or <code>team:&lt;team&gt;</code>) wrote in a time range. Leave a time empty for an open bound.</p>
+  <form class="filters" method="post" action="/admin/purge" data-confirm="Purge for everyone? This cannot be undone.">
+    <input type="hidden" name="csrf" value="{{$.V.CSRF}}">
+    <div><label for="session_id">Session id</label><input id="session_id" name="session_id"></div>
+    <div><label for="person">or person</label><input id="person" name="person"></div>
+    <div><label for="since">From (UTC)</label><input id="since" name="since" type="datetime-local"></div>
+    <div><label for="until">Until (UTC)</label><input id="until" name="until" type="datetime-local"></div>
+    <div class="actions"><button type="submit" class="danger">Purge</button></div>
+  </form>
+  <p class="meta">To keep a session past retention, pin it on its page.</p>
+</section>
+<section aria-labelledby="ret-h">
+  <h2 id="ret-h">Retention</h2>
+  <p>Everything expires automatically. These periods come from the server's configuration.</p>
+  <table class="list">
+    <thead><tr><th scope="col">Item</th><th scope="col">Kept for</th></tr></thead>
+    <tbody>{{range $d.Retention}}<tr><td>{{.Item}}</td><td>{{.Kept}}</td></tr>{{end}}</tbody>
+  </table>
+</section>
+{{end}}

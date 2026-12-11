@@ -18,13 +18,17 @@ type Workstation struct {
 	CreatedAt   time.Time
 	LastSeenAt  *time.Time
 	RevokedAt   *time.Time
+	// GroupsRefreshedAt is when Groups last came from the identity
+	// provider.
+	GroupsRefreshedAt time.Time
 }
 
-const workstationColumns = `id, person, display_name, groups, name, created_at, last_seen_at, revoked_at`
+const workstationColumns = `id, person, display_name, groups, name, created_at, last_seen_at, revoked_at, groups_refreshed_at`
 
 func scanWorkstation(row pgx.Row) (Workstation, error) {
 	var w Workstation
-	err := row.Scan(&w.ID, &w.Person, &w.DisplayName, &w.Groups, &w.Name, &w.CreatedAt, &w.LastSeenAt, &w.RevokedAt)
+	err := row.Scan(&w.ID, &w.Person, &w.DisplayName, &w.Groups, &w.Name, &w.CreatedAt, &w.LastSeenAt, &w.RevokedAt,
+		&w.GroupsRefreshedAt)
 	return w, notFound(err)
 }
 
@@ -38,6 +42,9 @@ type NewWorkstation struct {
 	CredentialHash []byte
 	// Replace revokes another workstation of the person with the same name.
 	Replace bool
+	// RefreshToken is the sealed refresh token of the helper's sign-in, or
+	// empty.
+	RefreshToken string
 }
 
 // CreateWorkstation enrols a workstation. It returns ErrNameTaken if the
@@ -53,8 +60,9 @@ func (s *Store) CreateWorkstation(ctx context.Context, n NewWorkstation) (Workst
 		}
 		var err error
 		w, err = scanWorkstation(tx.QueryRow(ctx, `INSERT INTO workstations
-			(person, display_name, groups, name, credential_sha256) VALUES ($1, $2, $3, $4, $5)
-			RETURNING `+workstationColumns, n.Person, n.DisplayName, nonNil(n.Groups), n.Name, n.CredentialHash))
+			(person, display_name, groups, name, credential_sha256, refresh_token) VALUES ($1, $2, $3, $4, $5, $6)
+			RETURNING `+workstationColumns, n.Person, n.DisplayName, nonNil(n.Groups), n.Name, n.CredentialHash,
+			nullable(n.RefreshToken)))
 		return err
 	})
 	if isUniqueViolation(err) {
@@ -69,7 +77,8 @@ func (s *Store) EnsureDevWorkstation(ctx context.Context, person string, groups 
 	hash := sha256.Sum256([]byte("dev\x00" + person))
 	return scanWorkstation(s.pool.QueryRow(ctx, `INSERT INTO workstations
 		(person, display_name, groups, name, credential_sha256) VALUES ($1, $1, $2, 'dev', $3)
-		ON CONFLICT (credential_sha256) DO UPDATE SET groups = excluded.groups, revoked_at = NULL
+		ON CONFLICT (credential_sha256) DO UPDATE SET groups = excluded.groups, revoked_at = NULL,
+			groups_refreshed_at = now()
 		RETURNING `+workstationColumns, person, nonNil(groups), hash[:]))
 }
 

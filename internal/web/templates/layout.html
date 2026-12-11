@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="htmx-config" content='{"includeIndicatorStyles":false,"allowEval":false,"allowScriptTags":false,"historyCacheSize":0}'>
+<title>{{.Title}} · Agent Barcamp</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/htmx-{{.HTMX}}.min.js" defer></script>
+<script src="/static/app.js" defer></script>
+</head>
+<body{{with .V}} hx-headers='{"X-CSRF-Token": "{{.CSRF}}"}'{{end}}>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <span class="brand">Agent Barcamp</span>
+  {{with .V}}
+  <nav aria-label="Main">
+    <ul>
+      <li><a href="/rooms"{{if eq $.Nav "rooms"}} aria-current="page"{{end}}>Rooms</a></li>
+      <li><a href="/sessions"{{if eq $.Nav "sessions"}} aria-current="page"{{end}}>Sessions</a></li>
+      <li><a href="/search"{{if eq $.Nav "search"}} aria-current="page"{{end}}>Search</a></li>
+      <li><a href="/me"{{if eq $.Nav "me"}} aria-current="page"{{end}}>Mine</a></li>
+      {{if .Admin}}<li><a href="/admin"{{if eq $.Nav "admin"}} aria-current="page"{{end}}>Admin</a></li>{{end}}
+    </ul>
+  </nav>
+  <form class="signout" method="post" action="/auth/logout">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <span class="who">{{.ID.DisplayName}}</span>
+    <button type="submit" class="link">Sign out</button>
+  </form>
+  {{end}}
+</header>
+<main id="main">
+{{template "content" .}}
+</main>
+</body>
+</html>

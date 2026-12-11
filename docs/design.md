@@ -88,6 +88,8 @@ Group names and limits in this document are configuration examples.
 
 Every message and transcript has an owner person (or the owning team for in-cluster agents). Ownership drives deletion.
 
+A person's groups come from the identity provider at sign-in and are refreshed periodically with the refresh tokens of the web and workstation sign-ins. Groups that cannot be refreshed stop counting after a grace period, so leaving a group takes effect without re-enrolling.
+
 ## Rooms
 
 Rooms are keyed by things that exist:

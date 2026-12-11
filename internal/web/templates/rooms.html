@@ -1,0 +1,20 @@
+{{define "content"}}
+<h1>Rooms</h1>
+{{if .Data}}
+<table class="list">
+  <thead><tr><th scope="col">Room</th><th scope="col">Kind</th><th scope="col">Online</th><th scope="col">State</th></tr></thead>
+  <tbody>
+  {{range .Data}}
+  <tr>
+    <td><a href="/rooms/{{.ID}}">{{if .Title}}{{.Title}}{{else}}{{.Key}}{{end}}</a></td>
+    <td><span class="room-kind">{{.Kind}}</span></td>
+    <td>{{.Online}}</td>
+    <td>{{if .ClosedAt}}closed {{date .ClosedAt}}{{else}}open{{end}}</td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}
+<p class="empty">You may read no rooms yet. Rooms appear when sessions in repositories you may read join them.</p>
+{{end}}
+{{end}}

@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -38,6 +39,27 @@ type Identity struct {
 // Subject returns the identity as providers see it.
 func (i Identity) Subject() providers.Subject {
 	return providers.Subject{Person: i.Person, Groups: i.Groups}
+}
+
+// Owns reports whether the caller owns items of an owner: their own, or,
+// for a person in the team's group, what the team's in-cluster agents wrote
+// (owner TeamPrefix + team).
+func (i Identity) Owns(owner string) bool {
+	return slices.Contains(i.Owners(), owner)
+}
+
+// Owners lists the owners whose items the caller owns, as Owns decides:
+// the caller and, for a person, the teams of their groups.
+func (i Identity) Owners() []string {
+	out := []string{i.Person}
+	if i.Service == nil {
+		for _, g := range i.Groups {
+			if g != "" {
+				out = append(out, TeamPrefix+g)
+			}
+		}
+	}
+	return out
 }
 
 // NewCredential returns a new workstation credential (32 random bytes,
@@ -129,16 +151,11 @@ type OIDC struct {
 
 // NewOIDC returns an OIDC access-token verifier.
 func NewOIDC(cfg OIDCConfig) *OIDC {
-	if cfg.PersonClaim == "" {
-		cfg.PersonClaim = "sub"
-	}
-	if cfg.GroupsClaim == "" {
-		cfg.GroupsClaim = "groups"
-	}
-	if cfg.NameClaim == "" {
-		cfg.NameClaim = "name"
-	}
 	return &OIDC{cfg: cfg}
+}
+
+func (c OIDCConfig) claimNames() ClaimNames {
+	return ClaimNames{Person: c.PersonClaim, Groups: c.GroupsClaim, Name: c.NameClaim}.withDefaults()
 }
 
 func (o *OIDC) getVerifier(ctx context.Context) (*oidc.IDTokenVerifier, error) {
@@ -170,17 +187,46 @@ func (o *OIDC) Verify(ctx context.Context, token string) (Claims, error) {
 	if err := tok.Claims(&raw); err != nil {
 		return Claims{}, fmt.Errorf("%w: %v", ErrUnauthenticated, err)
 	}
-	person, _ := raw[o.cfg.PersonClaim].(string)
+	return o.cfg.claimNames().claims(raw)
+}
+
+// ClaimNames name the claims that carry a person's identity.
+type ClaimNames struct {
+	// Person identifies the person; default "sub".
+	Person string
+	// Groups lists the person's groups; default "groups".
+	Groups string
+	// Name carries a display name; default "name".
+	Name string
+}
+
+func (n ClaimNames) withDefaults() ClaimNames {
+	if n.Person == "" {
+		n.Person = "sub"
+	}
+	if n.Groups == "" {
+		n.Groups = "groups"
+	}
+	if n.Name == "" {
+		n.Name = "name"
+	}
+	return n
+}
+
+// claims reads a person's identity from token or userinfo claims. Leading
+// slashes of group paths (as some providers send them) are dropped.
+func (n ClaimNames) claims(raw map[string]any) (Claims, error) {
+	person, _ := raw[n.Person].(string)
 	if person == "" {
-		return Claims{}, fmt.Errorf("%w: claim %q missing", ErrUnauthenticated, o.cfg.PersonClaim)
+		return Claims{}, fmt.Errorf("%w: claim %q missing", ErrUnauthenticated, n.Person)
 	}
 	c := Claims{Person: person, DisplayName: person}
-	if name, _ := raw[o.cfg.NameClaim].(string); name != "" {
+	if name, _ := raw[n.Name].(string); name != "" {
 		c.DisplayName = name
 	}
-	switch g := raw[o.cfg.GroupsClaim].(type) {
+	switch g := raw[n.Groups].(type) {
 	case string:
-		c.Groups = []string{g}
+		c.Groups = []string{strings.TrimPrefix(g, "/")}
 	case []any:
 		for _, v := range g {
 			if s, ok := v.(string); ok {

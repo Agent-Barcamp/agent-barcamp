@@ -102,6 +102,8 @@ type Config struct {
 	SummarizerDailyTokens int64
 	SummarizerMaxInput    int
 	SummaryDelay          time.Duration
+	// Web configures the web UI's sign-in and the refresh of groups.
+	Web WebConfig
 }
 
 // EnvPrefix starts the environment variable that stands in for each flag:
@@ -225,6 +227,7 @@ func NewFlagSet(cfg *Config) *flag.FlagSet {
 	fs.Int64Var(&cfg.SummarizerDailyTokens, "summarizer-daily-tokens", 1_000_000, "tokens the summarizer may use per UTC day, across replicas")
 	fs.IntVar(&cfg.SummarizerMaxInput, "summarizer-max-input", 100_000, "characters of a session's turns sent to the summarizer")
 	fs.Var(days{&cfg.SummaryDelay}, "summary-delay", "summarize a session this long after it ended or went silent")
+	registerWebFlags(fs, &cfg.Web)
 	return fs
 }
 
@@ -277,6 +280,7 @@ func (c *Config) Validate() error {
 	if c.SummarizerURL != "" && c.SummarizerModel == "" {
 		errs = append(errs, errors.New("--summarizer-model is required with --summarizer-url"))
 	}
+	errs = append(errs, c.validateWeb()...)
 	return errors.Join(errs...)
 }
 

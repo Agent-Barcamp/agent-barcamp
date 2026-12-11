@@ -47,7 +47,8 @@ func fakeIssuer(t *testing.T, accessToken string) *httptest.Server {
 				_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_grant"})
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]string{"access_token": accessToken, "token_type": "Bearer"})
+			_ = json.NewEncoder(w).Encode(map[string]string{"access_token": accessToken, "token_type": "Bearer",
+				"refresh_token": "rt-" + accessToken})
 		default:
 			http.NotFound(w, r)
 		}
@@ -83,6 +84,10 @@ func TestEnrolWithOIDC(t *testing.T) {
 	c, err := LoadCredential(dir, "")
 	if err != nil || c.Credential == "" || c.Name != "laptop" || c.Server != server.URL {
 		t.Fatalf("credential = %+v, %v", c, err)
+	}
+	// the server gets the refresh token to keep the person's groups fresh
+	if got := server.EnrolRefreshToken(); got != "rt-at-alice" {
+		t.Fatalf("enrolment refresh token = %q", got)
 	}
 
 	// the same name again needs --replace

@@ -23,7 +23,9 @@ config:
   oidcAudience: ""
   # Public client helpers sign in with (authorization code with PKCE).
   oidcClientId: ""
-  oidcScopes: openid profile
+  # offline_access gives helpers a refresh token, which they hand to the
+  # server at enrolment so it can keep people's groups fresh.
+  oidcScopes: openid profile offline_access
   oidcPersonClaim: sub
   oidcGroupsClaim: groups
   operatorsGroup: ""
@@ -36,6 +38,38 @@ config:
   directRetention: 30d
   # Never in production: accepts dev:<person> tokens from anyone.
   devAuth: false
+
+# The web UI, signed in with its own OIDC client at the same issuer. Groups
+# come from config.oidcGroupsClaim, people from config.oidcPersonClaim.
+web:
+  # Empty turns the web UI off.
+  oidcClientId: ""
+  # Secret holding the client secret of a confidential client; leave the
+  # name empty for a public client (PKCE only).
+  clientSecret:
+    name: ""
+    key: client-secret
+  # Defaults to https://<ingress.host>/auth/callback.
+  redirectUrl: ""
+  # offline_access gives web sessions a refresh token for group refresh.
+  scopes: openid profile offline_access
+  # Group that may use the web UI; empty admits everyone who signs in.
+  group: ""
+  sessionTtl: 12h
+
+# People's groups are refreshed with stored refresh tokens. Groups not
+# refreshed for refreshInterval + grace stop counting; refreshInterval "0"
+# keeps groups from sign-in forever.
+groups:
+  refreshInterval: 1h
+  grace: 24h
+
+# Secret holding a base64 AES-256 key (32 bytes, for example from
+# `openssl rand -base64 32`) that seals stored refresh tokens. Required with
+# the web UI or with group refresh.
+tokenEncryption:
+  existingSecret: ""
+  key: key
 
 access:
   # static or gitlab

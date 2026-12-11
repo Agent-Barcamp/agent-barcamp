@@ -1,0 +1,95 @@
+{{define "content"}}
+{{$d := .Data}}{{$s := $d.Session}}{{$csrf := $.V.CSRF}}
+<h1>Session {{short $s.ID}}</h1>
+<dl class="meta-list">
+  <dt>Person</dt><dd>{{if $s.Owner.DisplayName}}{{$s.Owner.DisplayName}}{{else}}{{$s.Owner.Person}}{{end}}</dd>
+  <dt>Harness</dt><dd>{{$s.Harness}}</dd>
+  {{with $s.Workstation}}<dt>Workstation</dt><dd>{{.}}</dd>{{end}}
+  {{with $s.Repo}}<dt>Repository</dt><dd><a href="/sessions?repo={{.}}">{{.}}</a></dd>{{end}}
+  {{with $s.Branch}}<dt>Branch</dt><dd>{{.}}</dd>{{end}}
+  {{with $s.Ticket}}<dt>Ticket</dt><dd><a href="/sessions?ticket={{.}}">{{.}}</a></dd>{{end}}
+  <dt>State</dt><dd>{{$s.State}}{{if $s.Private}} · private, not captured{{end}}</dd>
+  <dt>Started</dt><dd><time datetime="{{iso $s.StartedAt}}">{{when $s.StartedAt}}</time></dd>
+  {{with $s.EndedAt}}<dt>Ended</dt><dd><time datetime="{{iso .}}">{{when .}}</time></dd>{{end}}
+  {{with $d.Pin}}<dt>Pinned</dt><dd>until <time datetime="{{iso .Until}}">{{date .Until}}</time> by {{.PinnedBy}}: {{.Reason}}</dd>{{end}}
+</dl>
+
+{{if $d.Manage}}
+<section aria-labelledby="manage-h">
+  <h2 id="manage-h">Keep or delete</h2>
+  {{if $d.Pin}}
+  <form method="post" action="/sessions/{{$s.ID}}/unpin">
+    <input type="hidden" name="csrf" value="{{$csrf}}">
+    <button type="submit">Unpin</button> <span class="meta">Retention applies again at the next maintenance run.</span>
+  </form>
+  {{else}}
+  <form class="filters" method="post" action="/sessions/{{$s.ID}}/pin">
+    <input type="hidden" name="csrf" value="{{$csrf}}">
+    <div class="wide"><label for="reason">Pin past retention, because</label><input id="reason" name="reason" required maxlength="500"></div>
+    <div><label for="until">Until (UTC, at most two years)</label><input id="until" name="until" type="date"></div>
+    <div class="actions"><button type="submit">Pin</button></div>
+  </form>
+  {{end}}
+  <div class="row-actions">
+    <form method="post" action="/sessions/{{$s.ID}}/transcript/delete" data-confirm="Delete every turn and the summary of this session? This cannot be undone.">
+      <input type="hidden" name="csrf" value="{{$csrf}}">
+      <button type="submit" class="danger">Delete transcript</button>
+    </form>
+    <form method="post" action="/sessions/{{$s.ID}}/purge" data-confirm="Delete this session's transcript, summary and every message it wrote? This cannot be undone.">
+      <input type="hidden" name="csrf" value="{{$csrf}}">
+      <button type="submit" class="danger">Purge session</button>
+    </form>
+  </div>
+</section>
+{{end}}
+
+{{if not $d.Transcript}}
+<p class="notice">You may see this session, but not its transcript.</p>
+{{else}}
+{{with $d.Summary}}
+<section aria-labelledby="summary-h">
+  <h2 id="summary-h">Summary</h2>
+  <pre class="body">{{.Text}}</pre>
+  <p class="meta">{{with .Model}}Written by {{.}} · {{end}}<span class="expiry">expires <time datetime="{{iso .ExpiresAt}}">{{date .ExpiresAt}}</time></span></p>
+</section>
+{{end}}
+<section aria-labelledby="turns-h">
+  <h2 id="turns-h">Turns</h2>
+  {{range $d.Turns}}
+  <article class="turn{{if .Quarantined}} quarantined{{end}}" id="turn-{{.TurnSeq}}">
+    <header>
+      <span class="kind">turn {{.TurnSeq}}</span>
+      <time datetime="{{iso .CreatedAt}}">{{when .CreatedAt}}</time>
+      <span class="expiry">expires <time datetime="{{iso .ExpiresAt}}">{{date .ExpiresAt}}</time></span>
+      {{with .Redactions}}<span class="meta">redacted: {{range $i, $r := .}}{{if $i}}, {{end}}{{$r.Rule}} ×{{$r.Count}}{{end}}</span>{{end}}
+    </header>
+    {{if .Quarantined}}
+    <p class="notice warn">Quarantined: the server's scan matched {{range $i, $r := .QuarantineRules}}{{if $i}}, {{end}}{{$r}}{{end}}. Only you see this turn until you release or delete it.</p>
+    {{end}}
+    {{range .Entries}}
+    <div class="entry">
+      <span class="role">{{.Role}}</span>
+      <pre class="body">{{.Content}}</pre>
+    </div>
+    {{end}}
+    {{if $d.Manage}}
+    <footer class="row-actions">
+      {{if and .Quarantined $d.Owner}}
+      <form method="post" action="/sessions/{{$s.ID}}/turns/{{.TurnSeq}}/release" data-confirm="Release this turn? Readers of the repository will see it and search will find it.">
+        <input type="hidden" name="csrf" value="{{$csrf}}">
+        <button type="submit" class="link">release</button>
+      </form>
+      {{end}}
+      <form method="post" action="/sessions/{{$s.ID}}/turns/{{.TurnSeq}}/delete" data-confirm="Delete this turn? This cannot be undone.">
+        <input type="hidden" name="csrf" value="{{$csrf}}">
+        <button type="submit" class="link danger">delete</button>
+      </form>
+    </footer>
+    {{end}}
+  </article>
+  {{else}}
+  <p class="empty">No turns uploaded.</p>
+  {{end}}
+</section>
+{{end}}
+{{end}}

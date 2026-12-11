@@ -338,6 +338,10 @@ type EnrolWorkstationRequest struct {
 	Name string `json:"name"`
 	// Replace revokes another of the person's workstations with this name.
 	Replace bool `json:"replace,omitempty"`
+	// RefreshToken is the refresh token of the helper's sign-in, if the
+	// provider issued one. The server keeps it (sealed) to refresh the
+	// person's groups; the helper does not use it afterwards.
+	RefreshToken string `json:"refresh_token,omitempty"`
 }
 
 // EnrolWorkstationResponse returns the workstation credential, once.

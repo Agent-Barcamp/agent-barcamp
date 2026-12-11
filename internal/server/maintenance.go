@@ -14,7 +14,8 @@ const partitionsAhead = 2
 // them: it creates upcoming partitions, closes idle task rooms and those of
 // done tickets, deletes expired messages, turns and summaries, works through
 // queued object deletions, drops empty past partitions, and prunes events,
-// deliveries, idempotency keys, tombstones, the access log and ended pins.
+// deliveries, idempotency keys, tombstones, the access log, ended pins and
+// expired web sign-ins.
 func (s *Server) Maintain(ctx context.Context) error {
 	ran, err := s.Store.WithJobLock(ctx, s.maintain)
 	switch {
@@ -49,6 +50,9 @@ func (s *Server) maintain(ctx context.Context) error {
 	}
 	s.Metrics.partitionsDropped.Add(float64(len(dropped)))
 	if err := s.Store.Prune(ctx, eventReplay, s.cfg.TombstoneRetention); err != nil {
+		errs = append(errs, err)
+	}
+	if _, err := s.Store.DeleteExpiredWebSessions(ctx); err != nil {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
