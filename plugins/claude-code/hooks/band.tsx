@@ -22,7 +22,7 @@ export async function drawBand($: EngineInterface, e: RenderInput<'AbovePrompt'>
   const question = items.find(item => item.type === 'question')
   const held = items.find(item => item.type === 'held_turn')
   if (question !== undefined) return drawQuestion($, e, question, items.length - 1)
-  if (held !== undefined) return drawHeld($, e, held)
+  if (held !== undefined) return drawHeld($, e)
   return undefined
 }
 
@@ -67,13 +67,12 @@ async function drawQuestion($: EngineInterface, e: RenderInput<'AbovePrompt'>, i
   )
 }
 
-function drawHeld($: EngineInterface, e: RenderInput<'AbovePrompt'>, item: InboxItem) {
+function drawHeld($: EngineInterface, e: RenderInput<'AbovePrompt'>) {
   const { Box, Button, Text } = $.ui.resolve(e)
   return (
     <Box flexDirection="row" gap={2}>
       <Text color={THEME.attention}>⚠ A turn is held for review</Text>
       <Button key="review" plain hotkey="r" label="review" onPress={() => openPane($, 'memory', true)} />
-      <Button key="later" plain hotkey="x" label="later" onPress={() => dismiss($, item)} />
       <Text color={THEME.muted}>ctrl+x tab</Text>
     </Box>
   )

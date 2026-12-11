@@ -168,7 +168,6 @@ function forYou($: EngineInterface, e: RenderInput, items: InboxItem[], now: num
             <Box flexDirection="row" gap={1}>
               <Text color={THEME.attention}>{`⚠ Turn ${item.turn_seq ?? '?'} of a session of yours is held for review`}</Text>
               <Button key={`review-${item.id}`} label="review" onPress={() => scrollTo($, 'memory')} />
-              <Button key={`later-${item.id}`} label="later" onPress={() => dismiss($, item)} />
             </Box>
           )
         }

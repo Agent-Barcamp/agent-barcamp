@@ -117,7 +117,11 @@ func (s *Server) inboxLocked(person string) []InboxItem {
 	}
 	items := []InboxItem{}
 	for _, m := range s.messages {
-		if m.Kind != api.KindQuestion || m.Author.Person == person || answered[m.ID] || s.dismissed[person][m.ID] {
+		thread := m.ThreadID
+		if thread == "" {
+			thread = m.ID
+		}
+		if m.Kind != api.KindQuestion || m.Author.Person == person || answered[thread] || s.dismissed[person][m.ID] {
 			continue
 		}
 		room := s.rooms[m.RoomID]
@@ -139,10 +143,6 @@ func (s *Server) inboxLocked(person string) []InboxItem {
 		if sess, ok := s.sessions[m.Author.SessionID]; ok {
 			author.SessionName = sessionName(sess)
 		}
-		thread := m.ThreadID
-		if thread == "" {
-			thread = m.ID
-		}
 		items = append(items, InboxItem{
 			ID: m.ID, Type: InboxQuestion, CreatedAt: m.CreatedAt,
 			Room:     &InboxRoom{ID: room.ID, Kind: room.Kind, Key: room.Key},
@@ -151,8 +151,8 @@ func (s *Server) inboxLocked(person string) []InboxItem {
 	}
 	for key := range s.quarantined {
 		sessionID, seqText, _ := strings.Cut(key, "/")
-		id := "held:" + sessionID + ":" + seqText
-		if !mine[sessionID] || s.dismissed[person][id] {
+		id := "turn:" + sessionID + ":" + seqText
+		if !mine[sessionID] {
 			continue
 		}
 		seq, _ := strconv.ParseInt(seqText, 10, 64)
@@ -200,6 +200,10 @@ func (s *Server) serveInboxLocked(w http.ResponseWriter, r *http.Request, c call
 		items := s.inboxLocked(c.person)
 		writeJSON(w, 200, Inbox{Items: items, Count: len(items)})
 	case r.Method == "POST" && len(parts) == 4 && parts[3] == "dismiss":
+		if strings.HasPrefix(parts[2], "turn:") {
+			writeError(w, 400, "bad_request", "a held turn leaves the inbox when it is released or deleted")
+			return
+		}
 		if s.dismissed[c.person] == nil {
 			s.dismissed[c.person] = map[string]bool{}
 		}

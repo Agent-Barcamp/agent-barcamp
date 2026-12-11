@@ -121,7 +121,8 @@ export type InboxRoom = { id: string; kind: RoomKind; key: string }
 
 /**
  * One thing that waits for the person (`GET /v1/inbox`): a question that asks
- * them or one of their sessions, or a held turn of one of their sessions.
+ * them or one of their sessions, or a held turn of one of their sessions. A
+ * question can be dismissed; a held turn leaves once released or deleted.
  */
 export type InboxItem = {
   id: string

@@ -146,7 +146,7 @@ const QUESTION: InboxItem = {
 }
 
 const HELD: InboxItem = {
-  id: 'held:srv-1:9',
+  id: 'turn:srv-1:9',
   type: 'held_turn',
   created_at: '2026-12-10T13:50:00Z',
   session_id: 'srv-1',
@@ -393,7 +393,7 @@ test('the pane is one Now view: for you, around the fire, just happened, rooms, 
   for (const section of ['for-you', 'fire', 'activity', 'rooms', 'memory', 'search']) {
     expect(await ui.find({ type: 'Box', key: `section-${section}` })).toBeDefined()
   }
-  await ui.press({ key: 'review-held:srv-1:9' })
+  await ui.press({ key: 'review-turn:srv-1:9' })
   await ui.press({ key: 'jump-search' })
   await ui.unmount()
 })
