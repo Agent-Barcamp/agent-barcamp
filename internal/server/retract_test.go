@@ -64,7 +64,8 @@ func TestRedactText(t *testing.T) {
 // everything else alone.
 func TestRetractionRedactsTranscripts(t *testing.T) {
 	bucket := testblob.New(t)
-	r := newClusterWith(t, 1, func(c *Config) { c.S3Threshold = 1000 }, func(d *Deps) { d.Objects = bucket })[0]
+	// only turn 3 (over 4 KiB) goes to object storage; turn 2 holds a whole frame
+	r := newClusterWith(t, 1, func(c *Config) { c.S3Threshold = 2000 }, func(d *Deps) { d.Objects = bucket })[0]
 	ctx := context.Background()
 	alice := r.client(t, "dev:alice:acme-devs").enrol("alice-laptop")
 	bob := r.client(t, "dev:bob:acme-devs").enrol("bob-laptop")
