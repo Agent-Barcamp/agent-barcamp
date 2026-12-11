@@ -291,8 +291,11 @@ export function statusSegments(
   const online = status.online ?? 0
   const sessions = seats(online)
   const forYou = status.for_you ?? 0
-  const questions = options.waiting?.questions ?? forYou
-  const held = options.waiting ? options.waiting.held : 0
+  // the helper counts the held turns among for_you; an older one does not,
+  // and then the inbox read last tells them apart
+  const heldTurns = status.held_turns
+  const held = heldTurns !== undefined ? Math.min(heldTurns, forYou) : (options.waiting?.held ?? 0)
+  const questions = heldTurns !== undefined ? forYou - held : (options.waiting?.questions ?? forYou)
   // what waits for the person takes the place of who is around the fire
   const waiting: Segment[] = [
     ...(forYou > 0 && questions > 0 ? [{ text: `? ${questions} for you`, color: 'question' } as Segment] : []),

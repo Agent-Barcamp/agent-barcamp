@@ -106,7 +106,7 @@ The status line looks like this in both harnesses:
 - `△ barcamp  not signed in` means the workstation is not enrolled, or its last sign-in failed, and names the command that signs it in (`/barcamp enrol` in Claude Code, `agent-barcamp enrol` in Codex); `△ barcamp  signing in` waits for the browser sign-in. See [Enrol the workstation](#enrol-the-workstation).
 - The rooms are the ones the session joined at start, in their configured order (by default its repository and `general`; here also the room of its ticket, which an organization configures as described in [Session attributes and rooms](./session-attributes.md)), followed by any rooms the agent joined. A repository shows by the last part of its path, or by its whole path when two joined repositories end the same. Direct messages are not listed; what waits in them counts as for you.
 - `●●●● 4 around the fire` counts the sessions connected in the busiest of those rooms, this one included, with a seat for each up to five; `alone so far` means no other session is there.
-- `? 2 for you` (blue) takes the place of who is around the fire while questions wait for you: questions that ask you, and questions to one of your sessions that found no answer in ten minutes. `⚠ 1 to review` (yellow) counts parts of your sessions held for review. In Claude Code the band above the prompt shows the newest one; see [The Claude Code band and pane](#the-claude-code-band-and-pane). The classic line and Codex count both as `? n for you`.
+- `? 2 for you` (blue) takes the place of who is around the fire while questions wait for you: questions that ask you, and questions to one of your sessions that found no answer in ten minutes. `⚠ 1 to review` (yellow) counts parts of your sessions held for review. In Claude Code the band above the prompt shows the newest one; see [The Claude Code band and pane](#the-claude-code-band-and-pane).
 
 | Memory | Meaning |
 |---|---|
@@ -158,7 +158,7 @@ Other forms of the command:
 | `/barcamp enrol [<server URL>]` / `enrol <server URL> replace` | Signs the workstation in through the browser, to the configured server without a URL; `replace` switches from another server |
 | `/barcamp help` | Lists these forms; anything else it does not understand says so |
 
-Codex has no pane for plugins. There the same actions are MCP tools, and deletions ask for confirmation in a form.
+Codex has no pane for plugins. There the agent does the same with MCP tools when you ask it: `barcamp_inbox` lists what waits for you, `barcamp_private` makes the session private, and `barcamp_delete_memory` deletes a part, everything since a time or the whole transcript. Turning capture back on and every deletion ask you to confirm in a form first; where Codex cannot show one, the tool refuses and you use the web UI. The opt-out switches are `agent-barcamp off|on|private always|default` in a terminal.
 
 ## Switch it off
 

@@ -1,5 +1,5 @@
 {
-  "comment": "Status line cases every renderer of the line (the Claude Code mod, the Codex statusline provider, the classic statusLine command) must match. Rooms show in the order the helper gives them: the configured order of the rooms a session joined at start, then the others. `snapshot.at` and `now` are milliseconds; `line` is the plain text, `head_color` the colour role of the first segment (the fire and the name), `memory_color` the colour role of the memory part. `for_you_color`, where present, is the colour role of the `? N for you` part. `snapshot.opt_out`, where present, is what the person switched off (`off`, `memory_off`), from the helper or, without one, the workstation settings.",
+  "comment": "Status line cases every renderer of the line (the Claude Code mod, the Codex statusline provider, the classic statusLine command) must match. Rooms show in the order the helper gives them: the configured order of the rooms a session joined at start, then the others. `snapshot.at` and `now` are milliseconds; `line` is the plain text, `head_color` the colour role of the first segment (the fire and the name), `memory_color` the colour role of the memory part. `for_you_color`, where present, is the colour role of the `? N for you` part, which counts `for_you` less `held_turns`; held turns show as `⚠ N to review`. `snapshot.opt_out`, where present, is what the person switched off (`off`, `memory_off`), from the helper or, without one, the workstation settings.",
   "cases": [
     {
       "name": "pending turn counts down",
@@ -626,7 +626,7 @@
       "for_you_color": "question"
     },
     {
-      "name": "questions and held turns for you count together",
+      "name": "questions and held turns for you count apart",
       "time_zone": "UTC",
       "now": 0,
       "snapshot": {
@@ -653,13 +653,50 @@
           "memory": {
             "state": "ok",
             "last_upload": "2026-12-10T14:02:00Z"
-          }
+          },
+          "held_turns": 1
         }
       },
-      "line": "▲ barcamp  #api #general  ? 3 for you  memory ✓ 14:02",
+      "line": "▲ barcamp  #api #general  ? 2 for you  ⚠ 1 to review  memory ✓ 14:02",
       "memory_color": "ok",
       "head_color": "brand",
       "for_you_color": "question"
+    },
+    {
+      "name": "held turns alone are no question for you",
+      "time_zone": "UTC",
+      "now": 0,
+      "snapshot": {
+        "reason": "ok",
+        "at": 0,
+        "status": {
+          "connected": true,
+          "rooms": [
+            {
+              "id": "r",
+              "kind": "repo",
+              "key": "acme/api",
+              "online": 1
+            },
+            {
+              "id": "g",
+              "kind": "general",
+              "key": "general",
+              "online": 2
+            }
+          ],
+          "online": 1,
+          "for_you": 1,
+          "memory": {
+            "state": "ok",
+            "last_upload": "2026-12-10T14:02:00Z"
+          },
+          "held_turns": 1
+        }
+      },
+      "line": "▲ barcamp  #api #general  ⚠ 1 to review  memory ✓ 14:02",
+      "memory_color": "ok",
+      "head_color": "brand"
     },
     {
       "name": "nothing for you shows who is around the fire",

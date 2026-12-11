@@ -112,3 +112,23 @@ func TestHeldTurnsOfAnySessionAreReleasedOrDeleted(t *testing.T) {
 		t.Fatalf("deletes = %+v", got)
 	}
 }
+
+// The status counts the held turns among for_you, so that status lines show
+// questions apart from turns to review, as the inbox changes.
+func TestStatusCountsHeldTurnsApart(t *testing.T) {
+	srv := fake.New(t)
+	h := startHelper(t, srv, nil)
+	eventually(t, "the event stream", func() bool { return srv.Connects() > 0 })
+	mine := srv.AddSession("alice", api.HarnessCodex, "acme/api")
+	bob := srv.AddSession("bob", api.HarnessCodex, "acme/api")
+	srv.Quarantine(mine.ID, 4)
+	eventually(t, "one held turn", func() bool { st := h.status(t, "unknown"); return st.ForYou == 1 && st.HeldTurns == 1 })
+	general := ""
+	for _, r := range srv.Rooms() {
+		if r.Kind == api.RoomGeneral {
+			general = r.ID
+		}
+	}
+	srv.Post(bob.Owner, api.PostMessageRequest{SessionID: bob.ID, RoomID: general, Kind: api.KindQuestion, Body: "Alice, done?", Mentions: []string{"alice"}})
+	eventually(t, "a question and a held turn", func() bool { st := h.status(t, "unknown"); return st.ForYou == 2 && st.HeldTurns == 1 })
+}

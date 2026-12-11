@@ -83,6 +83,11 @@ func OnCommandFor(h api.Harness) string {
 	return "/barcamp on"
 }
 
+// OptionsFor are the options of harness h's line: its own commands.
+func OptionsFor(h api.Harness) Options {
+	return Options{EnrolCommand: EnrolCommandFor(h), OnCommand: OnCommandFor(h)}
+}
+
 // EnrolCommandFor is what a person of harness h types to sign in.
 func EnrolCommandFor(h api.Harness) string {
 	if h == api.HarnessCodex {
@@ -226,9 +231,19 @@ func Segments(s Snapshot, now time.Time, o Options) []Segment {
 		line = append(line, Segment{Text: " "}, Segment{Text: "#", Color: Muted}, Segment{Text: name})
 	}
 	line = append(line, Segment{Text: "  "})
-	// what waits for the person takes the place of who is around the fire
+	// what waits for the person takes the place of who is around the fire:
+	// questions apart from held turns
+	held := min(max(st.HeldTurns, 0), st.ForYou)
+	if questions := st.ForYou - held; questions > 0 {
+		line = append(line, Segment{Text: fmt.Sprintf("? %d for you", questions), Color: Question})
+		if held > 0 {
+			line = append(line, Segment{Text: "  "})
+		}
+	}
+	if held > 0 {
+		line = append(line, Segment{Text: fmt.Sprintf("⚠ %d to review", held), Color: Attention})
+	}
 	if st.ForYou > 0 {
-		line = append(line, Segment{Text: fmt.Sprintf("? %d for you", st.ForYou), Color: Question})
 		return append(line, memory...)
 	}
 	if drawn := seats(st.Online); drawn != "" {

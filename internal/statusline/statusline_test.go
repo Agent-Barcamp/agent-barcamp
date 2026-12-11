@@ -121,3 +121,18 @@ func TestEnrolCommandPerHarness(t *testing.T) {
 		t.Errorf("claude code enrol = %q", got)
 	}
 }
+
+// Each harness's line names its own commands: a Codex person switches
+// Agent Barcamp back on in a terminal, not with a slash command.
+func TestOptionsForEachHarness(t *testing.T) {
+	off := Snapshot{Reason: ReasonOK, Status: &api.Status{Connected: true}, OptOut: agent.OptOut{Off: true}}
+	if got := Plain(Segments(off, time.Now(), OptionsFor(api.HarnessCodex))); got != "△ barcamp off · agent-barcamp on" {
+		t.Errorf("codex = %q", got)
+	}
+	if got := Plain(Segments(off, time.Now(), OptionsFor(api.HarnessClaudeCode))); got != "△ barcamp off · /barcamp on" {
+		t.Errorf("claude code = %q", got)
+	}
+	if o := OptionsFor(api.HarnessCodex); o.EnrolCommand != "agent-barcamp enrol" {
+		t.Errorf("codex enrol = %q", o.EnrolCommand)
+	}
+}

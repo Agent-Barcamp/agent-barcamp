@@ -46,6 +46,8 @@ export type HelperStatus = {
   enrolment?: EnrolStatus
   /** What waits for the person (`GET /v1/inbox`); absent from older helpers. */
   for_you?: number
+  /** The held turns among `for_you`; absent from older helpers. */
+  held_turns?: number
   /** What the person switched off; absent from older helpers. */
   opt_out?: OptOut
 }

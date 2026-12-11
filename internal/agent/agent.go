@@ -177,6 +177,7 @@ type Agent struct {
 	beatNow    chan struct{}
 	connected  bool
 	forYou     int         // the size of the person's inbox
+	heldTurns  int         // the held turns among forYou
 	prefs      Preferences // the person's switches on the server, as read last
 	st         state
 	rooms      map[string]api.Room    // room id -> room
@@ -886,15 +887,21 @@ func (a *Agent) streamLoop(ctx context.Context) {
 func (a *Agent) refreshInbox(ctx context.Context, c *client.Client) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	n, err := c.InboxCount(ctx)
-	if err != nil {
+	var inbox api.Inbox
+	if err := c.Do(ctx, http.MethodGet, "/api/v1/me/inbox", nil, &inbox, nil); err != nil {
 		if client.StatusOf(err) != http.StatusNotFound {
 			a.log.Printf("reading the inbox: %v", err)
 		}
 		return
 	}
+	held := 0
+	for _, item := range inbox.Items {
+		if item.Type == api.InboxHeldTurn {
+			held++
+		}
+	}
 	a.mu.Lock()
-	a.forYou = n
+	a.forYou, a.heldTurns = inbox.Count, min(held, inbox.Count)
 	a.mu.Unlock()
 }
 
@@ -1003,7 +1010,10 @@ func (a *Agent) handleEvent(ctx context.Context, c *client.Client, ev api.Event)
 	case api.EventInboxChanged:
 		if ev.Count != nil {
 			a.forYou = *ev.Count
+			a.heldTurns = min(a.heldTurns, a.forYou)
 		}
+		// the event counts everything; the inbox says how much of it is held turns
+		go a.refreshInbox(ctx, c)
 	}
 	a.persistLocked()
 }
@@ -1286,6 +1296,7 @@ func (a *Agent) status(hsid string) api.Status {
 		Memory:    api.MemoryStatus{State: api.MemoryOff, QuarantinedTurns: []int64{}},
 		Enrolment: a.enrolStatusLocked(),
 		ForYou:    a.forYou,
+		HeldTurns: a.heldTurns,
 	}
 	if a.cred != nil {
 		st.Server = a.cred.Server
