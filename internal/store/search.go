@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -55,10 +56,10 @@ type SearchQuery struct {
 	Repo      string
 	// Attributes filter by the writing session (attributeMatch).
 	Attributes []api.AttributeFilter
-	Person    string
-	Harness   string
-	Since     *time.Time
-	Until     *time.Time
+	Person     string
+	Harness    string
+	Since      *time.Time
+	Until      *time.Time
 	// After continues a search after this candidate, in ranking order.
 	After *SearchCandidate
 	// SkipRepos lists repositories the caller may not read. Messages of
@@ -87,14 +88,51 @@ type SearchCandidate struct {
 const searchColumns = `type, key, id, session_id, room_id, kind, room_key, direct_person, repo, harness,
 	person, display, turn_seq, at`
 
-// sessionFilters are the filters on a session's items, with p as the
-// alias of the table that holds the item's person and t of the one that
-// holds its created_at.
+// sessionFilters are the conditions on a session's items, each " AND ..."
+// and only for the filters set, so that the planner estimates and prunes
+// from the statement itself. p is the alias of the table that holds the
+// item's person, t of the one that holds its created_at, and the session
+// is s.
 func sessionFilters(p, t string, q SearchQuery) string {
-	f := `(@repo = '' OR s.repo = @repo) AND ` + attributeMatch("s", "@attributes", "@own") + `
-		AND (@person = '' OR P.person = @person) AND (@harness = '' OR s.harness = @harness)
-		AND NOT (s.repo = ANY(@skip) AND P.person <> ALL(@own))`
-	return strings.ReplaceAll(f, "P.", p+".") + timeFilters(t, q)
+	var f string
+	if q.Repo != "" {
+		f += " AND s.repo = @repo"
+	}
+	if len(q.Attributes) > 0 {
+		f += " AND " + attributeMatch("s", "@attributes", "@own")
+	}
+	if q.Person != "" {
+		f += " AND " + p + ".person = @person"
+	}
+	if q.Harness != "" {
+		f += " AND s.harness = @harness"
+	}
+	if len(q.SkipRepos) > 0 {
+		f += " AND NOT (s.repo = ANY(@skip) AND " + p + ".person <> ALL(@own))"
+	}
+	return f + timeFilters(t, q)
+}
+
+// messageFilters are the conditions on messages like sessionFilters: by
+// their repo room or writing session, and without the repo rooms skipped.
+func messageFilters(q SearchQuery) string {
+	var f string
+	if q.Repo != "" {
+		f += " AND ((r.kind = 'repo' AND r.key = @repo) OR s.repo = @repo)"
+	}
+	if len(q.Attributes) > 0 {
+		f += " AND s.id IS NOT NULL AND " + attributeMatch("s", "@attributes", "@own")
+	}
+	if q.Person != "" {
+		f += " AND m.author_person = @person"
+	}
+	if q.Harness != "" {
+		f += " AND s.harness = @harness"
+	}
+	if len(q.SkipRepos) > 0 {
+		f += " AND NOT (r.kind = 'repo' AND r.key = ANY(@skip))"
+	}
+	return f + timeFilters("m", q)
 }
 
 // timeFilters bound created_at only when asked, so that the planner
@@ -123,7 +161,7 @@ func chunkLeg(q SearchQuery, match, extra string) string {
 			c.created_at AS at, ` + extra + `
 		FROM (SELECT c.*, s.repo, s.harness, s.person, s.display_name AS display
 			FROM turn_chunks c JOIN sessions s ON s.id = c.session_id
-			WHERE ` + match + ` AND ` + sessionFilters("s", "c", q) + `
+			WHERE ` + match + sessionFilters("s", "c", q) + `
 			ORDER BY c.created_at DESC LIMIT @cap) c
 		JOIN turns t ON t.session_id = c.session_id AND t.turn_seq = c.turn_seq AND t.created_at = c.created_at
 		WHERE t.scan_state <> 'hit'`
@@ -142,10 +180,7 @@ func ftsLegs(q SearchQuery) string {
 		JOIN rooms r ON r.id = m.room_id
 		LEFT JOIN sessions s ON s.id = m.author_session
 		WHERE (m.body_tsv || COALESCE(m.terms_tsv, ''::tsvector)) @@ to_tsquery('simple', @tsquery) AND m.retracted_at IS NULL
-			AND (@repo = '' OR (r.kind = 'repo' AND r.key = @repo) OR s.repo = @repo)
-			AND (@attributes::jsonb = '[]' OR (s.id IS NOT NULL AND ` + attributeMatch("s", "@attributes", "@own") + `))
-			AND (@person = '' OR m.author_person = @person) AND (@harness = '' OR s.harness = @harness)
-			AND NOT (r.kind = 'repo' AND r.key = ANY(@skip))` + timeFilters("m", q) + `
+			` + messageFilters(q) + `
 		ORDER BY m.created_at DESC LIMIT @cap)
 	UNION ALL
 	(` + chunkLeg(q, `c.tsv @@ to_tsquery('simple', @tsquery)`, `c.tsv, 1 AS weights`) + `)
@@ -154,23 +189,24 @@ func ftsLegs(q SearchQuery) string {
 			t.person, s.display_name, t.turn_seq, t.created_at, t.tsv, 3
 		FROM turns t
 		JOIN sessions s ON s.id = t.session_id
-		WHERE NOT t.chunked AND t.tsv @@ to_tsquery('simple', @tsquery) AND t.scan_state <> 'hit' AND ` + sessionFilters("t", "t", q) + `
+		WHERE NOT t.chunked AND t.tsv @@ to_tsquery('simple', @tsquery) AND t.scan_state <> 'hit'` + sessionFilters("t", "t", q) + `
 		ORDER BY t.created_at DESC LIMIT @cap)
 	UNION ALL
 	(SELECT 'summary', m.session_id::text, m.session_id::text, m.session_id::text, '', '', '', '', s.repo,
 			s.harness, m.person, s.display_name, 0, m.created_at, m.tsv || COALESCE(m.terms_tsv, ''::tsvector), 2
 		FROM summaries m
 		JOIN sessions s ON s.id = m.session_id
-		WHERE m.state = 'done' AND (m.tsv || COALESCE(m.terms_tsv, ''::tsvector)) @@ to_tsquery('simple', @tsquery) AND ` + sessionFilters("m", "m", q) + `
+		WHERE m.state = 'done' AND (m.tsv || COALESCE(m.terms_tsv, ''::tsvector)) @@ to_tsquery('simple', @tsquery)` + sessionFilters("m", "m", q) + `
 		ORDER BY m.created_at DESC LIMIT @cap)`
 }
 
 // searchSQL ranks the capped matches by ts_rank_cd. A relaxed query that
 // matches any of its clauses ranks items that match more clauses first.
-// With a trigram schema, the full-text ranking is fused by reciprocal rank
-// fusion with the ranking of chunks whose identifiers contain all
-// fragments, by their trigram word similarity to them.
-func searchSQL(q SearchQuery, trigramSchema string) string {
+// With trigram, the full-text ranking is fused by reciprocal rank fusion
+// with the ranking of chunks whose identifiers contain all fragments: by
+// how many fragments are whole parts of an identifier, then recency. Each
+// fragment is its own LIKE, which the trigram index serves.
+func searchSQL(q SearchQuery, trigram bool) string {
 	rank := `ts_rank_cd(CASE x.weights WHEN 1 THEN ` + chunkWeights + ` WHEN 2 THEN ` + proseWeights + ` ELSE ` +
 		turnWeights + ` END, x.tsv, q.q, ` + fmt.Sprint(rankNorm) + `)`
 	if len(q.Clauses) > 0 {
@@ -183,12 +219,15 @@ func searchSQL(q SearchQuery, trigramSchema string) string {
 			SELECT ` + searchColumns + `, (` + rank + `)::float8 AS rank
 			FROM (` + ftsLegs(q) + `) x CROSS JOIN q)`
 	ranked := `, ranked AS (SELECT ` + searchColumns + `, rank AS score FROM fts)`
-	if trigramSchema != "" {
-		similarity := pgx.Identifier{trigramSchema, "word_similarity"}.Sanitize()
+	if trigram {
+		likes := make([]string, len(q.Fragments))
+		for i := range q.Fragments {
+			likes[i] = fmt.Sprintf("c.idents LIKE @pattern%d", i)
+		}
 		ranked = `, tri AS (
 			SELECT ` + searchColumns + `, row_number() OVER (ORDER BY
-				(SELECT sum(` + similarity + `(f, y.idents)) FROM unnest(@fragments::text[]) f) DESC, at DESC, key) AS pos
-			FROM (` + chunkLeg(q, `c.idents LIKE ALL(@patterns)`, `c.idents`) + `) y),
+				(SELECT count(*) FROM unnest(@whole::text[]) w WHERE y.idents ~ w) DESC, at DESC, key) AS pos
+			FROM (` + chunkLeg(q, strings.Join(likes, " AND "), `c.idents`) + `) y),
 		ranked AS (
 			SELECT ` + searchColumns + `, sum(1.0 / (` + fmt.Sprint(rrfK) + ` + pos))::float8 AS score FROM (
 				SELECT ` + searchColumns + `, row_number() OVER (ORDER BY rank DESC, at DESC, key) AS pos FROM fts
@@ -219,18 +258,15 @@ func likePattern(s string) string {
 // Each kind of item contributes its searchCap newest matches, ranked by
 // ts_rank_cd with weights and length normalization. When the trigram index
 // is enabled and the query has identifier fragments, the searchCap newest
-// chunks whose identifiers contain all of them form a second ranking by
-// trigram similarity, fused with the first by reciprocal rank fusion. The repositories to skip are left out
+// chunks whose identifiers contain all of them form a second ranking,
+// fused with the first by reciprocal rank fusion. The repositories to skip are left out
 // before ranking, so with fusion a later page can rank an item higher than
 // it ranked before; the caller drops what it has seen.
 func (s *Store) SearchCandidates(ctx context.Context, q SearchQuery, limit int) ([]SearchCandidate, error) {
 	if q.TSQuery == "" {
 		return nil, errors.New("empty search query")
 	}
-	var trigramSchema string
-	if s.trigram.Load() && len(q.Fragments) > 0 {
-		trigramSchema = s.trigramSchema
-	}
+	trigram := s.trigram.Load() && len(q.Fragments) > 0
 	args := pgx.NamedArgs{"tsquery": q.TSQuery, "clauses": nonNil(q.Clauses), "repo": q.Repo, "attributes": attributeFilters(q.Attributes), "person": q.Person,
 		"harness": q.Harness, "skip": nonNil(q.SkipRepos), "own": nonNil(q.Own), "cap": searchCap, "limit": limit,
 		"after_score": nil, "after_at": nil, "after_key": ""}
@@ -243,14 +279,18 @@ func (s *Store) SearchCandidates(ctx context.Context, q SearchQuery, limit int) 
 	if q.After != nil {
 		args["after_score"], args["after_at"], args["after_key"] = q.After.Rank, q.After.At, q.After.Key
 	}
-	if trigramSchema != "" {
-		patterns := make([]string, len(q.Fragments))
+	if trigram {
+		whole := make([]string, len(q.Fragments))
 		for i, f := range q.Fragments {
-			patterns[i] = likePattern(f)
+			args[fmt.Sprintf("pattern%d", i)] = likePattern(f)
+			// the fragment between the characters that join identifiers
+			whole[i] = `(^|[ /._:@-])` + regexp.QuoteMeta(f) + `($|[ /._:@-])`
 		}
-		args["fragments"], args["patterns"] = q.Fragments, patterns
+		args["whole"] = whole
 	}
-	rows, err := s.pool.Query(ctx, searchSQL(q, trigramSchema), args)
+	// An unnamed statement is planned with its parameters every time: a
+	// cached generic plan cannot estimate how many items a query matches.
+	rows, err := s.pool.Query(ctx, searchSQL(q, trigram), pgx.QueryExecModeExec, args)
 	if err != nil {
 		return nil, err
 	}

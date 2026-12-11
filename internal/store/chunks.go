@@ -239,9 +239,6 @@ func (s *Store) EnableTrigram(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if valid {
-		s.trigramSchema = schema
-		s.trigram.Store(true)
-	}
+	s.trigram.Store(valid)
 	return valid, nil
 }

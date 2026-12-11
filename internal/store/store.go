@@ -54,10 +54,8 @@ type Publisher interface {
 type Store struct {
 	pool *pgxpool.Pool
 	pub  Publisher
-	// trigram is set once EnableTrigram found or made the trigram index,
-	// after trigramSchema names the schema of the pg_trgm extension.
-	trigram       atomic.Bool
-	trigramSchema string
+	// trigram is set once EnableTrigram found or made the trigram index.
+	trigram atomic.Bool
 }
 
 // Connect opens a connection pool to PostgreSQL.
