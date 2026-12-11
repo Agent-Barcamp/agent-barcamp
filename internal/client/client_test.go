@@ -109,7 +109,8 @@ func TestStreamResumesWithLastEventID(t *testing.T) {
 		done <- c.Stream(ctx, client.StreamOptions{OnEvent: col.on, MinBackoff: 10 * time.Millisecond, MaxBackoff: 20 * time.Millisecond})
 	}()
 
-	m1 := srv.Post(other.Owner, api.PostMessageRequest{SessionID: other.ID, ToSessionID: reg.Session.ID, Kind: api.KindQuestion, Body: "one"})
+	// a direct note wakes as a question does, without an inbox.changed event
+	m1 := srv.Post(other.Owner, api.PostMessageRequest{SessionID: other.ID, ToSessionID: reg.Session.ID, Kind: api.KindNote, Body: "one"})
 	ev := col.next(t)
 	if ev.Message == nil || ev.Message.ID != m1.ID || len(ev.Deliveries) != 1 || ev.Deliveries[0].Urgency != api.UrgencyWake {
 		t.Fatalf("event = %+v", ev)

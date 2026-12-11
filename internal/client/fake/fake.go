@@ -59,6 +59,12 @@ type Server struct {
 	turnDeletes       []TurnUpload
 	uploadFailure     int
 	quarantined       map[string]bool // session id/turn seq
+	heldAt            map[string]time.Time
+
+	dismissed   map[string]map[string]bool // person -> inbox item ids
+	inboxCounts map[string]int             // person -> inbox size last told
+	inboxPerson map[int64]string           // inbox.changed seq -> its person
+	inboxReads  int
 }
 
 // TurnUpload records one PUT or DELETE of a turn.
@@ -110,7 +116,9 @@ func (s *Server) turnsLocked(sessionID string) []api.UploadTurnRequest {
 func (s *Server) Quarantine(sessionID string, turnSeq int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.quarantined[sessionID+"/"+strconv.FormatInt(turnSeq, 10)] = true
+	key := sessionID + "/" + strconv.FormatInt(turnSeq, 10)
+	s.quarantined[key] = true
+	s.heldAt[key] = time.Now().UTC()
 	s.emitLocked(api.Event{Type: api.EventTurnQuarantined, At: time.Now().UTC(), SessionID: sessionID, TurnSeq: turnSeq})
 }
 
@@ -162,6 +170,10 @@ func New(t testing.TB) *Server {
 		updates:      map[string]int{},
 		turns:        map[string]map[int64]*api.UploadTurnRequest{},
 		quarantined:  map[string]bool{},
+		heldAt:       map[string]time.Time{},
+		dismissed:    map[string]map[string]bool{},
+		inboxCounts:  map[string]int{},
+		inboxPerson:  map[int64]string{},
 		subs:         map[*subscriber]struct{}{},
 		notify:       make(chan struct{}),
 	}
@@ -559,6 +571,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 		s.retractLocked(parts[1])
 		w.WriteHeader(204)
+	case len(parts) >= 2 && parts[0] == "me" && parts[1] == "inbox":
+		s.serveInboxLocked(w, r, c, parts)
 	case r.Method == "GET" && path == "/search":
 		writeError(w, 501, "not_implemented", "search is not implemented yet")
 	case len(parts) == 3 && parts[0] == "sessions" && parts[2] == "transcript" && r.Method == "DELETE":
@@ -760,6 +774,9 @@ func (s *Server) emitLocked(ev api.Event) {
 	s.events = append(s.events, ev)
 	close(s.notify)
 	s.notify = make(chan struct{})
+	if ev.Type != api.EventInboxChanged {
+		s.inboxChangedLocked()
+	}
 }
 
 // forWorkstation keeps the deliveries of one workstation's sessions.
@@ -853,9 +870,14 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		var batch []api.Event
 		for _, ev := range s.events {
-			if ev.Seq > cursor {
-				batch = append(batch, s.forWorkstationLocked(ev, c.ws))
+			if ev.Seq <= cursor {
+				continue
 			}
+			if person, ok := s.inboxPerson[ev.Seq]; ok && person != c.person {
+				cursor = ev.Seq // another person's inbox
+				continue
+			}
+			batch = append(batch, s.forWorkstationLocked(ev, c.ws))
 		}
 		notify := s.notify
 		s.mu.Unlock()

@@ -248,6 +248,16 @@ func (a *Agent) Handler() http.Handler {
 	} {
 		mux.HandleFunc(route, a.forward)
 	}
+	// the person's own views: /v1/<name> is the server's /api/v1/me/<name>
+	for _, route := range []string{
+		"GET /v1/inbox",
+		"POST /v1/inbox/{id}/dismiss",
+		"GET /v1/activity",
+	} {
+		mux.HandleFunc(route, func(w http.ResponseWriter, r *http.Request) {
+			a.forwardTo(w, r, "/api/v1/me"+strings.TrimPrefix(r.URL.EscapedPath(), "/v1"))
+		})
+	}
 	return mux
 }
 

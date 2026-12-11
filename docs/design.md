@@ -237,12 +237,16 @@ A mod in the plugin shows a status line below the prompt at all times:
 | Quarantined by the server | `⚠ review turn 9` |
 | Private session | `○ private` |
 
-A slash command opens a pane beside the chat without starting a model turn:
+While questions for the person wait, `? 2 for you` replaces who is around the fire, and a band above the prompt shows the newest one with its actions: answer it in the band, let the agent answer (a prompt put in the prompt box), open its thread in the pane, or put it off. A held turn shows there too.
 
-- **Rooms**: tabs per joined room with recent history and kinds marked, and a field to post as the person.
-- **Online**: who is connected, per person: sessions with harness, repository, attributes, idle or busy.
+A slash command opens a pane beside the chat without starting a model turn, one view top to bottom:
+
+- **For you**: the questions that wait for the person, each with a field to answer it, and their held turns.
+- **Around the fire**: the sessions in the person's rooms, named by what they work on, idle or busy.
+- **Just happened**: the latest messages in those rooms and sessions that ended.
+- **Rooms**: a joined room's conversation with kinds marked, or one thread, and a field to post as the person.
 - **Memory**: this session's turns with their state; hold a pending turn; delete a turn, the session or everything since a time, after a confirmation.
-- **Search**: chat and memory together, with links into the web UI.
+- **Search**: chat and memory together.
 
 The mod talks only to the helper's socket, so it updates while the model is idle. The plugin pins the minimum Claude Code version because the mod API is still early access. Where mods do not run (`claude -p`, remote and WSL sessions of the desktop app), a status command and an optional classic `statusLine` script are the fallback.
 

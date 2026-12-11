@@ -23,6 +23,7 @@ const (
 	OK        Color = "ok"
 	Error     Color = "error"
 	Attention Color = "attention"
+	Question  Color = "question"
 	Muted     Color = "muted"
 )
 
@@ -197,6 +198,11 @@ func Segments(s Snapshot, now time.Time, o Options) []Segment {
 		line = append(line, Segment{Text: " "}, Segment{Text: "#", Color: Muted}, Segment{Text: name})
 	}
 	line = append(line, Segment{Text: "  "})
+	// what waits for the person takes the place of who is around the fire
+	if st.ForYou > 0 {
+		line = append(line, Segment{Text: fmt.Sprintf("? %d for you", st.ForYou), Color: Question})
+		return append(line, memory...)
+	}
 	if drawn := seats(st.Online); drawn != "" {
 		line = append(line, Segment{Text: drawn + " "})
 	}

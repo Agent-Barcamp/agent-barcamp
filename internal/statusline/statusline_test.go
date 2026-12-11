@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,6 +30,7 @@ func TestSharedCases(t *testing.T) {
 			Line        string `json:"line"`
 			HeadColor   string `json:"head_color"`
 			MemoryColor string `json:"memory_color"`
+			ForYouColor string `json:"for_you_color"`
 		} `json:"cases"`
 	}
 	if err := json.Unmarshal(data, &file); err != nil {
@@ -53,19 +55,32 @@ func TestSharedCases(t *testing.T) {
 			if got := MemoryColor(segs); string(got) != c.MemoryColor {
 				t.Errorf("memory colour = %q, want %q", got, c.MemoryColor)
 			}
+			if got := forYouColor(segs); string(got) != c.ForYouColor {
+				t.Errorf("for you colour = %q, want %q", got, c.ForYouColor)
+			}
 		})
 	}
 }
 
+// forYouColor is the colour of the `? N for you` part, "" without one.
+func forYouColor(segments []Segment) Color {
+	for _, s := range segments {
+		if strings.HasSuffix(s.Text, " for you") {
+			return s.Color
+		}
+	}
+	return ""
+}
+
 func TestANSI(t *testing.T) {
-	segs := []Segment{{Text: "a"}, {Text: "b", Color: Brand, Bold: true}, {Text: "c", Color: Muted}}
+	segs := []Segment{{Text: "a"}, {Text: "b", Color: Brand, Bold: true}, {Text: "c", Color: Muted}, {Text: "d", Color: Question}}
 	for _, c := range []struct {
 		mode ColorMode
 		want string
 	}{
-		{TrueColor, "a\x1b[1;38;2;232;131;58mb\x1b[0m\x1b[38;2;138;147;166mc\x1b[0m"},
-		{Color256, "a\x1b[1;38;5;173mb\x1b[0m\x1b[38;5;103mc\x1b[0m"},
-		{NoColor, "abc"},
+		{TrueColor, "a\x1b[1;38;2;232;131;58mb\x1b[0m\x1b[38;2;138;147;166mc\x1b[0m\x1b[38;2;108;143;240md\x1b[0m"},
+		{Color256, "a\x1b[1;38;5;173mb\x1b[0m\x1b[38;5;103mc\x1b[0m\x1b[38;5;69md\x1b[0m"},
+		{NoColor, "abcd"},
 	} {
 		if got := ANSI(segs, c.mode); got != c.want {
 			t.Errorf("mode %d: ANSI = %q, want %q", c.mode, got, c.want)

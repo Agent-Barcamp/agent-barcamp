@@ -210,6 +210,15 @@ func (c *Client) Rooms(ctx context.Context) ([]api.Room, error) {
 	return out, err
 }
 
+// InboxCount returns how many items wait in the caller's inbox.
+func (c *Client) InboxCount(ctx context.Context) (int, error) {
+	var out struct {
+		Count int `json:"count"`
+	}
+	err := c.Do(ctx, http.MethodGet, "/api/v1/me/inbox", nil, &out, nil)
+	return out.Count, err
+}
+
 // JoinRoom joins a session to a room.
 func (c *Client) JoinRoom(ctx context.Context, req api.JoinRoomRequest) (api.Room, error) {
 	var out api.Room

@@ -1,21 +1,24 @@
-// Agent Barcamp's mod: the status line under the prompt, the /barcamp pane
-// beside the chat, and toasts. It talks only to the helper's socket.
+// Agent Barcamp's mod: the status line under the prompt, the band above it
+// while something waits for the person, the /barcamp pane beside the chat,
+// and toasts. It talks only to the helper's socket.
 
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Tab } from '../types'
-import { enrol, join, PANE_ID, poll, refreshPane, setPrivate, statusText, switchTab } from './actions'
+import type { Section } from '../types'
+import { enrol, join, openPane, PANE_ID, poll, refreshPane, setPrivate, statusText } from './actions'
+import { drawBand } from './band'
 import { plain, statusSegments } from './format'
 import { drawPane, segmentsText } from './pane'
 import { getSnapshot } from './session'
 
-const TABS: readonly string[] = ['rooms', 'online', 'memory', 'search']
+/** `/barcamp <word>`: the pane's section it scrolls to. */
+const SECTIONS: Record<string, Section> = { rooms: 'rooms', online: 'fire', memory: 'memory', search: 'search' }
 
 /** Seconds between pane refreshes while the pane is open. */
 const PANE_REFRESH_TICKS = 3
 
 const USAGE = [
-  '/barcamp [rooms|online|memory|search]  open the pane',
+  '/barcamp [rooms|online|memory|search]  open the pane (at that section)',
   '/barcamp status                        print the status line',
   '/barcamp private [on|off]              stop or resume session memory',
   '/barcamp join repo|task <key>          join another room',
@@ -49,8 +52,9 @@ export const register: Register = on => {
 
   on('command.run', { command: 'barcamp' }, async ($, e) => {
     const [verb = '', ...rest] = e.args.trim().split(/\s+/)
-    if (verb === '' || TABS.includes(verb)) {
-      return { text: await openPane($, (verb || 'rooms') as Tab), isTextDisplayOnly: true }
+    if (verb === '' || verb in SECTIONS) {
+      const placed = await openPane($, SECTIONS[verb])
+      return { text: placed ? 'Agent Barcamp pane opened.' : await statusText($), isTextDisplayOnly: true }
     }
     if (verb === 'status') return { text: await statusText($), isTextDisplayOnly: true }
     if (verb === 'private') {
@@ -68,6 +72,8 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: PANE_ID }, ($, e) => drawPane($, e))
 
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => (await drawBand($, e)) ?? next(e))
+
   on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
     const engine = await next(e)
     if (e.props.maxRows === 0) return engine
@@ -84,11 +90,4 @@ export const register: Register = on => {
 
 async function isPaneOpen($: EngineInterface): Promise<boolean> {
   return (await $.ui.panes()).some(one => one.id === PANE_ID)
-}
-
-async function openPane($: EngineInterface, shown: Tab): Promise<string> {
-  await poll($)
-  await switchTab($, shown)
-  const opened = await $.ui.open({ id: PANE_ID, title: 'Agent Barcamp' })
-  return opened.isPlaced ? 'Agent Barcamp pane opened.' : await statusText($)
 }
