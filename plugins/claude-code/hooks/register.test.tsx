@@ -182,7 +182,7 @@ test('the terminal status line follows the helper and toasts a failure once', as
   await clock.advance(3000)
   expect((await ui.find({ type: 'Text', text: /barcamp/ }))?.text).toContain('memory ⚠ 3 queued')
   expect(toasts.length).toBe(1)
-  expect(toasts[0]).toContain('3 turns queued')
+  expect(toasts[0]).toContain('3 parts queued')
   await ui.unmount()
 })
 
@@ -263,7 +263,7 @@ test('the band shows the newest question; a answers it in the band as the person
   expect(toasts.at(-1)).toBe('Answer sent to Dana.')
   // the answered question left; the held turn takes the band
   expect((await ui.find({ type: 'Text', text: /held for review/ }))?.text).toBe(
-    '⚠ Turn 9 of this session is held for review: possible-secret. Only you see it.',
+    '⚠ Part 9 of this session is held for review: possible-secret. Only you see it.',
   )
   expect((await ui.find({ type: 'Button', key: 'release' }))?.props).toMatchObject({ hotkey: 'r' })
   expect((await ui.find({ type: 'Button', key: 'delete' }))?.props).toMatchObject({ hotkey: 'd' })
@@ -415,13 +415,14 @@ test('the pane is one Now view: for you, just happened, around the fire, rooms, 
 
   expect(await text(/^For you/)).toBe('For you (2)')
   expect(await text(/Dana/)).toBe('? Dana · rate limiter · #api · 4 min ago  Is anyone changing the rate limiter?')
-  expect(await text(/^⚠ turn 9/)).toBe('⚠ turn 9 of this session is held for review: possible-secret. Only you see it.')
+  // a rule the web has no words for keeps its id
+  expect(await text(/^⚠ part 9/)).toBe('⚠ part 9 of this session is held for review: possible-secret. Only you see it.')
   expect(await text(/orders migration Kim/)).toBe('● busy orders migration Kim · #api · #general · Codex')
   expect(await text(/feat\/limits/)).toBe('● idle feat/limits this session · #api · Claude Code')
   expect(await text(/^2 min ago !/)).toBe('2 min ago ! Kim · orders migration in #api  renaming the orders table · 2 replies')
   expect(await text(/login fix/)).toBe('30 min ago login fix ended')
   expect(await text(/^! 2 min/)).toBe('! 2 min ago Kim · orders migration: renaming the orders table')
-  expect(await text(/^turn 9/)).toBe('turn 9 held for review: possible-secret')
+  expect(await text(/^part 9/)).toBe('part 9 held for review: possible-secret')
   expect((await ui.find({ type: 'Button', key: 'release-9' }))?.props.label).toBe('release')
   expect(await text(/^a answer/)).toBe(
     'a answer · g let the agent answer · o open · x dismiss · f for you · r rooms · m memory · s search',
@@ -517,7 +518,7 @@ test('deleting a turn asks first, and a cancel deletes nothing', async ($, on) =
 
   await $.command.run({ ...TYPED, args: 'memory' })
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect((await ui.find({ type: 'Text', text: /^turn 12/ }))?.text).toBe('turn 12 uploads in 1:30')
+  expect((await ui.find({ type: 'Text', text: /^part 12/ }))?.text).toBe('part 12 uploads in 1:30')
   expect((await ui.find({ type: 'Button', key: 'hold-12' }))?.props.label).toBe('keep back')
 
   await ui.press({ key: 'hold-12' })
@@ -709,7 +710,7 @@ test('a held turn of another session is named, and released from here by its ser
     id: 'turn:srv-7:4',
     session_id: 'srv-7',
     turn_seq: 4,
-    rules: ['aws-access-key'],
+    rules: ['aws-access-token'],
     author: { person: 'p0', session_id: 'srv-7', session_name: 'feat/limits' },
   }
   const routes: Route[] = [...inboxRoutes([elsewhere]), { method: 'POST', path: '/v1/sessions/srv-7/turns/4/release' }]
@@ -719,10 +720,10 @@ test('a held turn of another session is named, and released from here by its ser
   await clock.advance(1000)
   const ui = await $.ui.mount(BAND)
   expect((await ui.find({ type: 'Text', text: /held for review/ }))?.text).toBe(
-    '⚠ Turn 4 of "feat/limits" is held for review: aws-access-key. Only you see it.',
+    '⚠ Part 4 of "feat/limits" is held for review: an AWS access key. Only you see it.',
   )
   await ui.press({ key: 'release' })
-  expect(asked[0]).toContain('aws-access-key')
+  expect(asked[0]).toContain('The scan found what may be an AWS access key in it.')
   expect(requests.some(one => one.method === 'POST' && one.path === '/v1/sessions/srv-7/turns/4/release')).toBe(true)
   await ui.unmount()
 })
@@ -853,10 +854,10 @@ test('a helper error without a message gives a plain cause and what to do, never
   ])
   await $.command.run({ ...TYPED, args: '' })
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  // every call the pane makes here fails so (room history, turns): each says why in plain words
+  // every call the pane makes here fails so (room history, memory): each says why in plain words
   expect(JSON.stringify(await ui.drawn())).not.toContain('no reason given')
   expect((await ui.find({ type: 'Text', text: /: the helper/ }))?.text).toMatch(
-    /^(Room history|Turns): the helper does not offer this; it may be older than the plugin\. Start a new session to update it\.$/,
+    /^(Room history|Memory): the helper does not offer this; it may be older than the plugin\. Start a new session to update it\.$/,
   )
   await ui.unmount()
 })

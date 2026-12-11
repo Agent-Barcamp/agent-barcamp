@@ -18,7 +18,7 @@ import {
   restore,
 } from './actions'
 import type { Segment } from './format'
-import { agentMayAnswer, personName, questionSegments, THEME } from './format'
+import { agentMayAnswer, personName, questionSegments, ruleNames, THEME } from './format'
 import { getAnswering, getDismissed, getInbox, getSnapshot, setAnswering } from './session'
 
 /** The band's own answer field. */
@@ -111,7 +111,7 @@ async function drawQuestion($: EngineInterface, e: RenderInput<'AbovePrompt'>, i
 /** A held turn, named by its session and what the scan found, released or deleted in place. */
 function drawHeld($: EngineInterface, e: RenderInput<'AbovePrompt'>, item: InboxItem, others: number, mine: string) {
   const { Box, Button, Text } = $.ui.resolve(e)
-  const found = item.rules?.length ? `: ${item.rules.join(', ')}` : ''
+  const found = item.rules?.length ? `: ${ruleNames(item.rules)}` : ''
   return (
     <Box flexDirection="column">
       <Text color={THEME.attention} maxLines={2}>{`⚠ ${capital(heldTurnName(item, mine))} is held for review${found}. Only you see it.`}</Text>

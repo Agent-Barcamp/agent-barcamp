@@ -54,6 +54,7 @@ import {
   questionSegments,
   roomLabel,
   roomNames,
+  ruleNames,
   sessionName,
   statusSegments,
   THEME,
@@ -77,9 +78,9 @@ const KIND_MARK: Record<MessageKind, { mark: string; color: Color }> = {
 
 /** What the composer posts as, in the words of the contract. */
 const POST_KINDS: readonly { value: MessageKind; label: string }[] = [
-  { value: 'note', label: 'Note' },
+  { value: 'note', label: '· Note' },
   { value: 'question', label: '? Ask' },
-  { value: 'warning', label: '! Warn everyone' },
+  { value: 'warning', label: '! Warning' },
 ]
 
 /** A busy session's seat burns in the ember; an idle one is calm. */
@@ -176,7 +177,7 @@ function forYou($: EngineInterface, e: RenderInput, items: InboxItem[], now: num
       {items.length === 0 && <Text dimColor>Nothing waits for you.</Text>}
       {items.map(item => {
         if (item.type === 'held_turn') {
-          const found = item.rules?.length ? `: ${item.rules.join(', ')}` : ''
+          const found = item.rules?.length ? `: ${ruleNames(item.rules)}` : ''
           return (
             <Box flexDirection="column">
               <Text color={THEME.attention} maxLines={2}>{`⚠ ${heldTurnName(item, mine)} is held for review${found}. Only you see it.`}</Text>
@@ -401,19 +402,19 @@ function memory($: EngineInterface, e: RenderInput, current: Snapshot, turns: Tu
     <Box flexDirection="column">
       {heading($, e, 'memory', 'Memory')}
       {state === 'private' && (
-        <Text dimColor>This session is private: no further turns are captured. /barcamp private off resumes.</Text>
+        <Text dimColor>This session is private: nothing more of it is captured. /barcamp private off resumes.</Text>
       )}
-      {turns.length === 0 && <Text dimColor>No turns captured yet.</Text>}
+      {turns.length === 0 && <Text dimColor>Nothing of this session is captured yet.</Text>}
       {turns.map(turn => (
         <Box flexDirection="row" gap={1}>
           <Text>
-            {`turn ${turn.turn_seq} `}
+            {`part ${turn.turn_seq} `}
             <Text color={turn.state === 'failed' ? 'error' : turn.state === 'quarantined' ? 'warning' : undefined}>
               {TURN_LABEL[turn.state]}
               {turn.state === 'pending' && turn.upload_in_seconds !== undefined
                 ? ` ${countdown(turn.upload_in_seconds - elapsed)}`
                 : ''}
-              {turn.state === 'quarantined' && rules(turn.turn_seq).length > 0 ? `: ${rules(turn.turn_seq).join(', ')}` : ''}
+              {turn.state === 'quarantined' && rules(turn.turn_seq).length > 0 ? `: ${ruleNames(rules(turn.turn_seq))}` : ''}
             </Text>
             <Text dimColor>{turn.preview ? ` ${turn.preview}` : ''}</Text>
           </Text>

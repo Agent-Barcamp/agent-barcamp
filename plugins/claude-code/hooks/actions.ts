@@ -18,7 +18,7 @@ import type {
   Snapshot,
   Turn,
 } from '../types'
-import { agentPrompt, namedRooms, personName, plain, roomNames, statusSegments } from './format'
+import { agentPrompt, namedRooms, personName, plain, roomNames, ruleNames, statusSegments } from './format'
 import { enc, settingsPath } from './helper'
 import type { FormatOptions } from './format'
 import type { Reply } from './helper'
@@ -204,7 +204,7 @@ async function toastOnce($: EngineInterface, current: Snapshot): Promise<void> {
   await setToasted($, key)
   if (memory?.state === 'failed') {
     $.ui.toast(
-      `Session memory upload failed: ${memory.queued ?? 0} turns queued. They upload once the server is reachable.`,
+      `Session memory upload failed: ${memory.queued ?? 0} parts queued. They upload once the server is reachable.`,
       { timeoutMs: 8000 },
     )
   } else if (memory?.state === 'quarantined') {
@@ -212,9 +212,9 @@ async function toastOnce($: EngineInterface, current: Snapshot): Promise<void> {
     const held = (await getInbox($)).items.find(
       item => item.type === 'held_turn' && item.turn_seq === turn && item.session_id === current.status?.session_id,
     )
-    const found = held?.rules?.length ? held.rules.join(', ') : 'a possible secret'
+    const found = held?.rules?.length ? ruleNames(held.rules) : 'a possible secret'
     $.ui.toast(
-      `Turn ${turn ?? '?'} is held for review: the server's scan found ${found}. Only you see it until you release or delete it in /barcamp memory.`,
+      `Part ${turn ?? '?'} of this session is held for review: the server's scan found what may be ${found}. Only you see it until you release or delete it in /barcamp memory.`,
       { timeoutMs: 8000 },
     )
   }
@@ -313,7 +313,7 @@ async function refreshActivity($: EngineInterface): Promise<void> {
 async function refreshTurns($: EngineInterface): Promise<void> {
   const { helper, harnessSessionId } = await bind($)
   const reply = await helper.call<Turn[]>('GET', `/v1/turns/${enc(harnessSessionId)}`)
-  if (reply.kind !== 'ok') return notice($, failure('Turns', reply))
+  if (reply.kind !== 'ok') return notice($, failure('Memory', reply))
   await updatePane($, { turns: reply.data ?? [] })
 }
 
@@ -456,17 +456,17 @@ export async function restore($: EngineInterface, item: InboxItem): Promise<void
   await refreshInbox($)
 }
 
-/** A held turn as the person reads it: `turn 9 of "orders migration"`. */
+/** A held turn as the person reads it: `part 9 of "orders migration"`. */
 export function heldTurnName(item: InboxItem, mySession: string): string {
   const name = item.author?.session_name
   const of = item.session_id === mySession ? 'of this session' : name ? `of "${name}"` : 'of another session of yours'
-  return `turn ${item.turn_seq ?? '?'} ${of}`
+  return `part ${item.turn_seq ?? '?'} ${of}`
 }
 
 /** Lifts the hold of the server's scan from a turn of any of the person's sessions, once they confirm. */
 export async function releaseHeld($: EngineInterface, item: InboxItem): Promise<void> {
   const mine = (await getSnapshot($)).status?.session_id ?? ''
-  const found = item.rules?.length ? ` The scan found ${item.rules.join(', ')} in it.` : ''
+  const found = item.rules?.length ? ` The scan found what may be ${ruleNames(item.rules)} in it.` : ''
   const question = `Release ${heldTurnName(item, mine)}? Readers of its rooms can then search and read it.${found}`
   if (!(await confirm($, question, 'Release'))) return
   const { helper } = await bind($)
@@ -500,7 +500,7 @@ async function confirm($: EngineInterface, question: string, yes: string): Promi
 export async function holdTurn($: EngineInterface, seq: number): Promise<void> {
   const { helper, harnessSessionId } = await bind($)
   const reply = await helper.call('POST', `/v1/turns/${enc(harnessSessionId)}/${seq}/hold`)
-  await notice($, reply.kind === 'ok' ? `Turn ${seq} stays on this machine until you let it upload.` : failure('Keep back', reply))
+  await notice($, reply.kind === 'ok' ? `Part ${seq} stays on this machine until you let it upload.` : failure('Keep back', reply))
   await refreshPane($)
 }
 
@@ -509,24 +509,24 @@ export async function holdTurn($: EngineInterface, seq: number): Promise<void> {
  * the server's scan held for review.
  */
 export async function releaseTurn($: EngineInterface, seq: number, heldForReview = false): Promise<void> {
-  if (heldForReview && !(await confirm($, `Release turn ${seq} of this session? Readers of its rooms can then search and read it.`, 'Release'))) {
+  if (heldForReview && !(await confirm($, `Release part ${seq} of this session? Readers of its rooms can then search and read it.`, 'Release'))) {
     return
   }
   const { helper, harnessSessionId } = await bind($)
   const reply = await helper.call('DELETE', `/v1/turns/${enc(harnessSessionId)}/${seq}/hold`)
-  const done = heldForReview ? `Turn ${seq} is released.` : `Turn ${seq} uploads after its hold window.`
+  const done = heldForReview ? `Part ${seq} is released.` : `Part ${seq} uploads after its hold window.`
   await notice($, reply.kind === 'ok' ? done : failure('Release', reply))
   await refreshInbox($)
   await refreshPane($)
 }
 
 export async function deleteTurn($: EngineInterface, seq: number): Promise<void> {
-  if (!(await confirm($, `Delete turn ${seq} of this session, locally and on the server?`, 'Delete'))) {
+  if (!(await confirm($, `Delete part ${seq} of this session, locally and on the server?`, 'Delete'))) {
     return
   }
   const { helper, harnessSessionId } = await bind($)
   const reply = await helper.call('DELETE', `/v1/turns/${enc(harnessSessionId)}/${seq}`)
-  await notice($, reply.kind === 'ok' ? `Turn ${seq} deleted.` : failure('Delete', reply))
+  await notice($, reply.kind === 'ok' ? `Part ${seq} deleted.` : failure('Delete', reply))
   await refreshPane($)
 }
 
@@ -560,7 +560,7 @@ function sinceTime(label: string, now: number): string | undefined {
 export async function deleteSince($: EngineInterface): Promise<void> {
   let label: string
   try {
-    label = await $.ui.ask('Delete the turns of this session since when?', {
+    label = await $.ui.ask('Delete the parts of this session since when?', {
       options: Object.keys(SINCE),
       header: 'Delete since',
     })
@@ -569,10 +569,10 @@ export async function deleteSince($: EngineInterface): Promise<void> {
   }
   const since = sinceTime(label, await $.clock.now())
   if (since === undefined) return notice($, `Not a range: ${label}.`)
-  if (!(await confirm($, `Delete every turn of this session since ${since}?`, 'Delete'))) return
+  if (!(await confirm($, `Delete every part of this session since ${since}?`, 'Delete'))) return
   const { helper, harnessSessionId } = await bind($)
   const reply = await helper.call('DELETE', `/v1/turns/${enc(harnessSessionId)}?since=${enc(since)}`)
-  await notice($, reply.kind === 'ok' ? `Turns since ${since} deleted.` : failure('Delete', reply))
+  await notice($, reply.kind === 'ok' ? `Parts since ${since} deleted.` : failure('Delete', reply))
   await refreshPane($)
 }
 
@@ -598,7 +598,7 @@ export async function setPrivate($: EngineInterface, isPrivate: boolean): Promis
   if (reply.kind !== 'ok') return failure('Private', reply)
   return isPrivate
     ? 'This session is private: nothing more of it is captured. Chat goes on.'
-    : 'Session memory resumes from the next turn.'
+    : 'Session memory resumes from the next part.'
 }
 
 /**

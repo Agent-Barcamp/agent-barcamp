@@ -98,7 +98,7 @@ export function memorySegment(
       return { text: `⚠ ${memory.queued ?? 0} queued`, color: 'error' }
     case 'quarantined':
       return {
-        text: `⚠ review turn ${memory.quarantined_turns?.[0] ?? '?'}`,
+        text: `⚠ review part ${memory.quarantined_turns?.[0] ?? '?'}`,
         color: 'attention',
       }
     case 'private':
@@ -107,6 +107,32 @@ export function memorySegment(
     default:
       return { text: 'off', color: 'muted' }
   }
+}
+
+/** What the secret scan's common rules found, in the web's words. */
+const RULE_NAMES: Record<string, string> = {
+  'generic-api-key': 'an API key',
+  'aws-access-token': 'an AWS access key',
+  'private-key': 'a private key',
+  'github-pat': 'a GitHub token',
+  'github-fine-grained-pat': 'a GitHub token',
+  'gitlab-pat': 'a GitLab token',
+  'slack-bot-token': 'a Slack token',
+  'slack-user-token': 'a Slack token',
+  jwt: 'a signed token (JWT)',
+  password: 'a password',
+  'stripe-access-token': 'a Stripe key',
+  'gcp-api-key': 'a Google Cloud key',
+}
+
+/** A scan rule in plain words where the web has them, else its id. */
+export function ruleName(rule: string): string {
+  return RULE_NAMES[rule.toLowerCase()] ?? rule
+}
+
+/** Rules in plain words, each named once: `an API key, a password`. */
+export function ruleNames(rules: readonly string[]): string {
+  return [...new Set(rules.map(ruleName))].join(', ')
 }
 
 /** A person as people read them. */

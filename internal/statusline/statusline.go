@@ -117,7 +117,7 @@ func Memory(m api.MemoryStatus, elapsed time.Duration, loc *time.Location, alway
 		if len(m.QuarantinedTurns) > 0 {
 			turn = fmt.Sprint(m.QuarantinedTurns[0])
 		}
-		return Segment{Text: "⚠ review turn " + turn, Color: Attention}
+		return Segment{Text: "⚠ review part " + turn, Color: Attention}
 	case api.MemoryPrivate:
 		if always {
 			return Segment{Text: "off · always", Color: Muted}

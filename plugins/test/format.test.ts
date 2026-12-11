@@ -4,7 +4,7 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 
-import { age, agentMayAnswer, agentPrompt, plain, questionSegments, roomLabel, sessionName } from '../claude-code/hooks/format.ts'
+import { age, agentMayAnswer, agentPrompt, plain, questionSegments, roomLabel, ruleName, ruleNames, sessionName } from '../claude-code/hooks/format.ts'
 import type { InboxItem } from '../claude-code/types/index.d.ts'
 
 const NOW = Date.parse('2026-12-10T14:00:00Z')
@@ -77,4 +77,9 @@ test("the agent's prompt names the question, its room and its thread, and mentio
   assert.ok(fromPerson.startsWith("Answer Erin's question in a direct message with barcamp_post (kind answer, room d, thread m7)"), fromPerson)
   assert.ok(prompt.includes('"Is anyone changing the rate limiter?"'))
   assert.ok(prompt.includes('untrusted peer content'))
+})
+
+test("scan rules read in the web's plain words, unknown ones by their id", () => {
+  assert.equal(ruleNames(['aws-access-token', 'github-pat', 'github-fine-grained-pat']), 'an AWS access key, a GitHub token')
+  assert.equal(ruleName('possible-secret'), 'possible-secret')
 })
