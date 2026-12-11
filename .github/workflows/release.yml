@@ -32,7 +32,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
 
-  # Pins both plugins to the release just published, committed to main.
+  # Pins both plugins to the release just published, committed to main and
+  # tagged plugins/<tag>: the release tag cannot hold the hashes of the
+  # binaries built from it, so marketplaces pin the plugins to this tag.
   pin-plugins:
     needs: binaries
     runs-on: ubuntu-latest
@@ -62,9 +64,9 @@ jobs:
             plugins/claude-code/.claude-plugin/plugin.json plugins/codex/.codex-plugin/plugin.json
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git diff --quiet && exit 0
-          git commit -am "chore(plugins): pin $TAG"
-          git push origin HEAD:main
+          git diff --quiet || git commit -am "chore(plugins): pin $TAG"
+          git tag -a "plugins/$TAG" -m "Plugins pinned to $TAG"
+          git push origin HEAD:main "plugins/$TAG"
 
   image:
     runs-on: ubuntu-latest

@@ -24,6 +24,8 @@ Answer `y` to add the marketplace, then pick a scope (user scope installs it for
 
 The plugin needs Claude Code 2.1.332 or later, because the mod API is still early access. On an older Claude Code the whole plugin stays off, hooks and MCP server included.
 
+To list the plugin in your organization's own marketplace, use a `git-subdir` source with `path` `plugins/claude-code` and pin it to the tag `plugins/v<version>` and that tag's commit. The release tag `v<version>` itself still carries the previous release's pins, because the hashes of a release's binaries are only known after it was built; each release commits them afterwards and tags that commit `plugins/v<version>`.
+
 ### Codex
 
 Add the repository as a marketplace and install the plugin:
