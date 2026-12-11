@@ -506,20 +506,41 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, c caller) {
 		delete(s.members[parts[1]], req.SessionID)
 		w.WriteHeader(204)
 	case len(parts) == 3 && parts[0] == "rooms" && parts[2] == "messages" && r.Method == "GET":
-		before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
-		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		q := r.URL.Query()
+		before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
+		after, _ := strconv.ParseInt(q.Get("after"), 10, 64)
+		thread := q.Get("thread")
+		limit, _ := strconv.Atoi(q.Get("limit"))
 		if limit <= 0 || limit > 200 {
 			limit = 50
 		}
-		var out []api.Message
+		out := []api.Message{}
 		for _, m := range s.messages {
-			if m.RoomID == parts[1] && (before == 0 || m.Seq < before) {
+			if m.RoomID == parts[1] && (before == 0 || m.Seq < before) && m.Seq > after &&
+				(thread == "" || m.ID == thread || m.ThreadID == thread) {
 				out = append(out, *m)
 			}
 		}
 		sort.Slice(out, func(i, j int) bool { return out[i].Seq > out[j].Seq })
+		page := api.MessagePage{Messages: out}
 		if len(out) > limit {
-			out = out[:limit]
+			page = api.MessagePage{Messages: out[:limit], Truncated: true, NextBefore: out[limit-1].Seq}
+		}
+		if q.Get("format") == "page" {
+			writeJSON(w, 200, page)
+			return
+		}
+		writeJSON(w, 200, page.Messages)
+	case len(parts) == 2 && parts[0] == "messages" && r.Method == "GET":
+		m, ok := s.messages[parts[1]]
+		if !ok {
+			writeError(w, 404, "not_found", "no such message")
+			return
+		}
+		room := s.rooms[m.RoomID]
+		out := api.MessageLookup{Message: *m, Room: &api.RoomLink{ID: room.ID, Kind: room.Kind, Key: room.Key}}
+		if root, ok := s.messages[m.ThreadID]; ok {
+			out.ThreadRoot = root
 		}
 		writeJSON(w, 200, out)
 	case len(parts) == 3 && parts[0] == "rooms" && parts[2] == "presence" && r.Method == "GET":
