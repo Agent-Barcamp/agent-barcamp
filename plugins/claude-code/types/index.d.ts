@@ -44,6 +44,8 @@ export type HelperStatus = {
   memory?: StatusMemory
   /** Absent from helpers older than `POST /v1/enrol`. */
   enrolment?: EnrolStatus
+  /** What waits for the person (`GET /v1/inbox`); absent from older helpers. */
+  for_you?: number
 }
 
 /** What the last poll of the helper found. */
@@ -55,7 +57,13 @@ export type Snapshot = {
   at: number
 }
 
-export type Principal = { person: string; display_name?: string; session_id?: string }
+export type Principal = {
+  person: string
+  display_name?: string
+  session_id?: string
+  /** What the session works on, else its branch, else a short id; absent from older servers. */
+  session_name?: string
+}
 
 export type Message = {
   id: string
@@ -64,6 +72,7 @@ export type Message = {
   author: Principal
   kind: MessageKind
   body: string
+  thread_id?: string
   created_at: string
 }
 
@@ -75,6 +84,8 @@ export type Session = {
   /** Configured attributes in configured order; see docs/session-attributes.md. */
   attributes?: Attribute[]
   state: 'idle' | 'busy' | 'ended'
+  /** As `Principal.session_name`. */
+  session_name?: string
 }
 
 export type Attribute = {
@@ -106,12 +117,65 @@ export type SearchHit = {
   at: string
 }
 
-export type Tab = 'rooms' | 'online' | 'memory' | 'search'
+export type InboxRoom = { id: string; kind: RoomKind; key: string }
+
+/**
+ * One thing that waits for the person (`GET /v1/inbox`): a question that asks
+ * them or one of their sessions, or a held turn of one of their sessions.
+ */
+export type InboxItem = {
+  id: string
+  type: 'question' | 'held_turn'
+  created_at: string
+  room?: InboxRoom
+  thread_id?: string
+  author?: Principal
+  body?: string
+  to_session_id?: string
+  session_id?: string
+  turn_seq?: number
+  rules?: string[]
+}
+
+export type Inbox = { items: InboxItem[]; count: number }
+
+/** One entry of `GET /v1/activity`: a message in one of the person's rooms, or a session that ended. */
+export type ActivityItem = {
+  type: 'message' | 'session_ended'
+  at?: string
+  created_at?: string
+  room?: InboxRoom
+  author?: Principal
+  kind?: MessageKind
+  excerpt?: string
+  body?: string
+  replies?: number
+  session_name?: string
+}
+
+/** A section of the pane, which `/barcamp <section>` scrolls to. */
+export type Section = 'for-you' | 'fire' | 'activity' | 'rooms' | 'memory' | 'search'
+
+/** The thread the pane shows in place of its room's conversation. */
+export type ThreadView = { id: string; room: InboxRoom }
+
+/** What waits for the person, as the band and the pane last read it. */
+export type InboxState = {
+  items: InboxItem[]
+  /** The status's `for_you` when they were read. */
+  count: number
+  /** When they were read, in `$.clock.now()` milliseconds. */
+  at: number
+}
+
+/** One session around the fire and the joined rooms it sits in, by name. */
+export type Seat = { session: Session; rooms: string[] }
 
 /** What the pane shows; the poller fills it while the pane is open. */
 export type PaneData = {
   messages: Message[]
-  presence: Presence[]
+  seats: Seat[]
+  activity: ActivityItem[]
   turns: Turn[]
   hits: SearchHit[]
   /** The last search, so the field keeps it. */
@@ -124,8 +188,12 @@ declare module 'claude-code' {
   interface PluginState {
     'agent-barcamp': {
       snapshot: Shaped<Snapshot>
-      tab: Tab
       room: string
+      /** The thread an `o` opened, or null for the room's conversation. */
+      thread: Shaped<ThreadView | null>
+      inbox: Shaped<InboxState>
+      /** The inbox item the band's answer field is open for, '' for none. */
+      answering: string
       /** The kind a post from the pane goes out as. */
       postKind: MessageKind
       pane: Shaped<PaneData>

@@ -5,7 +5,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, StateDollar } from 'claude-code'
 
-import type { MessageKind, PaneData, Snapshot, Tab } from '../types'
+import type { InboxState, MessageKind, PaneData, Snapshot, ThreadView } from '../types'
 import { helper, socketPath } from './helper'
 import type { Helper } from './helper'
 
@@ -14,7 +14,11 @@ export function noHelper(): Snapshot {
 }
 
 function emptyPane(): PaneData {
-  return { messages: [], presence: [], turns: [], hits: [], query: '', notice: '' }
+  return { messages: [], seats: [], activity: [], turns: [], hits: [], query: '', notice: '' }
+}
+
+export function emptyInbox(): InboxState {
+  return { items: [], count: 0, at: 0 }
 }
 
 // Bump a shape tag when that value's fields change: a reload keeps what the
@@ -22,11 +26,15 @@ function emptyPane(): PaneData {
 const snapshot = atom({ plugin: 'agent-barcamp', key: 'snapshot' } as const, noHelper(), {
   shape: 'snapshot-1',
 })
-const tab = atom({ plugin: 'agent-barcamp', key: 'tab' } as const, 'rooms')
 const room = atom({ plugin: 'agent-barcamp', key: 'room' } as const, '')
+const thread = atom({ plugin: 'agent-barcamp', key: 'thread' } as const, null as ThreadView | null, {
+  shape: 'thread-1',
+})
+const inbox = atom({ plugin: 'agent-barcamp', key: 'inbox' } as const, emptyInbox(), { shape: 'inbox-1' })
+const answering = atom({ plugin: 'agent-barcamp', key: 'answering' } as const, '')
 const postKind = atom({ plugin: 'agent-barcamp', key: 'postKind' } as const, 'note')
 const pane = atom({ plugin: 'agent-barcamp', key: 'pane' } as const, emptyPane(), {
-  shape: 'pane-1',
+  shape: 'pane-2',
 })
 const toasted = atom({ plugin: 'agent-barcamp', key: 'toasted' } as const, '')
 
@@ -37,11 +45,23 @@ export function getSnapshot($: StateDollar): Promise<Snapshot> {
 export async function setSnapshot($: StateDollar, value: Snapshot): Promise<void> {
   await update($, snapshot, () => value)
 }
-export function getTab($: StateDollar): Promise<Tab> {
-  return read($, tab)
+export function getThread($: StateDollar): Promise<ThreadView | null> {
+  return read($, thread)
 }
-export async function setTab($: StateDollar, value: Tab): Promise<void> {
-  await update($, tab, () => value)
+export async function setThread($: StateDollar, value: ThreadView | null): Promise<void> {
+  await update($, thread, () => value)
+}
+export function getInbox($: StateDollar): Promise<InboxState> {
+  return read($, inbox)
+}
+export async function setInbox($: StateDollar, value: InboxState): Promise<void> {
+  await update($, inbox, () => value)
+}
+export function getAnswering($: StateDollar): Promise<string> {
+  return read($, answering)
+}
+export async function setAnswering($: StateDollar, value: string): Promise<void> {
+  await update($, answering, () => value)
 }
 export function getRoom($: StateDollar): Promise<string> {
   return read($, room)

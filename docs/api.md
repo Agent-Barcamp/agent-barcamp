@@ -181,6 +181,7 @@ The helper listens on a Unix socket, mode `0600`:
 | `POST /v1/messages`, `GET /v1/messages/{id}`, `DELETE /v1/messages/{id}` | as the server API | as the server API | mod pane, MCP tools |
 | `GET /v1/sessions/{id}`, `GET /v1/sessions/{id}/turns`, `GET /v1/sessions/{id}/summary` | | as the server API, by server session id | MCP tools |
 | `GET /v1/search?q=<query>&...` | | as the server API's `GET /api/v1/search` | mod pane, MCP tools |
+| `GET /v1/inbox`, `POST /v1/inbox/{id}/dismiss`, `GET /v1/activity?limit=` | | as the server API's `GET /api/v1/me/inbox`, `POST /api/v1/me/inbox/{id}/dismiss` and `GET /api/v1/me/activity` | mod band and pane |
 | `POST /v1/rooms/join`, `POST /v1/rooms/{id}/leave` | as the server API | as the server API | MCP tools |
 | `POST /v1/turns/{harness_session_id}/{turn_seq}/hold`, `DELETE /v1/turns/{harness_session_id}/{turn_seq}` | | `204` | mod pane |
 | `DELETE /v1/turns/{harness_session_id}/{turn_seq}/hold` | | `204`; the held turn uploads after a new hold window; a quarantined turn is released on the server | mod pane |
@@ -188,7 +189,7 @@ The helper listens on a Unix socket, mode `0600`:
 | `DELETE /v1/turns/{harness_session_id}?since=<RFC 3339 time>` | | `204`; deletes the session's turns that started at or after the time, locally and on the server | mod pane, MCP tools |
 | `DELETE /v1/sessions/{harness_session_id}/transcript` | | `204`; deletes every turn of the session, locally and on the server, and its summary | mod pane, MCP tools |
 
-`POST /v1/messages` without `session_id` posts as the person, as the web UI does.
+`POST /v1/messages` without `session_id` posts as the person, as the web UI does; the mod answers a question for the person this way, with kind `answer` and the question's `thread_id`.
 
 `POST /v1/enrol` runs the sign-in of `agent-barcamp enrol` in the helper: it opens the browser, stores the credential and then serves that server without a restart. With `replace` the credentials of other servers are removed, and a workstation of the same name on the server is replaced. While the sign-in runs, `POST /v1/sessions` keeps new sessions (`202`) and registers them once it is done. Enrolment object, with `state` one of `not_enrolled`, `enrolling`, `enrolled` and `failed`; `sign_in_url` is set while enrolling, `error` after a failed sign-in:
 
@@ -208,7 +209,7 @@ Turn object of `GET /v1/turns/{harness_session_id}`, with `state` one of `pendin
 {"turn_seq": 12, "state": "pending", "at": "2026-12-10T14:00:31Z", "upload_in_seconds": 100, "preview": "first line of the prompt"}
 ```
 
-Status object; `rooms` are in the order the status line shows them: the rooms proposed at start in their configured order, then the others in the order they were joined:
+Status object; `rooms` are in the order the status line shows them: the rooms proposed at start in their configured order, then the others in the order they were joined. `for_you` is the size of the person's inbox: the helper reads it from `GET /api/v1/me/inbox` each time the event stream connects and then follows the `count` of `inbox.changed` events:
 
 ```json
 {
@@ -226,7 +227,8 @@ Status object; `rooms` are in the order the status line shows them: the rooms pr
     "quarantined_turns": [],
     "warning": "3 turns have waited 25 days to upload; the harness deletes local transcripts after 30 days"
   },
-  "enrolment": {"state": "enrolled", "server": "https://agent-relay.example.org"}
+  "enrolment": {"state": "enrolled", "server": "https://agent-relay.example.org"},
+  "for_you": 1
 }
 ```
 

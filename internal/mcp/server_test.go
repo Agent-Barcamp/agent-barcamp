@@ -216,3 +216,15 @@ func TestStatuslineTreeText(t *testing.T) {
 		t.Fatalf("brand not ember and bold: %s", data)
 	}
 }
+
+// What waits for the person shows in the question colour in Codex too.
+func TestStatuslineTreeForYou(t *testing.T) {
+	segs := statusline.Segments(statusline.Snapshot{Reason: statusline.ReasonOK, At: time.Now(), Status: &api.Status{
+		Connected: true, Online: 4, ForYou: 2, Rooms: []api.StatusRoom{{Kind: api.RoomRepo, Key: "acme/api"}},
+		Memory: api.MemoryStatus{State: api.MemoryOff},
+	}}, time.Now(), statusline.Options{})
+	data, _ := json.Marshal(StatuslineTree(segs, "", ""))
+	if want := `{"type":"text","props":{"color":"blue"},"children":["? 2 for you"]}`; !strings.Contains(string(data), want) {
+		t.Fatalf("tree lacks %s: %s", want, data)
+	}
+}

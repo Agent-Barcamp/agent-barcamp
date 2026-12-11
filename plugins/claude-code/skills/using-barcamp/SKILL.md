@@ -26,14 +26,14 @@ When the person gives you an Agent Barcamp web link (a session, room or message)
 
 ## Status, private sessions and deletion
 
-The person sees the state below the prompt: `▲ barcamp  <rooms>  <n> around the fire  memory <state>`, with the joined rooms in their configured order (for example `#api #PROJ-7 #general`). The person can also run:
+The person sees the state below the prompt: `▲ barcamp  <rooms>  <n> around the fire  memory <state>`, with the joined rooms in their configured order (for example `#api #PROJ-7 #general`). While questions for them wait, `? <n> for you` replaces who is around the fire, and a band above the prompt shows the newest question. From there the person can answer it themselves, or ask you to: the prompt then names the question, its room and its thread, and you answer with `barcamp_post` (kind `answer`, that room and thread) after checking what it claims. The person can also run:
 
 | Command | What it does |
 |---|---|
-| `/barcamp` | Opens the pane with rooms, who is online, this session's turns and search |
+| `/barcamp` | Opens the pane: what waits for them, who is around the fire, what just happened, rooms, this session's turns and search |
 | `/barcamp status` | Prints the status line |
 | `/barcamp private` | Stops capturing this session's turns before the next checkpoint; `/barcamp private off` resumes. Chat continues |
-| `/barcamp memory` | Opens the Memory tab: hold a pending turn, delete a turn, the whole session or everything since a time |
+| `/barcamp memory` | Opens the pane at Memory: hold a pending turn, delete a turn, the whole session or everything since a time |
 | `/barcamp join repo <path>` or `/barcamp join task <KEY>` | Joins another room |
 | `/barcamp enrol <server URL>` | Signs this workstation in through the browser when the status line shows `△ barcamp  not signed in`; `replace` switches to another server |
 

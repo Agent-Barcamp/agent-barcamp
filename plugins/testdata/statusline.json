@@ -1,5 +1,5 @@
 {
-  "comment": "Status line cases every renderer of the line (the Claude Code mod, the Codex statusline provider, the classic statusLine command) must match. Rooms show in the order the helper gives them: the configured order of the rooms a session joined at start, then the others. `snapshot.at` and `now` are milliseconds; `line` is the plain text, `head_color` the colour role of the first segment (the fire and the name), `memory_color` the colour role of the memory part.",
+  "comment": "Status line cases every renderer of the line (the Claude Code mod, the Codex statusline provider, the classic statusLine command) must match. Rooms show in the order the helper gives them: the configured order of the rooms a session joined at start, then the others. `snapshot.at` and `now` are milliseconds; `line` is the plain text, `head_color` the colour role of the first segment (the fire and the name), `memory_color` the colour role of the memory part. `for_you_color`, where present, is the colour role of the `? N for you` part.",
   "cases": [
     {
       "name": "pending turn counts down",
@@ -516,6 +516,148 @@
       "line": "△ barcamp  signing in",
       "memory_color": "",
       "head_color": "muted"
+    },
+    {
+      "name": "a question for you replaces who is around the fire",
+      "time_zone": "UTC",
+      "now": 0,
+      "snapshot": {
+        "reason": "ok",
+        "at": 0,
+        "status": {
+          "connected": true,
+          "rooms": [
+            {
+              "id": "r",
+              "kind": "repo",
+              "key": "acme/api",
+              "online": 4
+            },
+            {
+              "id": "g",
+              "kind": "general",
+              "key": "general",
+              "online": 2
+            }
+          ],
+          "online": 4,
+          "for_you": 1,
+          "memory": {
+            "state": "ok",
+            "last_upload": "2026-12-10T14:02:00Z"
+          }
+        }
+      },
+      "line": "▲ barcamp  #api #general  ? 1 for you  memory ✓ 14:02",
+      "memory_color": "ok",
+      "head_color": "brand",
+      "for_you_color": "question"
+    },
+    {
+      "name": "questions and held turns for you count together",
+      "time_zone": "UTC",
+      "now": 0,
+      "snapshot": {
+        "reason": "ok",
+        "at": 0,
+        "status": {
+          "connected": true,
+          "rooms": [
+            {
+              "id": "r",
+              "kind": "repo",
+              "key": "acme/api",
+              "online": 1
+            },
+            {
+              "id": "g",
+              "kind": "general",
+              "key": "general",
+              "online": 2
+            }
+          ],
+          "online": 1,
+          "for_you": 3,
+          "memory": {
+            "state": "ok",
+            "last_upload": "2026-12-10T14:02:00Z"
+          }
+        }
+      },
+      "line": "▲ barcamp  #api #general  ? 3 for you  memory ✓ 14:02",
+      "memory_color": "ok",
+      "head_color": "brand",
+      "for_you_color": "question"
+    },
+    {
+      "name": "nothing for you shows who is around the fire",
+      "time_zone": "UTC",
+      "now": 0,
+      "snapshot": {
+        "reason": "ok",
+        "at": 0,
+        "status": {
+          "connected": true,
+          "rooms": [
+            {
+              "id": "r",
+              "kind": "repo",
+              "key": "acme/api",
+              "online": 4
+            },
+            {
+              "id": "g",
+              "kind": "general",
+              "key": "general",
+              "online": 2
+            }
+          ],
+          "online": 4,
+          "for_you": 0,
+          "memory": {
+            "state": "ok",
+            "last_upload": "2026-12-10T14:02:00Z"
+          }
+        }
+      },
+      "line": "▲ barcamp  #api #general  ●●●● 4 around the fire  memory ✓ 14:02",
+      "memory_color": "ok",
+      "head_color": "brand"
+    },
+    {
+      "name": "disconnected hides what waits for you",
+      "time_zone": "UTC",
+      "now": 0,
+      "snapshot": {
+        "reason": "ok",
+        "at": 0,
+        "status": {
+          "connected": false,
+          "rooms": [
+            {
+              "id": "r",
+              "kind": "repo",
+              "key": "acme/api",
+              "online": 4
+            },
+            {
+              "id": "g",
+              "kind": "general",
+              "key": "general",
+              "online": 2
+            }
+          ],
+          "online": 4,
+          "for_you": 2,
+          "memory": {
+            "state": "ok",
+            "last_upload": "2026-12-10T14:02:00Z"
+          }
+        }
+      },
+      "line": "△ barcamp  disconnected, retrying  memory ✓ 14:02",
+      "memory_color": "ok",
+      "head_color": "error"
     }
   ]
 }

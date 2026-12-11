@@ -68,7 +68,7 @@ type node struct {
 // states, so they follow it, and the brand's ember as it is.
 var treeColors = map[statusline.Color]string{
 	statusline.Brand: "#e8833a", statusline.OK: "green", statusline.Error: "red",
-	statusline.Attention: "yellow", statusline.Muted: "status-metadata",
+	statusline.Attention: "yellow", statusline.Question: "blue", statusline.Muted: "status-metadata",
 }
 
 // StatuslineTree renders the line as a Codex statusline UI tree with

@@ -7,7 +7,6 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
 import {
-  attributeText,
   countdown,
   paneHeader,
   plain,
@@ -22,6 +21,7 @@ type Case = {
   line: string
   head_color: string
   memory_color: string
+  for_you_color?: string
 }
 
 const { cases } = JSON.parse(
@@ -36,19 +36,10 @@ for (const one of cases) {
     // the memory part follows its label, as the helper's MemoryColor reads it
     const label = segments.at(-2)?.text === '  memory '
     assert.equal(label ? (segments.at(-1)?.color ?? '') : '', one.memory_color)
+    const forYou = segments.find(segment => segment.text.endsWith(' for you'))
+    assert.equal(forYou?.color ?? '', one.for_you_color ?? '')
   })
 }
-
-test('attributes render in their configured order with their labels', () => {
-  assert.equal(
-    attributeText([
-      { name: 'branch', label: 'Branch', value: 'feat/x' },
-      { name: 'team', value: 'payments' },
-    ]),
-    'Branch: feat/x · team: payments',
-  )
-  assert.equal(attributeText(undefined), '')
-})
 
 test('countdown never goes below zero', () => {
   assert.equal(countdown(-4), '0:00')

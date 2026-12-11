@@ -176,6 +176,7 @@ type Agent struct {
 	credWake   chan struct{}      // a new credential is stored
 	beatNow    chan struct{}
 	connected  bool
+	forYou     int // the size of the person's inbox
 	st         state
 	rooms      map[string]api.Room    // room id -> room
 	authors    map[string]api.Session // server session id -> session
@@ -820,6 +821,10 @@ func (a *Agent) streamLoop(ctx context.Context) {
 				a.mu.Lock()
 				a.connected = v
 				a.mu.Unlock()
+				if v {
+					// inbox.changed only tells changes from here on
+					go a.refreshInbox(sctx, c)
+				}
 			},
 			MinBackoff: a.cfg.StreamMinBackoff,
 			MaxBackoff: a.cfg.StreamMaxBackoff,
@@ -841,6 +846,22 @@ func (a *Agent) streamLoop(ctx context.Context) {
 		case <-time.After(60 * time.Second):
 		}
 	}
+}
+
+// refreshInbox reads the size of the person's inbox.
+func (a *Agent) refreshInbox(ctx context.Context, c *client.Client) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	n, err := c.InboxCount(ctx)
+	if err != nil {
+		if client.StatusOf(err) != http.StatusNotFound {
+			a.log.Printf("reading the inbox: %v", err)
+		}
+		return
+	}
+	a.mu.Lock()
+	a.forYou = n
+	a.mu.Unlock()
 }
 
 // resync runs after the cursor expired: events were lost, so the cursor
@@ -945,6 +966,10 @@ func (a *Agent) handleEvent(ctx context.Context, c *client.Client, ev api.Event)
 		delete(a.rooms, ev.RoomID)
 	case api.EventTurnQuarantined, api.EventTurnReleased, api.EventTurnDeleted:
 		a.turnEventLocked(ev)
+	case api.EventInboxChanged:
+		if ev.Count != nil {
+			a.forYou = *ev.Count
+		}
 	}
 	a.persistLocked()
 }
@@ -1215,6 +1240,7 @@ func (a *Agent) Status(hsid string) api.Status {
 		Rooms:     []api.StatusRoom{},
 		Memory:    api.MemoryStatus{State: api.MemoryOff, QuarantinedTurns: []int64{}},
 		Enrolment: a.enrolStatusLocked(),
+		ForYou:    a.forYou,
 	}
 	if a.cred != nil {
 		st.Server = a.cred.Server

@@ -126,6 +126,9 @@ type Status struct {
 	Online    int          `json:"online"`
 	Memory    MemoryStatus `json:"memory"`
 	Enrolment EnrolStatus  `json:"enrolment"`
+	// ForYou counts what waits for the workstation's person: questions
+	// that ask them or their sessions and held turns (GET /v1/inbox).
+	ForYou int `json:"for_you"`
 }
 
 // StatusRoom is one joined room in the status object.
