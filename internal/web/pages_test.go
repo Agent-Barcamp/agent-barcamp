@@ -288,16 +288,20 @@ func TestJustHappenedFolds(t *testing.T) {
 	if scope != "joined" {
 		t.Errorf("activity asked with scope %q", scope)
 	}
+	if !strings.Contains(section(t, body, "happened-h"), "Renaming client.Do") {
+		t.Errorf("Just happened in my rooms: %s", section(t, body, "happened-h"))
+	}
+	_, body, _ = alice.get("/?scope=all")
+	if scope != "all" {
+		t.Errorf("every room asked with scope %q", scope)
+	}
 	happened := section(t, body, "happened-h")
 	w, n := strings.Index(happened, "Renaming client.Do"), strings.Index(happened, "Bumped 11 dependencies")
 	if w < 0 || n < w || strings.Count(happened, "Bumped") != 1 || !strings.Contains(happened, "and 11 more notes by bob") {
 		t.Errorf("Just happened: %s", happened)
 	}
-	if !strings.Contains(happened, `href="/?scope=all"`) {
-		t.Error("no way to every room")
-	}
-	if alice.get("/?scope=all"); scope != "all" {
-		t.Errorf("every room asked with scope %q", scope)
+	if !strings.Contains(happened, `href="/">only my rooms</a>`) {
+		t.Error("no way back to my rooms")
 	}
 }
 

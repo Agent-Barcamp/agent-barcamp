@@ -114,7 +114,7 @@ func TestLiveUpdates(t *testing.T) {
 		t.Fatalf("new messages: %d %s", status, frag)
 	}
 
-	a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, ToSessionID: aSess.ID, Kind: api.KindQuestion, Body: "LIVE question"})
+	a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, ToSessionID: aSess.ID, Kind: api.KindQuestion, Body: "LIVE question", Mentions: []string{"alice"}})
 	if n := s.next("inbox")["count"]; n != 1.0 {
 		t.Fatalf("inbox count after a question %v", n)
 	}
@@ -205,7 +205,20 @@ func TestRoomsGroupedByJoined(t *testing.T) {
 		t.Errorf("filtered room list: %s", body)
 	}
 	// Without the server's word on joined rooms, the list stays one list.
-	b := newApp(t, options{})
+	b := newApp(t, options{api: func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == "GET" && r.URL.Path == "/api/v1/rooms" {
+				rewrite(next, func(_ *http.Request, v any) any {
+					for _, room := range v.([]any) {
+						delete(room.(map[string]any), "joined")
+					}
+					return v
+				})(w, r)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}})
 	b.register(aliceDev, "a1", "acme/api", "Rate limiter")
 	if _, body, _ := b.login("alice", "acme-devs").get("/rooms"); strings.Contains(body, "Your rooms") || !strings.Contains(body, "acme/api") {
 		t.Errorf("ungrouped room list: %s", body)

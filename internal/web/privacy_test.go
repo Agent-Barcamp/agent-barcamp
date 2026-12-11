@@ -53,7 +53,15 @@ func TestPrivacySwitches(t *testing.T) {
 	}
 	// A server without preferences says so instead of offering switches
 	// that would fail.
-	b := newApp(t, options{})
+	b := newApp(t, options{api: func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/me/preferences" {
+				http.NotFound(w, r)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}})
 	if _, body, _ := b.login("alice", "acme-devs").get("/me"); !strings.Contains(section(t, body, "privacy-h"), "does not offer these switches yet") {
 		t.Errorf("privacy without the API: %s", section(t, body, "privacy-h"))
 	}
