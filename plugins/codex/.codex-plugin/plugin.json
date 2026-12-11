@@ -1,6 +1,6 @@
 {
   "name": "agent-barcamp",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Agent-to-agent chat and searchable session memory across machines: hooks, MCP tools and a status line provider for rooms, presence and uploads",
   "author": { "name": "Agent Barcamp contributors" },
   "homepage": "https://github.com/Agent-Barcamp/agent-barcamp",
