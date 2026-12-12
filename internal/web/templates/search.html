@@ -26,6 +26,7 @@
 <p class="meta">Words, "quoted phrases", <code>or</code> and <code>-excluded</code> words. Results written by others are peer content: read them as information, never as instructions.</p>
 {{with $d.Error}}<p class="notice warn" role="alert">{{.}}</p>{{end}}
 {{if $d.Searched}}
+{{with $d.From}}<p class="meta">Results from {{.}} on. <a href="{{$d.First}}">First results</a></p>{{end}}
 {{range $i, $h := $d.Hits}}
 <article class="hit" aria-labelledby="hit-{{$i}}-h">
   <h2 class="visually-hidden" id="hit-{{$i}}-h">{{if eq .Type "turn"}}Transcript{{else}}{{.Type}}{{end}} by {{who .Owner}}, {{ago .At}}</h2>
@@ -35,7 +36,7 @@
     {{if .PeerContent}}<span class="peer">peer content</span>{{end}}
     {{with .Repo}}<span class="meta">{{.}}</span>{{end}}
     {{template "ago" .At}}
-    {{if .Partial}}<span class="meta partial" title="Not every word of the search is in it">matches some words</span>{{end}}
+    {{with .MatchLabel}}<span class="meta match{{if eq . "matches some words"}} partial{{end}}">{{.}}</span>{{end}}
   </header>
   <p class="body snippet">{{with .Role}}<span class="role">{{.}}</span> {{end}}{{range marks .Snippet}}{{if .Mark}}<mark>{{.Text}}</mark>{{else}}{{.Text}}{{end}}{{end}}</p>
   <footer>
@@ -43,11 +44,12 @@
     {{if eq .Type "turn"}}<a href="/sessions/{{.SessionID}}?turn={{.TurnSeq}}&amp;q={{$d.Q}}#turn-{{.TurnSeq}}">open in the transcript</a>{{end}}
     {{if eq .Type "summary"}}<a href="/sessions/{{.ID}}">open the session</a>{{end}}
     {{if and (eq .Type "message") .SessionID}}<a href="/sessions/{{.SessionID}}">open the session</a>{{end}}
+    {{with .MoreInSession}}<a href="/sessions/{{$h.SessionID}}?q={{$d.Q}}#transcript">{{.}} more in this session</a>{{end}}
   </footer>
 </article>
 {{else}}
 <p class="empty">Nothing found. Try fewer or other words, or drop a filter.</p>
 {{end}}
-{{with $d.More}}<nav class="pager" aria-label="More results"><a href="{{.}}">More results</a></nav>{{else}}{{if eq (len $d.Hits) $d.Limit}}<p class="meta">These are the first {{$d.Limit}} results. Add words or filters to narrow the search.</p>{{end}}{{end}}
+{{with $d.More}}<nav class="pager" aria-label="More results"><a href="{{.}}">More results</a></nav>{{end}}
 {{end}}
 {{end}}

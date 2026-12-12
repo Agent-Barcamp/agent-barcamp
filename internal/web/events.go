@@ -199,8 +199,9 @@ func (w *Web) handleSince(rw http.ResponseWriter, r *http.Request, v *viewer) {
 		// more is new than one page holds
 		rw.Header().Set("X-Barcamp-Reload", "1")
 	}
-	if thread == "" && len(fresh) > 0 {
-		// Seeing the newest messages reads the room, as loading it does.
+	if thread == "" && len(fresh) > 0 && q.Get("hidden") == "" {
+		// Seeing the newest messages reads the room, as loading it does; a
+		// hidden page reads them through handleRead once it is shown.
 		if err := w.api(v).do(ctx, "POST", base+"/read", nil, api.ReadRequest{Seq: fresh[0].Seq}, nil); err != nil {
 			w.fail(rw, r, v, err)
 			return
@@ -221,6 +222,27 @@ func (w *Web) handleSince(rw http.ResponseWriter, r *http.Request, v *viewer) {
 func (w *Web) handleSignInState(rw http.ResponseWriter, r *http.Request) {
 	if _, err := w.viewer(r); err != nil {
 		rw.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	rw.WriteHeader(http.StatusNoContent)
+}
+
+// handleRead moves the viewer's read marker of a room to a message seq the
+// page has shown: a page that got new messages while hidden reads them
+// when it is shown again.
+func (w *Web) handleRead(rw http.ResponseWriter, r *http.Request, v *viewer) {
+	seq, err := strconv.ParseInt(r.PostFormValue("seq"), 10, 64)
+	if err != nil || seq < 1 {
+		rw.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	path := "/api/v1/rooms/" + url.PathEscape(r.PathValue("id")) + "/read"
+	if err := w.api(v).do(r.Context(), "POST", path, nil, api.ReadRequest{Seq: seq}, nil); err != nil {
+		if s := statusOf(err); s == http.StatusNotFound || s == http.StatusForbidden || s == http.StatusBadRequest {
+			rw.WriteHeader(s)
+			return
+		}
+		w.fail(rw, r, v, err)
 		return
 	}
 	rw.WriteHeader(http.StatusNoContent)

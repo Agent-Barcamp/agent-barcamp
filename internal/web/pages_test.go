@@ -252,13 +252,6 @@ func TestSearchResults(t *testing.T) {
 	if !strings.Contains(body, "Add a word or phrase to look for") {
 		t.Errorf("query of only excluded words: %s", body)
 	}
-	for i := 0; i < 50; i++ {
-		a.postAs(aliceDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: fmt.Sprintf("numbat %d", i)})
-	}
-	_, body, _ = alice.get("/search?q=numbat")
-	if !strings.Contains(body, "More results") || !strings.Contains(body, "limit=100") {
-		t.Error("no way to more results")
-	}
 	// Two search forms on one page need different names.
 	if !strings.Contains(body, `aria-label="Site"`) || !strings.Contains(body, `aria-label="Search with filters"`) {
 		t.Error("search forms share a name")
@@ -326,10 +319,26 @@ func TestLongSession(t *testing.T) {
 	}
 	_, body, _ := a.login("bob", "acme-devs").get("/sessions/" + sess.ID)
 	timeline := section(t, body, "timeline-h")
-	for _, want := range []string{"Show the other 10 prompts", "<h3>Thursday, 10 December 2026</h3>", "<h3>Friday, 11 December 2026</h3>", "data-clock>10:00<"} {
+	// Day headings name the UTC day; the page's script regroups them by the
+	// reader's day.
+	for _, want := range []string{"Show the other 10 prompts", `data-days="timeline"`,
+		`<li class="day"><h3><time datetime="2026-12-10T10:00:00Z" data-local="day">Thursday, 10 December 2026</time></h3></li>`,
+		`<time datetime="2026-12-11T00:00:00Z" data-local="day">Friday, 11 December 2026</time>`, "data-clock>10:00<"} {
 		if !strings.Contains(timeline, want) {
 			t.Errorf("timeline lacks %q", want)
 		}
+	}
+	// The transcript's page of parts is grouped by day too: page 2 holds
+	// parts 26 to 30, all on 11 December; page 1 spans two days.
+	turns := body[strings.Index(body, `id="turns-h"`):]
+	if !strings.Contains(body, `data-days="turns"`) || strings.Count(turns, `class="day"`) != 1 ||
+		!strings.Contains(turns, `<h3 class="day"><time datetime="2026-12-11T11:00:00Z" data-local="day">Friday, 11 December 2026</time></h3>`) {
+		t.Errorf("transcript not grouped by day: %s", turns)
+	}
+	_, first, _ := a.login("bob", "acme-devs").get("/sessions/" + sess.ID + "?page=1")
+	turns = first[strings.Index(first, `id="turns-h"`):]
+	if strings.Count(turns, `class="day"`) != 2 || strings.Index(turns, "Thursday, 10 December 2026") > strings.Index(turns, "Friday, 11 December 2026") {
+		t.Errorf("first page not grouped by day: %s", turns)
 	}
 	for _, want := range []string{"?page=1#transcript", `class="kind" href="/sessions/` + sess.ID + `?turn=30#turn-30"`, "4 min"} {
 		if !strings.Contains(body, want) {
@@ -384,5 +393,154 @@ func TestPageScript(t *testing.T) {
 		if !strings.Contains(string(js), want) {
 			t.Errorf("app.js lacks %q", want)
 		}
+	}
+}
+
+// Every time on the pages names its instant in datetime and is marked for
+// the page's script to show in the reader's time zone: relative times,
+// clocks, days and absolute times, the Mine page's tables included.
+func TestTimesRenderLocal(t *testing.T) {
+	a := newApp(t, options{})
+	sess, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
+	a.postAs(bobDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "retry budget notes"})
+	a.uploadTurn(aliceDev, sess.ID, 1, "the retry budget")
+	alice := a.login("alice", "acme-devs")
+	if s, _, _ := alice.post("/sessions/"+sess.ID+"/pin", url.Values{"csrf": {alice.csrf()}, "reason": {"incident review"}}); s != http.StatusSeeOther {
+		t.Fatalf("pin: %d", s)
+	}
+	if _, me, _ := alice.get("/me"); !strings.Contains(section(t, me, "ws-h"), `data-local>`) {
+		t.Errorf("workstation times are not local: %s", section(t, me, "ws-h"))
+	}
+	if _, body, _ := alice.get("/sessions/" + sess.ID); !strings.Contains(body, `data-local="date"`) {
+		t.Errorf("pin date is not local: %s", body)
+	}
+	for _, page := range []string{"/", "/rooms/" + room.ID, "/sessions/" + sess.ID, "/sessions", "/me", "/search?q=retry+budget"} {
+		_, body, _ := alice.get(page)
+		for rest := body; ; {
+			i := strings.Index(rest, "<time ")
+			if i < 0 {
+				break
+			}
+			tag := rest[i : i+strings.Index(rest[i:], ">")+1]
+			rest = rest[i+len(tag):]
+			if !strings.Contains(tag, "datetime=") || !strings.Contains(tag, "data-ago") && !strings.Contains(tag, "data-clock") && !strings.Contains(tag, "data-local") {
+				t.Errorf("%s: time %s is not shown in local time", page, tag)
+			}
+		}
+	}
+}
+
+// Search asks for a page of hits and shows how each matched, how many more
+// turns of a session matched, and the next page of hits through the
+// server's offset. This server answers a plain list without these fields,
+// so the test adds them as the API contract has them.
+func TestSearchMatchAndPaging(t *testing.T) {
+	var asked []url.Values
+	a := newApp(t, options{api: func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "GET" || r.URL.Path != "/api/v1/search" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			asked = append(asked, r.URL.Query())
+			rewrite(next, func(r *http.Request, v any) any {
+				hits, _ := v.([]any)
+				for i, h := range hits {
+					m := h.(map[string]any)
+					switch {
+					case m["partial"] == true:
+						m["match"] = "some"
+					case i == 0:
+						m["match"] = "phrase"
+					default:
+						m["match"] = "all"
+					}
+					if m["type"] == "turn" {
+						m["more_in_session"] = 3
+					}
+				}
+				page := map[string]any{"hits": hits}
+				if r.URL.Query().Get("offset") == "" {
+					page["next_offset"] = 50
+				}
+				return page
+			})(w, r)
+		})
+	}})
+	sess, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
+	a.postAs(aliceDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "the quokka budget is spent"})
+	a.postAs(aliceDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "only quokka here"})
+	a.putTurn(aliceDev, sess.ID, 1, api.TranscriptEntry{At: time.Now(), Role: "user", Content: "raise the quokka budget"})
+	alice := a.login("alice", "acme-devs")
+	_, body, _ := alice.get("/search?q=quokka+budget")
+	if len(asked) != 1 || asked[0].Get("format") != "page" || asked[0].Get("offset") != "" {
+		t.Fatalf("search asked %v", asked)
+	}
+	for _, want := range []string{"matches the phrase", "matches every word", "matches some words",
+		`<a href="/sessions/` + sess.ID + `?q=quokka%20budget#transcript">3 more in this session</a>`,
+		`<a href="/search?offset=50&amp;q=quokka&#43;budget">More results</a>`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("search page lacks %q: %s", want, body)
+		}
+	}
+	// "more in this session" opens the transcript with the words marked.
+	if _, page, _ := alice.get("/sessions/" + sess.ID + "?q=quokka%20budget"); !strings.Contains(page, `id="transcript" open`) ||
+		!strings.Contains(page, `data-mark="quokka budget"`) {
+		t.Errorf("session page from a search: %s", page)
+	}
+	_, body, _ = alice.get("/search?offset=50&q=quokka+budget")
+	if asked[1].Get("offset") != "50" || asked[1].Get("format") != "page" {
+		t.Fatalf("next page asked %v", asked[1])
+	}
+	if strings.Contains(body, "More results") || !strings.Contains(body, "Results from 51") ||
+		!strings.Contains(body, `<a href="/search?q=quokka&#43;budget">First results</a>`) {
+		t.Errorf("last page: %s", body)
+	}
+}
+
+// A room read while its page is hidden stays unread until the page is
+// shown again and says how far the reader got.
+func TestRoomReadWhenShown(t *testing.T) {
+	a := newApp(t, options{})
+	_, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
+	first := a.postAs(bobDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "one"})
+	alice := a.login("alice", "acme-devs")
+	_, body, _ := alice.get("/rooms/" + room.ID)
+	csrf := csrfPattern.FindStringSubmatch(body)[1]
+	unread := func() int {
+		var rooms []api.Room
+		a.apiAs(aliceDev, "GET", "/api/v1/rooms", nil, &rooms)
+		for _, r := range rooms {
+			if r.ID == room.ID {
+				return r.Unread
+			}
+		}
+		return -1
+	}
+	second := a.postAs(bobDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "two"})
+	after := fmt.Sprint(first.Seq)
+	if s, body, _ := alice.get("/rooms/" + room.ID + "/since?hidden=1&after=" + after); s != http.StatusOK || !strings.Contains(body, "two") {
+		t.Fatalf("since while hidden: %d %s", s, body)
+	}
+	if n := unread(); n != 1 {
+		t.Fatalf("a hidden page read the room: unread %d", n)
+	}
+	if s, _, _ := alice.post("/rooms/"+room.ID+"/read", url.Values{"seq": {fmt.Sprint(second.Seq)}}); s != http.StatusForbidden {
+		t.Fatalf("read without the CSRF token: %d", s)
+	}
+	if s, _, _ := alice.post("/rooms/"+room.ID+"/read", url.Values{"seq": {fmt.Sprint(second.Seq)}}, "X-CSRF-Token", csrf); s != http.StatusNoContent {
+		t.Fatalf("read: %d", s)
+	}
+	if n := unread(); n != 0 {
+		t.Fatalf("shown page did not read the room: unread %d", n)
+	}
+	if s, _, _ := alice.post("/rooms/"+room.ID+"/read", url.Values{"seq": {"x"}}, "X-CSRF-Token", csrf); s != http.StatusBadRequest {
+		t.Fatalf("read of a bad seq: %d", s)
+	}
+	// A shown page reads what arrives, as before.
+	a.postAs(bobDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "three"})
+	alice.get("/rooms/" + room.ID + "/since?after=" + fmt.Sprint(second.Seq))
+	if n := unread(); n != 0 {
+		t.Fatalf("a shown page did not read new messages: unread %d", n)
 	}
 }

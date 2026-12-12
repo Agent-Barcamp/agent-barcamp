@@ -108,6 +108,13 @@ var localFormat = window.Intl ? new Intl.DateTimeFormat(undefined, {
   weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit"
 }) : null;
 var clockFormat = window.Intl ? new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }) : null;
+// data-local: an absolute time ("" or "datetime"), a "date" or a "day"
+// heading, written in UTC by the server.
+var localFormats = window.Intl ? {
+  "": localFormat, datetime: localFormat,
+  date: new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" }),
+  day: new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long", year: "numeric" })
+} : null;
 function localTimes(root) {
   root.querySelectorAll("time[datetime]").forEach(function (el) {
     var at = new Date(el.getAttribute("datetime"));
@@ -118,6 +125,13 @@ function localTimes(root) {
     if (el.hasAttribute("data-clock")) {
       el.textContent = clockFormat.format(at);
     }
+    var format = el.hasAttribute("data-local") && localFormats[el.getAttribute("data-local")];
+    if (format) {
+      el.textContent = format.format(at);
+    }
+    if (el.hasAttribute("data-ago") && !el.hasAttribute("data-absolute")) {
+      el.textContent = ago(at.getTime()) || localFormats.date.format(at); // beyond a month, the reader's date
+    }
     if (el.hasAttribute("data-ago") && !el.hasAttribute("tabindex")) {
       el.tabIndex = 0;
       el.setAttribute("role", "button");
@@ -125,6 +139,40 @@ function localTimes(root) {
     }
   });
 }
+// Lists grouped by day (data-days, the timeline and the transcript) have
+// headings for UTC days from the server; the reader's days may start
+// elsewhere. The headings are rebuilt from the first one, across the lists
+// of one group in page order.
+function localDays() {
+  if (!localFormats) {
+    return;
+  }
+  var model = {}, last = {};
+  document.querySelectorAll("[data-days]").forEach(function (list) {
+    var group = list.getAttribute("data-days");
+    Array.prototype.forEach.call(list.children, function (el) {
+      if (el.classList.contains("day")) {
+        model[group] = model[group] || el.cloneNode(true);
+        el.remove();
+      }
+    });
+    Array.prototype.forEach.call(list.querySelectorAll(":scope > [data-day-item]"), function (item) {
+      var time = item.querySelector("time[datetime]");
+      var at = time && new Date(time.getAttribute("datetime"));
+      if (!at || isNaN(at) || !model[group]) {
+        return;
+      }
+      var key = at.getFullYear() + "-" + at.getMonth() + "-" + at.getDate();
+      if (key !== last[group]) {
+        var head = model[group].cloneNode(true);
+        head.querySelector("time").setAttribute("datetime", time.getAttribute("datetime"));
+        list.insertBefore(head, item);
+      }
+      last[group] = key;
+    });
+  });
+}
+localDays();
 localTimes(document);
 function toggleTime(el) {
   if (!el.hasAttribute("data-ago")) {
@@ -132,7 +180,8 @@ function toggleTime(el) {
   }
   if (el.hasAttribute("data-absolute")) {
     el.removeAttribute("data-absolute");
-    el.textContent = ago(Date.parse(el.getAttribute("datetime"))) || el.textContent;
+    var at = new Date(el.getAttribute("datetime"));
+    el.textContent = ago(at.getTime()) || localFormats.date.format(at);
   } else {
     el.setAttribute("data-absolute", "");
     el.textContent = el.title;
@@ -369,7 +418,12 @@ if (live) {
     shownSeq = seq;
     var atEnd = window.innerHeight + window.scrollY >= document.body.scrollHeight - 80;
     var ret = encodeURIComponent(conversation.getAttribute("data-return") || "");
-    add("/rooms/" + room + "/since?after=" + after + "&return=" + ret, document.getElementById("latest"), "m-").then(function () {
+    // A hidden page does not read the room; it does once it is shown.
+    var hidden = document.hidden ? "&hidden=1" : "";
+    if (hidden) {
+      unreadSeq = seq;
+    }
+    add("/rooms/" + room + "/since?after=" + after + hidden + "&return=" + ret, document.getElementById("latest"), "m-").then(function () {
       if (atEnd && !document.querySelector("#thread-h")) {
         document.getElementById("latest").scrollIntoView({ block: "end" });
       }
@@ -380,6 +434,22 @@ if (live) {
         "&return=" + ret, document.getElementById("thread-latest"), "t-");
     }
   };
+
+  var unreadSeq = 0;
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden || !unreadSeq) {
+      return;
+    }
+    var headers = {};
+    try {
+      headers = JSON.parse(document.body.getAttribute("hx-headers") || "{}");
+    } catch (e) {
+      headers = {};
+    }
+    headers["Content-Type"] = "application/x-www-form-urlencoded";
+    fetch("/rooms/" + room + "/read", { method: "POST", credentials: "same-origin", headers: headers, body: "seq=" + unreadSeq });
+    unreadSeq = 0;
+  });
 
   var source = new EventSource("/events" + (room ? "?room=" + encodeURIComponent(room) : ""));
   source.addEventListener("inbox", function (event) {

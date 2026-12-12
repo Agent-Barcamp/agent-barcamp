@@ -402,13 +402,15 @@ a.kind:hover { text-decoration: underline; }
 .timeline li.day { padding-left: .9rem; }
 .timeline li.day::before { display: none; }
 .timeline li.day h3 { margin: .75rem 0 .1rem; font-size: .9rem; color: var(--muted); }
+h3.day { margin: 1rem 0 .25rem; font-size: .9rem; color: var(--muted); }
 .timeline time { min-width: 3.5rem; }
 details.more-prompts > summary { cursor: pointer; color: var(--link); margin: .5rem 0; }
 
 /* Search: snippets as plain text, partial matches labelled. */
 p.snippet { white-space: pre-wrap; overflow-wrap: anywhere; margin: .35rem 0; font: .875rem/1.5 var(--font-mono); }
 p.snippet .role { font-family: var(--font-body); }
-.partial { font-size: .8rem; font-style: italic; }
+.match { font-size: .8rem; }
+.partial { font-style: italic; }
 
 /* The room list's filter. */
 .room-filter { display: flex; gap: .5rem; margin: 0 0 1rem; }

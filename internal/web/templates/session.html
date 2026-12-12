@@ -5,7 +5,7 @@
   <p class="byline">{{who $s.Owner}} · {{agent $s.Harness}}{{with $s.Repo}} · <a href="/sessions?repo={{.}}">{{.}}</a>{{end}} · started {{template "ago" $s.StartedAt}}{{with $s.EndedAt}} · ended {{template "ago" .}}{{end}}</p>
   {{with $s.Attributes}}<p class="details">{{range .}}{{if ne .Name "working_on"}}<span class="detail">{{or .Label .Name}}: <a href="/sessions?attribute={{.Name}}={{.Value}}">{{.Value}}</a>{{if eq .Visibility "owner"}} <span class="meta">(only you see this)</span>{{end}}</span> {{end}}{{end}}</p>{{end}}
   {{with $d.Done}}<p class="notice ok" role="status">{{.}}</p>{{end}}
-  {{with $d.Pin}}<p class="notice">Pinned until <time datetime="{{iso .Until}}" title="{{when .Until}}">{{date .Until}}</time> by {{.PinnedBy}}: {{.Reason}}</p>{{end}}
+  {{with $d.Pin}}<p class="notice">Pinned until <time datetime="{{iso .Until}}" title="{{when .Until}}" data-local="date">{{date .Until}}</time> by {{.PinnedBy}}: {{.Reason}}</p>{{end}}
 </header>
 
 {{with $d.Summary}}
@@ -35,11 +35,12 @@
 
 <details class="transcript" id="transcript"{{if $d.Open}} open{{end}}>
 <summary>Show the full transcript</summary>
-<section aria-labelledby="turns-h"{{with $d.Q}} data-mark="{{.}}"{{end}}>
+<section aria-labelledby="turns-h" data-days="turns"{{with $d.Q}} data-mark="{{.}}"{{end}}>
   <h2 id="turns-h" class="visually-hidden">Transcript</h2>
   {{template "turn-pager" $d}}
   {{range $d.Page.Turns}}
-  <article class="turn{{if .Quarantined}} held{{end}}" id="turn-{{.TurnSeq}}"{{if .Target}} data-target aria-current="true"{{end}}>
+  {{if .Day}}<h3 class="day">{{template "day" .Outline.Start}}</h3>{{end}}
+  <article class="turn{{if .Quarantined}} held{{end}}" id="turn-{{.TurnSeq}}"{{if .Target}} data-target aria-current="true"{{end}} data-day-item>
     {{with .Marks}}<ul class="secret-marks" hidden>{{range .}}{{with .Text}}<li>{{.}}</li>{{end}}{{end}}</ul>{{end}}
     <details{{if .Open}} open{{end}}>
     <summary class="turn-head">
@@ -147,12 +148,16 @@ in <pre>, never HTML. */}}
 {{end}}
 {{end}}
 
+{{/* A day heading: the UTC day, which the page's script regroups and names
+by the reader's day. */}}
+{{define "day"}}<time datetime="{{iso .}}" data-local="day">{{day .}}</time>{{end}}
+
 {{/* The timeline of prompts, grouped by day. */}}
 {{define "timeline"}}
-<ol class="timeline">
+<ol class="timeline" data-days="timeline">
 {{range .Entries}}
-  {{if .Day}}<li class="day"><h3>{{day .Start}}</h3></li>{{end}}
-  <li>
+  {{if .Day}}<li class="day"><h3>{{template "day" .Start}}</h3></li>{{end}}
+  <li data-day-item>
     <time datetime="{{iso .Start}}" title="{{when .Start}}" data-clock>{{clock .Start}}</time>
     <a class="prompt-line" href="/sessions/{{$.Session}}?turn={{.Seq}}#turn-{{.Seq}}">{{with plain .Prompt}}{{.}}{{else}}(no prompt){{end}}</a>
     {{with counts .Outline}}<span class="counts">{{.}}</span>{{end}}
