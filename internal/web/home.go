@@ -272,7 +272,7 @@ func (w *Web) homeStatus(r *http.Request, v *viewer, q url.Values) *homeStatus {
 	return &st
 }
 
-// handleDismiss puts a question aside ("Later").
+// handleDismiss puts a question aside ("Put aside").
 func (w *Web) handleDismiss(rw http.ResponseWriter, r *http.Request, v *viewer) {
 	id := r.PathValue("id")
 	if err := w.api(v).do(r.Context(), "POST", "/api/v1/me/inbox/"+url.PathEscape(id)+"/dismiss", nil, nil, nil); err != nil {

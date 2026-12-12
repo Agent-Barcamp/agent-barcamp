@@ -221,7 +221,7 @@ func TestRoomsGroupedByJoined(t *testing.T) {
 	}
 }
 
-// "Later" says what it did, can be undone and leads to the question's
+// "Put aside" says what it did, can be undone and leads to the question's
 // room; put-aside questions can be taken back. Answering says where the
 // answer went.
 func TestLaterCanBeUndone(t *testing.T) {

@@ -1,8 +1,6 @@
 package web
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"math"
 	"net/http"
@@ -358,39 +356,16 @@ const searchLimit = 50
 // searchHit is a search result with the label of the part it matched.
 type searchHit struct {
 	api.SearchHit
-	// Match says how the hit matched the query: "phrase", "all" or "some".
-	Match string `json:"match,omitempty"`
-	Role  string `json:"-"`
+	Role string
 }
 
-// MatchLabel says in words how the hit matched; servers before the match
-// field only flag hits that match some words.
-func (h searchHit) MatchLabel() string {
-	switch {
-	case h.Match == "phrase":
-		return "matches the phrase"
-	case h.Match == "all":
-		return "matches every word"
-	case h.Match == "some" || h.Partial:
-		return "matches some words"
-	}
-	return ""
+// matchLabels say in words how a hit matched the query.
+var matchLabels = map[api.Match]string{
+	api.MatchPhrase: "matches the phrase", api.MatchAll: "matches every word", api.MatchSome: "matches some words",
 }
 
-// searchResults is a page of search hits; NextOffset is set when more
-// follow. Servers before paging answer a plain list.
-type searchResults struct {
-	Hits       []searchHit `json:"hits"`
-	NextOffset int         `json:"next_offset,omitempty"`
-}
-
-func (s *searchResults) UnmarshalJSON(b []byte) error {
-	if bytes.HasPrefix(bytes.TrimSpace(b), []byte("[")) {
-		return json.Unmarshal(b, &s.Hits)
-	}
-	type plain searchResults
-	return json.Unmarshal(b, (*plain)(s))
-}
+// MatchLabel says in words how the hit matched.
+func (h searchHit) MatchLabel() string { return matchLabels[h.Match] }
 
 // RoomLink opens a message hit in its room, beside the conversation in its
 // thread; the room page moves a reply to its thread.
@@ -448,7 +423,7 @@ func (w *Web) handleSearch(rw http.ResponseWriter, r *http.Request, v *viewer) {
 		}
 		aq.Set(k, d.Format(time.RFC3339))
 	}
-	var res searchResults
+	var res api.SearchPage
 	if err := w.api(v).do(r.Context(), "GET", "/api/v1/search", aq, nil, &res); err != nil {
 		var ae *apiError
 		if !errors.As(err, &ae) || ae.Status != http.StatusBadRequest {
@@ -464,9 +439,9 @@ func (w *Web) handleSearch(rw http.ResponseWriter, r *http.Request, v *viewer) {
 		return
 	}
 	p.Searched = true
-	p.Hits = res.Hits
-	for i := range p.Hits {
-		p.Hits[i].Role, _ = snippetRole(p.Hits[i].Snippet)
+	for _, h := range res.Hits {
+		role, _ := snippetRole(h.Snippet)
+		p.Hits = append(p.Hits, searchHit{SearchHit: h, Role: role})
 	}
 	if res.NextOffset > 0 {
 		more := r.URL.Query()

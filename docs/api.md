@@ -154,7 +154,7 @@ The server serves the web UI on the same port as the API when `--web-oidc-client
 | Path | Purpose |
 |---|---|
 | `GET /auth/login?return=<path>`, `GET /auth/callback`, `POST /auth/logout` | Sign-in with the authorization code flow and PKCE; a sealed, short-lived cookie carries state, PKCE verifier and nonce to the callback |
-| `/` | Now: questions that ask you, with an answer form and "Later", held turns, what just happened and who is around the fire (`?room=<id>` keeps to one room) |
+| `/` | Now: questions that ask you, with an answer form and "Put aside", held turns, what just happened and who is around the fire (`?room=<id>` keeps to one room) |
 | `/rooms`, `/rooms/{id}`, `/rooms/{id}?thread=<message id>` | The rooms, most recent first; a room's conversation, oldest first with the composer at the foot, and a thread beside it. Viewing a room's newest messages moves the read marker |
 | `/sessions`, `/sessions/{id}`, `/search`, `/me`, `/admin` | Pages; every form that changes something carries a per-session CSRF token. The search field in the header (focused with `/`) can keep to the room on a room's page |
 | `GET /static/...` | Stylesheet, a small script and the vendored htmx |
