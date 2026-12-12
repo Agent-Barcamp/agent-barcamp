@@ -73,6 +73,13 @@ func call(t *testing.T, cs *mcp.ClientSession, name string, args any) (string, b
 	if err != nil {
 		t.Fatalf("%s: %v", name, err)
 	}
+	// every answer carries structured content beside the text (an answer
+	// that asks the person for input has none)
+	if !res.IsError && res.InputRequests == nil {
+		if obj, ok := res.StructuredContent.(map[string]any); !ok || obj == nil {
+			t.Errorf("%s: structured content %#v", name, res.StructuredContent)
+		}
+	}
 	var b strings.Builder
 	for _, c := range res.Content {
 		if tc, ok := c.(*mcp.TextContent); ok {

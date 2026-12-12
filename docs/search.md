@@ -50,13 +50,24 @@ All clauses must match first. When fewer items than the requested limit match, s
 
 Requiring two clauses keeps a relaxed query from matching everything that contains one common word, which would push older relevant items out of the ranked set (see the next section).
 
+### Match bands
+
+`ts_rank_cd` rewards volume: a long turn that repeats one query word, or whose every chunk carries the query's words in its context, outscores a short message that holds every word once. Search therefore orders candidates in bands before relevance, and reports the first band as each hit's `match`:
+
+1. Items holding the whole query as a phrase, in order (`phrase`, only for queries of two or more words without `or`), then items holding every clause (`all`), then the others (`some`) by how many clauses they hold.
+2. Within that, items whose own text holds more clauses. A chunk's context (weight A: the session's attributes and the turn's prompt) is shared by every chunk of the turn and is left out here, so the chunk where the words occur together wins over a chunk of test output that repeats one of them.
+3. Then messages before turns and summaries: they are written for others to read.
+4. Then the fused relevance score.
+
+A session's turns then show as one hit, the turn and chunk that ranked best, with `more_in_session` counting the session's other matching turns.
+
 ### Ranking and its cost
 
 `ts_rank_cd` has no corpus statistics and its cost grows with the number of matches, because it reads every matching tsvector. Search therefore:
 
 1. Applies the filters (repository, attributes, person, harness, time window) and the repositories to skip before ranking. Chunks carry their turn's repositories, so a repository filter matches a turn that touched it, and a turn that touched any repository found unreadable is skipped. Only the filters that are set appear in the statement, and each search is planned with its parameters, so that PostgreSQL estimates the matches of this query rather than a generic one.
 2. Takes the 1,000 newest matches of each kind (messages, chunks, turns not chunked yet, summaries) and ranks only those, with normalization flag 1 (divide by 1 + log of the document length). Chunks are joined to their turns only after this cap, because the planner misjudges that join.
-3. Pages through the ranked candidates with a keyset cursor; the server checks permissions per page and drops a turn's further chunks, so a turn appears once, with its best chunk.
+3. Pages through the ranked candidates with a keyset cursor; the server checks permissions per page and drops a session's further turns and chunks, so a session's turns appear once, with the best chunk. `offset` reruns this and skips the hits before it.
 4. Builds snippets only for the returned page, by highlighting the query's words and identifier parts in Go.
 
 A query bounded in time (`since`, `until`) is planned with the bounds in the statement itself, so PostgreSQL skips monthly partitions outside the window. `barcamp_search` searches the last 90 days unless the agent passes `since` or `until`, and says so in its answer; the HTTP API and the web UI apply no default.
@@ -99,7 +110,7 @@ GROUP BY query ORDER BY count(*) DESC LIMIT 50;
 
 ### Evaluation set
 
-`internal/searcheval` holds a synthetic corpus and a labelled query set: 30 hand-written sessions with code paths, ticket keys, SHAs, logs, diffs and chat messages among 160 generated sessions of long test logs, service logs, diffs and pod listings that share their common words, and 43 queries with their relevant turns, summaries and messages in four categories: identifier fragments (17), natural-language questions (12), multi-word queries with a word the relevant item lacks (8), and phrase, exclusion and `or` syntax (6). Run it against a test database:
+`internal/searcheval` holds a synthetic corpus and a labelled query set: 30 hand-written sessions with code paths, ticket keys, SHAs, logs, diffs and chat messages among 160 generated sessions of long test logs, service logs, diffs and pod listings that share their common words, and 46 queries with their relevant turns, summaries and messages in five categories: identifier fragments (17), natural-language questions (12), multi-word queries with a word the relevant item lacks (8), phrase, exclusion and `or` syntax (6), and crowded queries (3), where one short message holds every word among a 40-turn session and chat that repeat some of them. Run it against a test database:
 
 ```sh
 # BARCAMP_SEARCH_EVAL=fts leaves the trigram leg out
@@ -146,6 +157,19 @@ Steps on the way, all queries:
 | Normalization 1\|4 instead of 1 | 0.977 | 0.975 | 0.988 |
 
 The two remaining misses are natural-language queries whose words differ in form from the text (`tokens`/`token`, `rotating`/`rotation`, `migrated`/`Replace webpack with vite`): without stemming they need a semantic leg, which this design leaves for later.
+
+Match bands and one hit per session, measured with the crowded queries added (46 queries; before: relevance only, two turns per session):
+
+| Category | Queries | nDCG@10 before | MRR before | nDCG@10 after | MRR after |
+|---|---|---|---|---|---|
+| crowded | 3 | 0.667 | 0.556 | 1.000 | 1.000 |
+| identifier | 17 | 0.998 | 1.000 | 0.961 | 0.971 |
+| multi-word | 8 | 0.990 | 1.000 | 1.000 | 1.000 |
+| natural | 12 | 0.936 | 1.000 | 0.936 | 1.000 |
+| syntax | 6 | 1.000 | 1.000 | 1.000 | 1.000 |
+| all | 46 | 0.959 | 0.971 | 0.969 | 0.989 |
+
+Without the trigram leg, all queries go from 0.959 to 0.961 nDCG@10 and from 0.971 to 0.978 MRR, the crowded ones from 0.833 to 1.000 and 0.778 to 1.000. Before, the warning that answers `FetchUserProfile deprecated alias` ranked third, below two turns of the session that kept repeating the words. The identifier category loses where its labels count two turns of one session (`1234`: the second turn is now behind `more_in_session`) and where the summary, which holds the ticket number in its text, now ranks above the turn that holds it only in its context (`1777`).
 
 ### Load test
 

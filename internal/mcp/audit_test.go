@@ -45,11 +45,11 @@ func auditAnswers() map[string]any {
 		},
 		"/v1/messages/" + msgID:  api.MessageLookup{Message: reply, Room: &api.RoomLink{ID: roomID, Kind: api.RoomRepo, Key: "acme/platform"}, ThreadRoot: &root},
 		"/v1/messages/" + rootID: api.MessageLookup{Message: root, Room: &api.RoomLink{ID: roomID, Kind: api.RoomRepo, Key: "acme/platform"}},
-		"/v1/rooms/" + roomID + "/messages?format=page&limit=20&thread=" + rootID: api.MessagePage{Messages: []api.Message{reply, root}},
-		"/v1/rooms/" + roomID + "/messages?format=page&limit=20":                  api.MessagePage{Messages: []api.Message{reply, root}},
-		"/v1/rooms/r-gen/messages?format=page&limit=20":                           api.MessagePage{Messages: []api.Message{}},
-		"/v1/sessions/" + otherID:                                                 api.Session{ID: otherID, State: api.StateEnded},
-		"POST /v1/messages":                                                       api.Message{ID: "new", RoomID: roomID, Kind: api.KindQuestion},
+		"/v1/rooms/" + roomID + "/messages?format=page&limit=20&thread=" + rootID:    api.MessagePage{Messages: []api.Message{reply, root}},
+		"/v1/rooms/" + roomID + "/messages?format=page&limit=20&mark_read=" + sessID: api.MessagePage{Messages: []api.Message{reply, root}},
+		"/v1/rooms/r-gen/messages?format=page&limit=20&mark_read=" + sessID:          api.MessagePage{Messages: []api.Message{}},
+		"/v1/sessions/" + otherID: api.Session{ID: otherID, State: api.StateEnded},
+		"POST /v1/messages":       api.Message{ID: "new", RoomID: roomID, Kind: api.KindQuestion},
 	}
 }
 
@@ -187,7 +187,7 @@ func TestHistoryCap(t *testing.T) {
 	for i := range 30 {
 		msgs = append(msgs, api.Message{ID: "m", Seq: int64(100 - i), RoomID: roomID, Kind: api.KindNote, Body: strings.Repeat("x", 3000)})
 	}
-	answers["/v1/rooms/"+roomID+"/messages?format=page&limit=20"] = api.MessagePage{Messages: msgs[:20], Truncated: true, NextBefore: 81}
+	answers["/v1/rooms/"+roomID+"/messages?format=page&limit=20&mark_read="+sessID] = api.MessagePage{Messages: msgs[:20], Truncated: true, NextBefore: 81}
 	_, callTool := stubTools(t, answers)
 	text := must(t, callTool, "barcamp_history", map[string]any{"room": "platform"})
 	if len(text) > maxResultBytes || !strings.Contains(text, "cut_bytes") || !strings.Contains(text, "barcamp_message") ||
@@ -320,8 +320,8 @@ func TestSessionReadDetails(t *testing.T) {
 // TestSearchRowsAndHints checks the fields a search hit carries for the
 // next call, and the hint for filters that match nothing.
 func TestSearchRowsAndHints(t *testing.T) {
-	q := url.Values{"q": {"rename"}, "limit": {"10"}, "since": {testNow.Add(-searchWindow).UTC().Format(time.RFC3339)}}
-	qp := url.Values{"q": {"rename"}, "limit": {"10"}, "since": {testNow.Add(-searchWindow).UTC().Format(time.RFC3339)}, "person": {"Bob"}}
+	q := url.Values{"q": {"rename"}, "limit": {"10"}, "format": {"page"}, "since": {testNow.Add(-searchWindow).UTC().Format(time.RFC3339)}}
+	qp := url.Values{"q": {"rename"}, "limit": {"10"}, "format": {"page"}, "since": {testNow.Add(-searchWindow).UTC().Format(time.RFC3339)}, "person": {"Bob"}}
 	_, callTool := stubTools(t, map[string]any{
 		"/v1/rooms?scope=all": []api.Room{},
 		"/v1/search?" + q.Encode(): []api.SearchHit{{Type: "turn", ID: "t1", SessionID: "s1", Chunk: "s1/2/0", Snippet: "x",

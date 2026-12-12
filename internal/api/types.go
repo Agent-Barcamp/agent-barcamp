@@ -325,6 +325,10 @@ const (
 	// EventInboxChanged tells a person that their inbox changed; count is
 	// the inbox's count when the event is sent.
 	EventInboxChanged EventType = "inbox.changed"
+	// EventMessagesRead tells a person's workstations that session_id read
+	// the messages message_ids of room_id through the room's history: the
+	// helper drops them from what it would still deliver to that session.
+	EventMessagesRead EventType = "messages.read"
 )
 
 // Delivery tells the helper which of its sessions get a message, and how.
@@ -348,6 +352,8 @@ type Event struct {
 	TurnSeq    int64      `json:"turn_seq,omitempty"`
 	// Count is the inbox count of inbox.changed.
 	Count *int `json:"count,omitempty"`
+	// MessageIDs are the messages of messages.read.
+	MessageIDs []string `json:"message_ids,omitempty"`
 }
 
 // TranscriptEntry is one redacted entry of a harness transcript.
@@ -440,6 +446,29 @@ type SearchHit struct {
 	// MoreInSession counts the session's other matching turns that the
 	// search left out, so that one session does not fill the hits.
 	MoreInSession int `json:"more_in_session,omitempty"`
+	// Match says how the item matched the query.
+	Match Match `json:"match"`
+}
+
+// Match is how a search hit matched the query.
+type Match string
+
+// Matches, from the best.
+const (
+	// MatchPhrase: the item holds the query's words in order, as one
+	// phrase. Only queries of several words without "or" match so.
+	MatchPhrase Match = "phrase"
+	// MatchAll: the item holds every word (or alternative) of the query.
+	MatchAll Match = "all"
+	// MatchSome: the item holds only some of them (SearchHit.Partial).
+	MatchSome Match = "some"
+)
+
+// SearchPage is a page of search hits (GET /api/v1/search?format=page).
+type SearchPage struct {
+	Hits []SearchHit `json:"hits"`
+	// NextOffset is the offset of the next page, 0 when there is none.
+	NextOffset int `json:"next_offset,omitempty"`
 }
 
 // ChunkID names a search chunk of a turn: "<session id>/<turn_seq>/<part>",
@@ -746,7 +775,9 @@ type Activity struct {
 	Items []ActivityItem `json:"items"`
 }
 
-// ReadRequest moves the caller's read marker of a room.
+// ReadRequest moves the caller's read marker of a room to a message: by
+// its seq, or by its id when MessageID is set.
 type ReadRequest struct {
-	Seq int64 `json:"seq"`
+	Seq       int64  `json:"seq,omitempty"`
+	MessageID string `json:"message_id,omitempty"`
 }

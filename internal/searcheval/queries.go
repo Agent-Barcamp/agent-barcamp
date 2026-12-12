@@ -12,6 +12,9 @@ const (
 	CatMultiWord = "multi-word"
 	// CatSyntax queries use quoted phrases, exclusions or "or".
 	CatSyntax = "syntax"
+	// CatCrowded queries are answered by one short message that holds every
+	// word, among many longer items that hold some of them.
+	CatCrowded = "crowded"
 )
 
 // Query is a labelled query: the documents an agent asking it needs.
@@ -75,5 +78,9 @@ func Queries() []Query {
 		q(CatSyntax, `reindex alias or "alias swap"`, t("reindex-alias", 1)),
 		q(CatSyntax, `generics collections -bcrypt`, t("generics", 1)),
 		q(CatSyntax, `"german translations" or de.json`, t("german-i18n", 1)),
+
+		q(CatCrowded, "retry budget", MessageLabel("retry-budget-question")),
+		q(CatCrowded, "FetchUserProfile deprecated alias", MessageLabel("profile-rename-warning")),
+		q(CatCrowded, "GetUserProfile renamed", MessageLabel("profile-rename-warning")),
 	}
 }

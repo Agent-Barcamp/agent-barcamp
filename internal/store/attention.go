@@ -255,12 +255,42 @@ func (s *Store) Restore(ctx context.Context, person, messageID string) error {
 	})
 }
 
+// markReadSQL moves a person's read marker of a room forward.
+const markReadSQL = `INSERT INTO read_markers AS k (person, room_id, seq) VALUES ($1, $2, $3)
+	ON CONFLICT (person, room_id) DO UPDATE SET seq = GREATEST(k.seq, excluded.seq), updated_at = now()`
+
 // MarkRead moves a person's read marker of a room forward to seq.
 func (s *Store) MarkRead(ctx context.Context, person, roomID string, seq int64) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO read_markers AS k (person, room_id, seq) VALUES ($1, $2, $3)
-		ON CONFLICT (person, room_id) DO UPDATE SET seq = GREATEST(k.seq, excluded.seq), updated_at = now()`,
-		person, roomID, seq)
+	_, err := s.pool.Exec(ctx, markReadSQL, person, roomID, seq)
 	return err
+}
+
+// MarkReadBySession records that a session of person read a room's
+// messages up to seq through its history: the person's read marker moves
+// forward, the session's deliveries of those messages count as
+// acknowledged, so that they are not delivered again, and a messages.read
+// event tells the person's workstations which messages that were.
+func (s *Store) MarkReadBySession(ctx context.Context, person, sessionID, roomID string, seq int64) error {
+	return s.tx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, markReadSQL, person, roomID, seq); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `UPDATE deliveries d SET acked_at = now()
+			FROM messages m
+			WHERE d.session_id = $1 AND d.acked_at IS NULL AND m.id = d.message_id AND m.room_id = $2 AND m.seq <= $3
+			RETURNING d.message_id::text`, sessionID, roomID, seq)
+		if err != nil {
+			return err
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil || len(ids) == 0 {
+			return err
+		}
+		slices.Sort(ids)
+		_, err = s.insertEvent(ctx, tx, api.Event{Type: api.EventMessagesRead, SessionID: sessionID, RoomID: roomID, MessageIDs: ids},
+			eventRef{Person: person})
+		return err
+	})
 }
 
 // RoomActivity is what a person has not read in a room, and when the

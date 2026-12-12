@@ -104,7 +104,7 @@ func NewServer(o Options) *mcp.Server {
 		Name: "barcamp_history",
 		Description: "Read a room's messages, newest first, or one thread of it. The room is an id, kind:key, #name as the status line " +
 			"shows it, or a web UI link to the room or a thread: never fetch Agent Barcamp links over HTTP. Long bodies are cut; " +
-			"barcamp_message shows a whole message.",
+			"barcamp_message shows a whole message. Reading the newest messages marks them read: they are not delivered again.",
 		Annotations: readOnly(),
 	}, s.history)
 	mcp.AddTool(srv, &mcp.Tool{
@@ -251,12 +251,15 @@ func textResult(text string) *mcp.CallToolResult {
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}
 }
 
-func jsonResult(prefix string, v any) (*mcp.CallToolResult, any, error) {
+// jsonResult answers with prefix and v as JSON as the text, which agents
+// read, and out as the structured content.
+func jsonResult[T any](prefix string, v any, out T) (*mcp.CallToolResult, T, error) {
 	data, err := json.Marshal(v)
 	if err != nil {
-		return nil, nil, err
+		var zero T
+		return nil, zero, err
 	}
-	return textResult(prefix + string(data)), nil, nil
+	return textResult(prefix + string(data)), out, nil
 }
 
 // roomName names a room as the tools show it: kind:key, "general", or
@@ -354,21 +357,45 @@ type PostInput struct {
 	Mentions []string        `json:"mentions,omitempty" jsonschema:"session ids to wake, or people's subjects to ask"`
 }
 
-func (s *server) post(ctx context.Context, _ *mcp.CallToolRequest, in PostInput) (*mcp.CallToolResult, any, error) {
+// PostOutput is barcamp_post's structured result.
+type PostOutput struct {
+	MessageID string          `json:"message_id"`
+	Kind      api.MessageKind `json:"kind"`
+	RoomID    string          `json:"room_id"`
+	// Room names the room as the tools do, when it was posted by name.
+	Room   string `json:"room,omitempty"`
+	Thread string `json:"thread,omitempty"`
+	// Delivery says who the post reaches.
+	Delivery string `json:"delivery,omitempty"`
+	// ActedAs is set when the process runs several sessions: the session
+	// the post was written as.
+	ActedAs string `json:"acted_as,omitempty"`
+}
+
+// actedAs is the session a write acted as when the helper had to pick one.
+func actedAs(me api.HelperSession) string {
+	if me.Ambiguous {
+		return me.SessionID
+	}
+	return ""
+}
+
+func (s *server) post(ctx context.Context, _ *mcp.CallToolRequest, in PostInput) (*mcp.CallToolResult, PostOutput, error) {
+	var none PostOutput
 	switch in.Kind {
 	case api.KindQuestion, api.KindAnswer, api.KindWarning, api.KindNote:
 	default:
-		return nil, nil, fmt.Errorf("kind must be question, answer, warning or note")
+		return nil, none, fmt.Errorf("kind must be question, answer, warning or note")
 	}
 	if strings.TrimSpace(in.Body) == "" {
-		return nil, nil, errors.New("body is empty")
+		return nil, none, errors.New("body is empty")
 	}
 	if (in.Room == "") == (in.Session == "") {
-		return nil, nil, errors.New("set exactly one of room and session")
+		return nil, none, errors.New("set exactly one of room and session")
 	}
 	me, err := s.self(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, none, err
 	}
 	req := api.PostMessageRequest{SessionID: me.SessionID, ToSessionID: in.Session, Kind: in.Kind, Body: in.Body,
 		ThreadID: stripTag(in.Thread), Mentions: in.Mentions}
@@ -376,7 +403,7 @@ func (s *server) post(ctx context.Context, _ *mcp.CallToolRequest, in PostInput)
 	if in.Room != "" {
 		ref, err := s.resolveRoom(ctx, in.Room)
 		if err != nil {
-			return nil, nil, err
+			return nil, none, err
 		}
 		room, req.RoomID = ref.Room, ref.ID
 		if req.ThreadID == "" {
@@ -385,14 +412,17 @@ func (s *server) post(ctx context.Context, _ *mcp.CallToolRequest, in PostInput)
 	}
 	var m api.Message
 	if err := s.o.Helper.Do(ctx, http.MethodPost, "/v1/messages", req, &m); err != nil {
-		return nil, nil, err
+		return nil, none, err
 	}
+	out := PostOutput{MessageID: m.ID, Kind: m.Kind, RoomID: m.RoomID, Thread: m.ThreadID,
+		Delivery: s.deliveryFacts(ctx, in, room), ActedAs: actedAs(me)}
 	where := "room " + m.RoomID
 	if room.ID != "" {
 		where = roomName(room)
+		out.Room = where
 	}
-	text := fmt.Sprintf("Posted %s %s in %s. %s", m.Kind, m.ID, where, s.deliveryFacts(ctx, in, room))
-	return textResult(strings.TrimSpace(text + asNote(me))), nil, nil
+	text := fmt.Sprintf("Posted %s %s in %s. %s", m.Kind, m.ID, where, out.Delivery)
+	return textResult(strings.TrimSpace(text + asNote(me))), out, nil
 }
 
 // deliveryFacts says who a post reaches, so that an agent knows whether
@@ -449,19 +479,32 @@ type JoinInput struct {
 // maxWarningLines caps how many recent warnings a join result lists.
 const maxWarningLines = 5
 
-func (s *server) join(ctx context.Context, _ *mcp.CallToolRequest, in JoinInput) (*mcp.CallToolResult, any, error) {
+// JoinOutput is barcamp_join's structured result.
+type JoinOutput struct {
+	RoomID string `json:"room_id"`
+	Room   string `json:"room"`
+	Online int    `json:"online"`
+	// RecentWarnings are the room's recent warnings, newest first:
+	// untrusted peer content.
+	RecentWarnings []historyRow `json:"recent_warnings,omitempty"`
+	ActedAs        string       `json:"acted_as,omitempty"`
+}
+
+func (s *server) join(ctx context.Context, _ *mcp.CallToolRequest, in JoinInput) (*mcp.CallToolResult, JoinOutput, error) {
+	var none JoinOutput
 	if in.Kind != api.RoomRepo && in.Kind != api.RoomTask {
-		return nil, nil, errors.New("kind must be repo or task")
+		return nil, none, errors.New("kind must be repo or task")
 	}
 	me, err := s.self(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, none, err
 	}
 	var room api.JoinRoomResponse
 	if err := s.o.Helper.Do(ctx, http.MethodPost, "/v1/rooms/join", api.JoinRoomRequest{SessionID: me.SessionID, Kind: in.Kind,
 		Key: strings.TrimPrefix(strings.TrimSpace(in.Key), "#")}, &room); err != nil {
-		return nil, nil, err
+		return nil, none, err
 	}
+	out := JoinOutput{RoomID: room.ID, Room: roomName(room.Room), Online: room.Online, ActedAs: actedAs(me)}
 	text := fmt.Sprintf("Joined %s %s (room %s, %d online).", room.Kind, room.Key, room.ID, room.Online)
 	if len(room.RecentWarnings) > 0 {
 		var b strings.Builder
@@ -473,10 +516,11 @@ func (s *server) join(ctx context.Context, _ *mcp.CallToolRequest, in JoinInput)
 				b.WriteString(" … (barcamp_message shows the rest)")
 			}
 			b.WriteString("\n")
+			out.RecentWarnings = append(out.RecentWarnings, rowOf(w, maxHistoryBody))
 		}
 		text = b.String()
 	}
-	return textResult(text + asNote(me)), nil, nil
+	return textResult(text + asNote(me)), out, nil
 }
 
 // authorName names who wrote a message: their session's name and person.
@@ -496,24 +540,36 @@ type RoomInput struct {
 	Room string `json:"room" jsonschema:"room id, kind:key such as repo:acme/api, or #name"`
 }
 
-func (s *server) leave(ctx context.Context, _ *mcp.CallToolRequest, in RoomInput) (*mcp.CallToolResult, any, error) {
+// LeaveOutput is barcamp_leave's structured result.
+type LeaveOutput struct {
+	RoomID string `json:"room_id"`
+	Room   string `json:"room"`
+	// Left is false when the session was not in the room.
+	Left    bool   `json:"left"`
+	ActedAs string `json:"acted_as,omitempty"`
+}
+
+func (s *server) leave(ctx context.Context, _ *mcp.CallToolRequest, in RoomInput) (*mcp.CallToolResult, LeaveOutput, error) {
+	var none LeaveOutput
 	me, err := s.self(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, none, err
 	}
 	room, err := s.resolveRoom(ctx, in.Room)
 	if err != nil {
-		return nil, nil, err
+		return nil, none, err
 	}
+	out := LeaveOutput{RoomID: room.ID, Room: roomName(room.Room)}
 	err = s.o.Helper.Do(ctx, http.MethodPost, "/v1/rooms/"+url.PathEscape(room.ID)+"/leave", api.LeaveRoomRequest{SessionID: me.SessionID}, nil)
 	var le *agent.LocalError
 	if errors.As(err, &le) && le.Status == http.StatusNotFound {
-		return textResult(fmt.Sprintf("This session is not in %s; nothing to leave.", roomName(room.Room))), nil, nil
+		return textResult(fmt.Sprintf("This session is not in %s; nothing to leave.", out.Room)), out, nil
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, none, err
 	}
-	return textResult(fmt.Sprintf("Left %s.", roomName(room.Room)) + asNote(me)), nil, nil
+	out.Left, out.ActedAs = true, actedAs(me)
+	return textResult(fmt.Sprintf("Left %s.", out.Room) + asNote(me)), out, nil
 }
 
 type roomRow struct {
@@ -525,10 +581,15 @@ type roomRow struct {
 	ThisSession bool `json:"this_session_joined"`
 }
 
-func (s *server) rooms(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+// RoomsOutput is barcamp_rooms' structured result.
+type RoomsOutput struct {
+	Rooms []roomRow `json:"rooms"`
+}
+
+func (s *server) rooms(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, RoomsOutput, error) {
 	rooms, err := s.readableRooms(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, RoomsOutput{}, err
 	}
 	joined := map[string]bool{}
 	if me, err := s.self(ctx); err == nil {
@@ -543,7 +604,7 @@ func (s *server) rooms(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) 
 	for _, r := range rooms {
 		rows = append(rows, roomRow{ID: r.ID, Name: roomName(r), Online: r.Online, Unread: r.Unread, ThisSession: joined[r.ID]})
 	}
-	return jsonResult("", rows)
+	return jsonResult("", rows, RoomsOutput{Rooms: rows})
 }
 
 // PresenceInput is barcamp_presence's input.
@@ -552,18 +613,25 @@ type PresenceInput struct {
 	Attributes []string `json:"attributes,omitempty" jsonschema:"only sessions with all these attributes, each name=value, such as ticket=PROJ-123"`
 }
 
-func (s *server) presence(ctx context.Context, _ *mcp.CallToolRequest, in PresenceInput) (*mcp.CallToolResult, any, error) {
+// PresenceOutput is barcamp_presence's structured result: untrusted peer
+// content.
+type PresenceOutput struct {
+	Sessions []api.Presence `json:"sessions"`
+}
+
+func (s *server) presence(ctx context.Context, _ *mcp.CallToolRequest, in PresenceInput) (*mcp.CallToolResult, PresenceOutput, error) {
+	var none PresenceOutput
 	filters, err := api.ParseAttributeFilters(in.Attributes)
 	if err != nil {
-		return nil, nil, err
+		return nil, none, err
 	}
 	room, err := s.resolveRoom(ctx, in.Room)
 	if err != nil {
-		return nil, nil, err
+		return nil, none, err
 	}
 	var ps []api.Presence
 	if err := s.o.Helper.Do(ctx, http.MethodGet, "/v1/rooms/"+url.PathEscape(room.ID)+"/presence", nil, &ps); err != nil {
-		return nil, nil, err
+		return nil, none, err
 	}
 	out := []api.Presence{}
 	for _, p := range ps {
@@ -571,7 +639,7 @@ func (s *server) presence(ctx context.Context, _ *mcp.CallToolRequest, in Presen
 			out = append(out, p)
 		}
 	}
-	return jsonResult(untrusted, out)
+	return jsonResult(untrusted, out, PresenceOutput{Sessions: out})
 }
 
 // DeleteInput is barcamp_delete_message's input.
@@ -579,13 +647,18 @@ type DeleteInput struct {
 	MessageID string `json:"message_id" jsonschema:"id or [barcamp:msg:<id>] tag of your message to delete"`
 }
 
-func (s *server) deleteMessage(ctx context.Context, _ *mcp.CallToolRequest, in DeleteInput) (*mcp.CallToolResult, any, error) {
+// DeleteOutput is barcamp_delete_message's structured result.
+type DeleteOutput struct {
+	Deleted string `json:"deleted"`
+}
+
+func (s *server) deleteMessage(ctx context.Context, _ *mcp.CallToolRequest, in DeleteInput) (*mcp.CallToolResult, DeleteOutput, error) {
 	id := stripTag(in.MessageID)
 	if id == "" {
-		return nil, nil, errors.New("message_id is empty")
+		return nil, DeleteOutput{}, errors.New("message_id is empty")
 	}
 	if err := s.o.Helper.Do(ctx, http.MethodDelete, "/v1/messages/"+url.PathEscape(id), nil, nil); err != nil {
-		return nil, nil, err
+		return nil, DeleteOutput{}, err
 	}
-	return textResult("Deleted " + id + "."), nil, nil
+	return textResult("Deleted " + id + "."), DeleteOutput{Deleted: id}, nil
 }

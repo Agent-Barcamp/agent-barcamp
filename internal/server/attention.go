@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -239,6 +240,24 @@ func (s *Server) handleRead(w http.ResponseWriter, r *http.Request, id auth.Iden
 	if req.Seq < 0 {
 		writeError(w, http.StatusBadRequest, "bad_request", "seq must be a message seq")
 		return
+	}
+	if req.MessageID != "" {
+		var (
+			msg store.Message
+			err = store.ErrNotFound
+		)
+		if validID(req.MessageID) {
+			msg, err = s.Store.GetMessage(r.Context(), req.MessageID)
+		}
+		if errors.Is(err, store.ErrNotFound) || err == nil && msg.RoomID != room.ID {
+			writeError(w, http.StatusNotFound, "not_found", "no such message in this room")
+			return
+		}
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		req.Seq = max(req.Seq, msg.Seq)
 	}
 	if err := s.Store.MarkRead(r.Context(), id.Person, room.ID, req.Seq); err != nil {
 		s.fail(w, r, err)

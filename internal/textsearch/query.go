@@ -201,6 +201,44 @@ func (q Query) Clauses() []string {
 	return out
 }
 
+// Phrase returns the query's words in order as one to_tsquery phrase, so
+// that search can rank items holding the exact phrase first. A query of
+// one word, or with "or", has no phrase: "".
+func (q Query) Phrase() string {
+	var (
+		parts []string
+		words int
+	)
+	for _, c := range q.include {
+		if len(c) > 1 {
+			return ""
+		}
+		parts = append(parts, quote(c[0].text))
+		words += len(strings.Fields(c[0].text))
+	}
+	if words < 2 {
+		return ""
+	}
+	return strings.Join(parts, " <-> ")
+}
+
+// FragmentClauses reports for each clause whether it holds one of the
+// Fragments, which the trigram index matches in a chunk's identifiers.
+func (q Query) FragmentClauses() []bool {
+	out := make([]bool, len(q.include))
+	for i, c := range q.include {
+		for _, it := range c {
+			out[i] = out[i] || fragment(it)
+		}
+	}
+	return out
+}
+
+// fragment reports whether an item is one of the Fragments.
+func fragment(it item) bool {
+	return !it.phrase && len(it.text) >= 4 && len(it.text) <= maxRun && identifierLike(it.text)
+}
+
 // Fragments returns the identifier-like words of the query, lower-cased,
 // that a trigram index can find inside longer identifiers: "searchInd"
 // in "internal/searchIndex.go", "proj-12" in "PROJ-1234".
@@ -208,7 +246,7 @@ func (q Query) Fragments() []string {
 	var out []string
 	for _, c := range q.include {
 		for _, it := range c {
-			if !it.phrase && len(it.text) >= 4 && len(it.text) <= maxRun && identifierLike(it.text) {
+			if fragment(it) {
 				out = append(out, strings.ToLower(it.text))
 			}
 		}

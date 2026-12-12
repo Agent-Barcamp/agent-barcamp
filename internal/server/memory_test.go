@@ -314,14 +314,12 @@ func TestSearchSkipsUnreadableRepositories(t *testing.T) {
 	bob := r.client(t, "dev:bob:acme-devs")
 	var hits []api.SearchHit
 	bob.must(http.StatusOK, "GET", "/api/v1/search?q="+url.QueryEscape("signing key"), nil, fresh(&hits))
-	// one session shows two turn hits, the second counting the third
-	if len(hits) != 2 || hits[1].MoreInSession != 1 {
+	// one session shows one turn hit, its newest, counting the other two
+	if len(hits) != 1 || hits[0].MoreInSession != 2 {
 		t.Fatalf("bob's hits %+v", hits)
 	}
-	for i, h := range hits {
-		if h.SessionID != open.ID || h.Repo != "acme/api" || h.TurnSeq != int64(3-i) || !strings.Contains(h.Snippet, "**signing**") {
-			t.Fatalf("hit %d %+v", i, h)
-		}
+	if h := hits[0]; h.SessionID != open.ID || h.Repo != "acme/api" || h.TurnSeq != 3 || !strings.Contains(h.Snippet, "**signing**") {
+		t.Fatalf("hit %+v", h)
 	}
 	for _, repo := range []string{"secret/vault", "secret/keys", "acme/api"} {
 		if n := access.count("bob", repo); n != 1 {
@@ -332,8 +330,8 @@ func TestSearchSkipsUnreadableRepositories(t *testing.T) {
 	// Carol pages through her own turns in ranking order.
 	var page []api.SearchHit
 	carol.must(http.StatusOK, "GET", "/api/v1/search?q="+url.QueryEscape("signing key")+"&limit=8", nil, fresh(&page))
-	// two turn hits per session: her two sessions fill the scan limit
-	if len(page) != 4 {
+	// one turn hit per session: her two sessions fill the scan limit
+	if len(page) != 2 {
 		t.Fatalf("carol's hits %+v", page)
 	}
 	for i := 1; i < len(page); i++ {

@@ -13,7 +13,13 @@ import (
 	"github.com/Agent-Barcamp/agent-barcamp/internal/statusline"
 )
 
-func (s *server) statusTool(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+// StatusOutput is barcamp_statusline's structured result.
+type StatusOutput struct {
+	// StatusLine is the status line as plain text.
+	StatusLine string `json:"status_line"`
+}
+
+func (s *server) statusTool(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, StatusOutput, error) {
 	var me api.HelperSession
 	if found, err := s.self(ctx); err == nil {
 		me = found
@@ -22,7 +28,8 @@ func (s *server) statusTool(ctx context.Context, _ *mcp.CallToolRequest, _ struc
 	}
 	snap := statusline.Read(ctx, s.o.Helper, me.HarnessSessionID)
 	segments := statusline.Segments(snap, time.Now(), statusline.OptionsFor(me.Harness))
-	return textResult(statusline.Plain(segments)), nil, nil
+	line := statusline.Plain(segments)
+	return textResult(line), StatusOutput{StatusLine: line}, nil
 }
 
 // codexSnapshot is the part of Codex's statusline snapshot used here.

@@ -78,6 +78,28 @@ func TestFragments(t *testing.T) {
 	}
 }
 
+func TestPhrase(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{`retry budget`, `'retry' <-> 'budget'`},
+		{`"state lock" -kafka`, `'state lock'`},
+		{`FetchUserProfile deprecated alias`, `'FetchUserProfile' <-> 'deprecated' <-> 'alias'`},
+		{`retry`, ``},
+		{`"lock"`, ``},
+		{`reindex alias or "alias swap"`, ``},
+	} {
+		if got := Parse(c.in).Phrase(); got != c.want {
+			t.Errorf("Parse(%q).Phrase() = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestFragmentClauses(t *testing.T) {
+	got := Parse(`searchInd "a phrase" -excluded ab PROJ-12 or x`).FragmentClauses()
+	if len(got) != 4 || !got[0] || got[1] || got[2] || !got[3] {
+		t.Fatalf("fragment clauses %v", got)
+	}
+}
+
 func TestHighlight(t *testing.T) {
 	q := Parse("searchIndex PROJ-123")
 	text := "Read internal/store/searchIndex.go for PROJ-123 now"

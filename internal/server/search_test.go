@@ -2,10 +2,13 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 )
@@ -19,8 +22,8 @@ func searchPath(q string, extra ...string) string {
 }
 
 // TestSearchDiversifiesSessions checks that many near-identical turns of
-// one session do not bury other items: a session shows at most two turn
-// hits, the last one counting the session's other matching turns, and
+// one session do not bury other items: a session shows one turn hit,
+// which counts the session's other matching turns, and
 // search hits name the thread of a reply and the state of their session.
 func TestSearchDiversifiesSessions(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
@@ -54,7 +57,7 @@ func TestSearchDiversifiesSessions(t *testing.T) {
 			}
 		}
 	}
-	if turns != 2 || more != 4 || found < 0 || found > 2 {
+	if turns != 1 || more != 5 || found != 0 {
 		t.Fatalf("turn hits %d (more %d), warning at %d: %+v", turns, more, found, hits)
 	}
 }
@@ -72,25 +75,26 @@ func TestSearchRelaxesAndCollapses(t *testing.T) {
 	long := strings.Repeat("unrelated filler text\n", 600)
 	alice.must(http.StatusNoContent, "PUT", turnPath(sess.ID, 1), turnBody(1,
 		te("a", "rotate the ingress certificate\n"+long+"the ingress certificate again")), nil)
-	alice.must(http.StatusNoContent, "PUT", turnPath(sess.ID, 2), turnBody(2, te("a", "renew the certificate with the issuer")), nil)
+	renew := alice.register("h3", "acme/api", "main").Session
+	alice.must(http.StatusNoContent, "PUT", turnPath(renew.ID, 1), turnBody(1, te("a", "renew the certificate with the issuer")), nil)
 	carol.must(http.StatusNoContent, "PUT", turnPath(secret.ID, 1), turnBody(1, te("a", "vault certificate issuer")), nil)
 
 	bob := r.client(t, "dev:bob:acme-devs")
 	var hits []api.SearchHit
 	bob.must(http.StatusOK, "GET", searchPath("ingress certificate"), nil, fresh(&hits))
-	// turn 1 matches in two chunks but shows once; turn 2 fills the page
-	// with one of the two words
-	if len(hits) != 2 || hits[0].TurnSeq != 1 || hits[0].Chunk == "" || hits[0].Partial ||
-		hits[1].TurnSeq != 2 || !hits[1].Partial {
+	// turn 1 matches in two chunks but shows once; the other session fills
+	// the page with one of the two words
+	if len(hits) != 2 || hits[0].SessionID != sess.ID || hits[0].Chunk == "" || hits[0].Partial ||
+		hits[0].Match != api.MatchPhrase || hits[1].SessionID != renew.ID || !hits[1].Partial || hits[1].Match != api.MatchSome {
 		t.Fatalf("hits %+v", hits)
 	}
 	// no item holds all three words; two of them suffice
 	bob.must(http.StatusOK, "GET", searchPath("certificate issuer vault"), nil, fresh(&hits))
-	if len(hits) != 1 || hits[0].TurnSeq != 2 || !hits[0].Partial {
+	if len(hits) != 1 || hits[0].SessionID != renew.ID || !hits[0].Partial {
 		t.Fatalf("relaxed hits %+v", hits)
 	}
 	bob.must(http.StatusOK, "GET", searchPath("certificate issuer"), nil, fresh(&hits))
-	if len(hits) != 2 || hits[0].TurnSeq != 2 || hits[0].Partial || !hits[1].Partial {
+	if len(hits) != 2 || hits[0].SessionID != renew.ID || hits[0].Partial || hits[0].Match != api.MatchAll || !hits[1].Partial {
 		t.Fatalf("hits matching all words first %+v", hits)
 	}
 	var e api.Error
@@ -158,5 +162,94 @@ func TestSearchLog(t *testing.T) {
 	bob.must(http.StatusOK, "POST", "/api/v1/me/purge", api.PurgeRequest{Person: "bob"}, nil)
 	if got := read(); len(got) != 0 {
 		t.Fatalf("log after purge: %+v", got)
+	}
+}
+
+// TestSearchRanksPreciseItemsFirst checks the audit's case: a short warning
+// that holds every word of the query ranks above the turns of a long
+// session that repeat them, the session shows once with the chunk where
+// the words occur together rather than a chunk that repeats one of them,
+// and every hit says how it matched.
+func TestSearchRanksPreciseItemsFirst(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	carol := r.client(t, "dev:carol:acme-devs").enrol("desk")
+	sess := carol.register("c1", "acme/api", "rename").Session
+	var tests strings.Builder
+	for j := range 400 {
+		fmt.Fprintf(&tests, "=== RUN   TestProfile/case_%d\n--- PASS: TestProfile/case_%d (0.01s)\n", j, j)
+	}
+	for i := int64(1); i <= 3; i++ {
+		carol.must(http.StatusNoContent, "PUT", turnPath(sess.ID, i), turnBody(i,
+			api.TranscriptEntry{Key: "p", At: time.Now().UTC(), Role: "user",
+				Content: "rename GetUserProfile to FetchUserProfile and keep the old name as a deprecated alias"},
+			api.TranscriptEntry{Key: "o", At: time.Now().UTC(), Role: "tool", Content: "Tool result: " + tests.String()},
+			api.TranscriptEntry{Key: "a", At: time.Now().UTC(), Role: "assistant",
+				Content: fmt.Sprintf("Renamed package %d: FetchUserProfile is the new name, GetUserProfile a deprecated alias.", i)}), nil)
+	}
+	other := carol.register("c3", "acme/api", "main").Session
+	carol.must(http.StatusNoContent, "PUT", turnPath(other.ID, 1), turnBody(1,
+		te("a", strings.Repeat("FetchUserProfile alias ", 50))), nil)
+	room := roomOf(t, carol.register("c2", "acme/api", "main"), api.RoomRepo).ID
+	warning := carol.post(api.PostMessageRequest{RoomID: room, Kind: api.KindWarning,
+		Body: "Heads-up: GetUserProfile is renamed to FetchUserProfile. The old name stays as a deprecated alias until v3."})
+
+	bob := r.client(t, "dev:bob:acme-devs")
+	var hits []api.SearchHit
+	bob.must(http.StatusOK, "GET", searchPath("FetchUserProfile deprecated alias", "limit", "10"), nil, fresh(&hits))
+	if len(hits) < 3 || hits[0].ID != warning.ID || hits[0].Match != api.MatchAll {
+		t.Fatalf("warning not first: %+v", hits)
+	}
+	turn := hits[1]
+	if turn.SessionID != sess.ID || turn.Match != api.MatchAll || turn.MoreInSession != 2 ||
+		!strings.Contains(turn.Snippet, "deprecated") || strings.Contains(turn.Snippet, "case_") {
+		t.Fatalf("session hit %+v", turn)
+	}
+	if last := hits[len(hits)-1]; last.SessionID != other.ID || last.Match != api.MatchSome || !last.Partial {
+		t.Fatalf("partial hit %+v", last)
+	}
+
+	// the exact phrase ranks above an item that holds the words apart,
+	// although that one is newer
+	phrase := carol.post(api.PostMessageRequest{RoomID: room, Kind: api.KindNote, Body: "we keep a deprecated alias for one release"})
+	apart := carol.post(api.PostMessageRequest{RoomID: room, Kind: api.KindNote, Body: "the alias is deprecated for one release"})
+	bob.must(http.StatusOK, "GET", searchPath("deprecated alias", "room", room), nil, fresh(&hits))
+	pos := map[string]int{}
+	for i, h := range hits {
+		pos[h.ID] = i
+	}
+	if len(hits) < 2 || hits[0].ID != phrase.ID || hits[0].Match != api.MatchPhrase || hits[pos[apart.ID]].Match != api.MatchAll {
+		t.Fatalf("phrase hits %+v", hits)
+	}
+}
+
+// TestSearchPages checks that offset pages through the ranking and that
+// next_offset says whether more hits exist.
+func TestSearchPages(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	carol := r.client(t, "dev:carol:acme-devs").enrol("desk")
+	room := roomOf(t, carol.register("c1", "acme/api", "main"), api.RoomRepo).ID
+	for i := range 5 {
+		carol.post(api.PostMessageRequest{RoomID: room, Kind: api.KindNote, Body: fmt.Sprintf("pagination note %d", i)})
+	}
+	bob := r.client(t, "dev:bob:acme-devs")
+	seen := map[string]bool{}
+	offset := 0
+	for _, want := range []struct{ n, next int }{{2, 2}, {2, 4}, {1, 0}} {
+		var page api.SearchPage
+		bob.must(http.StatusOK, "GET", searchPath("pagination", "limit", "2", "offset", strconv.Itoa(offset), "format", "page"), nil, &page)
+		if len(page.Hits) != want.n || page.NextOffset != want.next {
+			t.Fatalf("offset %d: %d hits, next %d; want %d, %d", offset, len(page.Hits), page.NextOffset, want.n, want.next)
+		}
+		for _, h := range page.Hits {
+			if seen[h.ID] {
+				t.Fatalf("hit %s twice", h.ID)
+			}
+			seen[h.ID] = true
+		}
+		offset = page.NextOffset
+	}
+	var e api.Error
+	if code := bob.do("GET", searchPath("pagination", "offset", "-1"), nil, &e); code != http.StatusBadRequest {
+		t.Fatalf("negative offset: %d", code)
 	}
 }
