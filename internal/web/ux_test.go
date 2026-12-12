@@ -63,7 +63,7 @@ func section(t *testing.T, body, id string) string {
 }
 
 // The home page puts what waits for the viewer first: questions that ask
-// them, with an answer form and "Later", and held turns; then what just
+// them, with an answer form and "Put aside", and held turns; then what just
 // happened and who is around the fire.
 func TestHomeNow(t *testing.T) {
 	a := newApp(t, options{})
@@ -101,7 +101,7 @@ func TestHomeNow(t *testing.T) {
 		"Is the limiter <strong>per key</strong>?", "Who owns refill?", "Metrics for rejected requests",
 		`action="/rooms/` + room.ID + `/messages"`, `name="thread" value="` + mention.ID + `"`,
 		`name="kind" value="answer"`, `name="return" value="/"`,
-		`action="/inbox/` + direct.ID + `/dismiss"`, ">Later<",
+		`action="/inbox/` + direct.ID + `/dismiss"`, ">Put aside<",
 		"held for review", `href="/sessions/` + aSess.ID + `?turn=1#turn-1"`, ">Review<",
 	} {
 		if !strings.Contains(forYou, want) {
@@ -135,7 +135,7 @@ func TestHomeNow(t *testing.T) {
 	if s != http.StatusSeeOther || loc != "/" {
 		t.Fatalf("answer: %d %s", s, loc)
 	}
-	// "Later" takes a question out.
+	// "Put aside" takes a question out.
 	if s, loc, _ := alice.post("/inbox/"+direct.ID+"/dismiss", url.Values{"csrf": {token}}); s != http.StatusSeeOther || loc != "/?aside="+direct.ID {
 		t.Fatalf("later: %d %s", s, loc)
 	}
@@ -295,5 +295,46 @@ func TestSessionStory(t *testing.T) {
 	timeline := section(t, body, "timeline-h")
 	if strings.Contains(timeline, "**") || strings.Contains(timeline, "`") {
 		t.Errorf("timeline shows raw Markdown: %s", timeline)
+	}
+}
+
+// A question says whom it asks in the terminal's words: the person, or
+// one of their sessions, directly or in a room; the answer is the
+// person's own, and "Put aside" names the same act on every side.
+func TestAskWording(t *testing.T) {
+	sessions := false
+	a := newApp(t, options{api: func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !sessions || r.Method != "GET" || r.URL.Path != "/api/v1/me/inbox" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			rewrite(next, func(_ *http.Request, v any) any {
+				for _, it := range v.(map[string]any)["items"].([]any) {
+					it.(map[string]any)["reason"] = api.ReasonUnanswered
+				}
+				return v
+			})(w, r)
+		})
+	}})
+	aSess, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
+	bSess, _ := a.register(bobDev, "b1", "acme/api", "Metrics")
+	a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, ToSessionID: aSess.ID, Kind: api.KindQuestion, Body: "per key?", Mentions: []string{"alice"}})
+	a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, RoomID: room.ID, Kind: api.KindQuestion, Body: "refill?", Mentions: []string{"alice"}})
+	alice := a.login("alice", "acme-devs")
+	_, body, _ := alice.get("/")
+	forYou := section(t, body, "for-you-h")
+	for _, want := range []string{"For you · <span", ">asks you directly</a>", "asks you in <a", `placeholder="Answer bob as yourself"`, ">Put aside</button>"} {
+		if !strings.Contains(forYou, want) {
+			t.Errorf("For you lacks %q: %s", want, forYou)
+		}
+	}
+	sessions = true
+	_, body, _ = alice.get("/")
+	forYou = section(t, body, "for-you-h")
+	for _, want := range []string{">asks your session directly</a>", "asks your session in <a"} {
+		if !strings.Contains(forYou, want) {
+			t.Errorf("For you lacks %q: %s", want, forYou)
+		}
 	}
 }

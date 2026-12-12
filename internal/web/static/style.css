@@ -282,10 +282,6 @@ pre.body {
 .now .happened, .now .fire { grid-column: 2; }
 @media (max-width: 56rem) { .now { grid-template-columns: 1fr; } .now .for-you, .now .happened, .now .fire { grid-column: 1; grid-row: auto; } }
 .now h2 { margin-top: 1rem; }
-.count {
-  display: inline-block; min-width: 1.5rem; text-align: center; font: 600 .85rem/1.5 var(--font-body);
-  border-radius: 999px; background: var(--question-bg); color: var(--question-fg);
-}
 .card header { display: flex; flex-wrap: wrap; gap: .25rem .5rem; align-items: center; font-size: .95rem; }
 .card.ask { border-left: 4px solid var(--question); }
 .card.ask .glyph { background: var(--question-bg); color: var(--question-fg); }

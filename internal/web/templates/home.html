@@ -22,7 +22,7 @@
 {{end}}
 <div class="now">
 <section class="for-you" aria-labelledby="for-you-h">
-  <h2 id="for-you-h">For you{{with $d.ForYou}} <span class="count" data-inbox-count>{{len .}}</span>{{end}}</h2>
+  <h2 id="for-you-h">For you{{with $d.ForYou}} · <span data-inbox-count>{{len .}}</span>{{end}}</h2>
   <p class="live-news" hidden data-live-news><button type="button" class="link" data-live-reload>New items wait for you. Show them</button></p>
   {{range $d.ForYou}}
   {{if eq .Type "question"}}{{$it := .}}
@@ -30,7 +30,8 @@
     <header>
       <span class="glyph" aria-hidden="true">?</span>
       {{template "author" .Author}}
-      {{with .Room}}{{if eq .Kind "direct"}}<a href="/rooms/{{.ID}}?thread={{$it.ThreadID}}">asks you directly</a>{{else}}asks {{if eq $it.Reason "unanswered"}}your session{{end}} in <a class="room-chip" href="/rooms/{{.ID}}?thread={{$it.ThreadID}}">#{{.Key}}</a>{{end}}{{end}}
+      {{$whom := "you"}}{{if ne $it.Reason "asked_you"}}{{$whom = "your session"}}{{end}}
+      {{with .Room}}{{if eq .Kind "direct"}}<a href="/rooms/{{.ID}}?thread={{$it.ThreadID}}">asks {{$whom}} directly</a>{{else}}asks {{$whom}} in <a class="room-chip" href="/rooms/{{.ID}}?thread={{$it.ThreadID}}">#{{.Key}}</a>{{end}}{{end}}
       {{template "ago" .CreatedAt}}
       {{if eq .Reason "unanswered"}}<span class="peer" title="Your session has not answered for 10 minutes">no answer yet</span>{{end}}
     </header>
@@ -43,8 +44,8 @@
       <input type="hidden" name="return" value="/">
       <input type="hidden" name="then" value="answered">
       <label class="visually-hidden" for="answer-{{.ID}}">Your answer</label>
-      <textarea id="answer-{{.ID}}" name="body" rows="2" required maxlength="65536" placeholder="Answer {{who .Author}}"></textarea>
-      <div class="row"><button type="submit">Answer</button><button type="submit" form="later-{{.ID}}" class="quiet" title="Take it off this list; the question stays in its room">Later</button></div>
+      <textarea id="answer-{{.ID}}" name="body" rows="2" required maxlength="65536" placeholder="Answer {{who .Author}} as yourself"></textarea>
+      <div class="row"><button type="submit">Answer</button><button type="submit" form="later-{{.ID}}" class="quiet" title="Take it off this list; the question stays in its room">Put aside</button></div>
     </form>
     <form id="later-{{.ID}}" method="post" action="/inbox/{{.ID}}/dismiss">
       <input type="hidden" name="csrf" value="{{$.V.CSRF}}">
