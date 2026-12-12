@@ -41,8 +41,14 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, id auth.Id
 		return
 	}
 	query := store.SearchQuery{
-		TSQuery: parsed.TSQuery(false), Fragments: parsed.Fragments(), Repo: strings.Trim(q.Get("repo"), "/"),
+		TSQuery: parsed.TSQuery(false), Clauses: parsed.Clauses(), Phrase: parsed.Phrase(),
+		Fragments: parsed.Fragments(), FragmentClauses: parsed.FragmentClauses(), Repo: strings.Trim(q.Get("repo"), "/"),
 		Person: q.Get("person"), Harness: q.Get("harness"), Room: q.Get("room"),
+	}
+	format := q.Get("format")
+	if format != "" && format != "page" {
+		writeError(w, http.StatusBadRequest, "bad_request", "format must be page or empty")
+		return
 	}
 	if query.Room != "" && !validID(query.Room) {
 		writeError(w, http.StatusBadRequest, "bad_request", "room must be a room id")
@@ -62,20 +68,36 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, id auth.Id
 	if !ok {
 		return
 	}
+	offset := 0
+	if v := q.Get("offset"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 || n > maxSearchOffset {
+			writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("offset must be between 0 and %d", maxSearchOffset))
+			return
+		}
+		offset = n
+	}
 	ctx := r.Context()
 	run := &searchRun{s: s, rd: s.reader(ctx, id), id: id, seen: map[string]bool{}, rooms: map[string]bool{},
-		read: map[string]string{}, shown: map[string]int{}, lastTurn: map[string]int{}}
+		turnHit: map[string]int{}}
 	query.Own = run.rd.id.Owners()
-	hits, err := run.collect(query, limit, false)
+	// one hit beyond the page tells whether there is a next one
+	want := offset + limit + 1
+	hits, err := run.collect(query, want)
 	relaxed := false
-	if err == nil && len(hits) < limit && parsed.Relaxable() {
+	if err == nil && len(hits) < want && parsed.Relaxable() {
 		// Too few items match every word: add those that match some.
-		query.TSQuery, query.Clauses = parsed.TSQuery(true), parsed.Clauses()
+		query.TSQuery = parsed.TSQuery(true)
 		query.After, query.SkipRepos = nil, run.rd.unreadable()
-		_, err = run.collect(query, limit-len(hits), true)
+		_, err = run.collect(query, want-len(hits))
 		relaxed = len(run.hits) > len(hits)
 		hits = run.hits
 	}
+	next := 0
+	if len(hits) > offset+limit {
+		next = offset + limit
+	}
+	hits = append([]api.SearchHit{}, hits[min(offset, len(hits)):min(offset+limit, len(hits))]...)
 	if err == nil {
 		err = s.Store.Snippets(ctx, parsed, hits)
 	}
@@ -86,14 +108,32 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, id auth.Id
 		s.fail(w, r, err)
 		return
 	}
-	if !s.logAccess(w, r, id, "search", run.read) {
+	// the sessions whose transcripts the page shows, with their owners
+	read := map[string]string{}
+	for _, h := range hits {
+		if h.Type != "message" && !id.Owns(h.Owner.Person) {
+			read[h.SessionID] = h.Owner.Person
+		}
+	}
+	if !s.logAccess(w, r, id, "search", read) {
 		return
 	}
 	elapsed := time.Since(start)
 	s.Metrics.searchDuration.WithLabelValues(strconv.FormatBool(relaxed)).Observe(elapsed.Seconds())
 	s.logSearch(ctx, id, q, text, relaxed, hits, elapsed)
+	if format == "page" {
+		writeJSON(w, http.StatusOK, api.SearchPage{Hits: hits, NextOffset: next})
+		return
+	}
+	if next > 0 {
+		w.Header().Set("Barcamp-Next-Offset", strconv.Itoa(next))
+	}
 	writeJSON(w, http.StatusOK, hits)
 }
+
+// maxSearchOffset is the deepest a search pages: each page ranks and
+// checks every hit before it again.
+const maxSearchOffset = 900
 
 // searchRun is the state of one search across its pages of candidates.
 type searchRun struct {
@@ -104,22 +144,17 @@ type searchRun struct {
 	// turns that have a hit: a turn shows only its best chunk.
 	seen  map[string]bool
 	rooms map[string]bool
-	// read maps the sessions whose transcripts the hits show to owners.
-	read map[string]string
-	// shown counts the turn hits per session, and lastTurn is the index of
-	// a session's last turn hit, which counts those left out.
-	shown, lastTurn map[string]int
-	hits            []api.SearchHit
+	// turnHit is the index of a session's turn hit: a session shows one,
+	// its best chunk, which counts the session's other matching turns, so
+	// that near-identical turns of one session do not bury the rest.
+	turnHit map[string]int
+	hits    []api.SearchHit
 }
-
-// turnsPerSession is how many turn hits of one session a search shows;
-// the last of them counts the session's other matching turns.
-const turnsPerSession = 2
 
 // collect pages through candidates until it has limit readable hits or
 // has scanned the server's scan limit. Later pages skip the repositories
 // found unreadable, so that one busy repository cannot use up the limit.
-func (run *searchRun) collect(query store.SearchQuery, limit int, partial bool) ([]api.SearchHit, error) {
+func (run *searchRun) collect(query store.SearchQuery, limit int) ([]api.SearchHit, error) {
 	start := len(run.hits)
 	for scanned := 0; scanned < run.s.searchScan && len(run.hits)-start < limit; {
 		cands, err := run.s.Store.SearchCandidates(run.rd.ctx, query, run.s.searchPage)
@@ -143,19 +178,14 @@ func (run *searchRun) collect(query store.SearchQuery, limit int, partial bool) 
 				continue
 			}
 			run.seen[c.Key], run.seen[turn] = true, c.Type == "turn"
-			if c.Type == "turn" && run.shown[c.SessionID] >= turnsPerSession {
-				// near-identical turns of one session must not bury the rest
-				run.hits[run.lastTurn[c.SessionID]].MoreInSession++
+			if i, shown := run.turnHit[c.SessionID]; shown && c.Type == "turn" {
+				run.hits[i].MoreInSession++
 				continue
 			}
 			c.PeerContent = c.Owner.Person != run.id.Person
-			c.Partial = partial
-			if c.Type != "message" && !run.id.Owns(c.Owner.Person) {
-				run.read[c.SessionID] = c.Owner.Person
-			}
+			c.Partial = c.Match == api.MatchSome
 			if c.Type == "turn" {
-				run.shown[c.SessionID]++
-				run.lastTurn[c.SessionID] = len(run.hits)
+				run.turnHit[c.SessionID] = len(run.hits)
 			}
 			run.hits = append(run.hits, c.SearchHit)
 			if len(run.hits)-start == limit {

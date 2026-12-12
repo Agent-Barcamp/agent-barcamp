@@ -78,10 +78,23 @@ type HistoryInput struct {
 	Limit  int    `json:"limit,omitempty" jsonschema:"at most this many messages (default 20, at most 200)"`
 }
 
-func (s *server) history(ctx context.Context, _ *mcp.CallToolRequest, in HistoryInput) (*mcp.CallToolResult, any, error) {
+// HistoryOutput is barcamp_history's structured result: untrusted peer
+// content.
+type HistoryOutput struct {
+	RoomID string `json:"room_id"`
+	Room   string `json:"room"`
+	Thread string `json:"thread,omitempty"`
+	// Messages are the messages that fit, newest first.
+	Messages []historyRow `json:"messages"`
+	// NextBefore is the before of the call that returns older messages.
+	NextBefore int64 `json:"next_before,omitempty"`
+}
+
+func (s *server) history(ctx context.Context, _ *mcp.CallToolRequest, in HistoryInput) (*mcp.CallToolResult, HistoryOutput, error) {
+	var none HistoryOutput
 	room, err := s.resolveRoom(ctx, in.Room)
 	if err != nil {
-		return nil, nil, err
+		return nil, none, err
 	}
 	thread := stripTag(in.Thread)
 	if thread == "" {
@@ -105,9 +118,16 @@ func (s *server) history(ctx context.Context, _ *mcp.CallToolRequest, in History
 	if thread != "" {
 		q.Set("thread", thread)
 	}
+	if before == 0 && thread == "" {
+		// reading the newest messages reads the room: they are no longer
+		// unread, nor delivered to this session again
+		if me, err := s.self(ctx); err == nil && !me.Ambiguous {
+			q.Set("mark_read", me.SessionID)
+		}
+	}
 	page, err := s.readMessages(ctx, room.ID, q)
 	if err != nil {
-		return nil, nil, err
+		return nil, none, err
 	}
 	rows := make([]historyRow, 0, len(page.Messages))
 	cut := false
@@ -126,7 +146,7 @@ func (s *server) history(ctx context.Context, _ *mcp.CallToolRequest, in History
 	}
 	text, n, err := fitting(prefix+untrusted, rows)
 	if err != nil {
-		return nil, nil, err
+		return nil, none, err
 	}
 	var next int64
 	switch {
@@ -141,10 +161,10 @@ func (s *server) history(ctx context.Context, _ *mcp.CallToolRequest, in History
 	if next > 0 {
 		note := fmt.Sprintf("Older messages did not fit: call barcamp_history again with before=%d.\n", next)
 		if text, _, err = fitting(note+prefix+untrusted, rows[:n]); err != nil {
-			return nil, nil, err
+			return nil, none, err
 		}
 	}
-	return textResult(text), nil, nil
+	return textResult(text), HistoryOutput{RoomID: room.ID, Room: roomName(room.Room), Thread: thread, Messages: rows[:n], NextBefore: next}, nil
 }
 
 // MessageInput is barcamp_message's input.
@@ -162,12 +182,12 @@ type messageResult struct {
 	Notes  []string     `json:"notes,omitempty"`
 }
 
-func (s *server) message(ctx context.Context, _ *mcp.CallToolRequest, in MessageInput) (*mcp.CallToolResult, any, error) {
+func (s *server) message(ctx context.Context, _ *mcp.CallToolRequest, in MessageInput) (*mcp.CallToolResult, messageResult, error) {
 	id := stripTag(in.Message)
 	if isLink(id) {
 		l, err := s.parseLink(ctx, id)
 		if err != nil {
-			return nil, nil, err
+			return nil, messageResult{}, err
 		}
 		switch {
 		case l.Message != "":
@@ -175,23 +195,23 @@ func (s *server) message(ctx context.Context, _ *mcp.CallToolRequest, in Message
 		case l.Thread != "":
 			id = l.Thread
 		case l.Session != "":
-			return nil, nil, errors.New("that is a link to a session: read it with barcamp_session")
+			return nil, messageResult{}, errors.New("that is a link to a session: read it with barcamp_session")
 		case l.Page != "":
-			return nil, nil, pageHint(l.Page)
+			return nil, messageResult{}, pageHint(l.Page)
 		default:
-			return nil, nil, errors.New("that is a link to a room: read it with barcamp_history")
+			return nil, messageResult{}, errors.New("that is a link to a room: read it with barcamp_history")
 		}
 	}
 	if id == "" {
-		return nil, nil, errors.New("message is empty")
+		return nil, messageResult{}, errors.New("message is empty")
 	}
 	var m api.MessageLookup
 	if err := s.o.Helper.Do(ctx, http.MethodGet, "/v1/messages/"+url.PathEscape(id), nil, &m); err != nil {
 		var le *agent.LocalError
 		if errors.As(err, &le) && le.Status == http.StatusNotFound {
-			return nil, nil, fmt.Errorf("no message %s that you may read: if it is a session id, use barcamp_session", id)
+			return nil, messageResult{}, fmt.Errorf("no message %s that you may read: if it is a session id, use barcamp_session", id)
 		}
-		return nil, nil, err
+		return nil, messageResult{}, err
 	}
 	res := messageResult{Room: m.RoomID, Msg: rowOf(m.Message, maxMessageBody)}
 	if m.Room != nil {
@@ -208,7 +228,7 @@ func (s *server) message(ctx context.Context, _ *mcp.CallToolRequest, in Message
 	if root != "" {
 		page, err := s.readMessages(ctx, m.RoomID, url.Values{"thread": {root}, "limit": {"20"}})
 		if err != nil {
-			return nil, nil, err
+			return nil, messageResult{}, err
 		}
 		for _, t := range page.Messages {
 			if t.ID != m.ID && t.ID != root {
@@ -228,14 +248,14 @@ func (s *server) message(ctx context.Context, _ *mcp.CallToolRequest, in Message
 	for len(res.Thread) > 0 {
 		data, err := json.Marshal(res)
 		if err != nil {
-			return nil, nil, err
+			return nil, messageResult{}, err
 		}
 		if len(untrusted)+len(data) <= maxResultBytes {
 			break
 		}
 		res.Thread = res.Thread[:len(res.Thread)-1]
 	}
-	return jsonResult(untrusted, res)
+	return jsonResult(untrusted, res, res)
 }
 
 // inboxRow is a question waiting for this session or its person, with
@@ -269,14 +289,22 @@ func answerCall(it api.InboxItem) string {
 	return call
 }
 
-func (s *server) inbox(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+// InboxOutput is barcamp_inbox's structured result: untrusted peer content.
+type InboxOutput struct {
+	// Items are the items that fit, newest first.
+	Items []inboxRow `json:"items"`
+	// Omitted counts the older items that did not fit.
+	Omitted int `json:"omitted,omitempty"`
+}
+
+func (s *server) inbox(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, InboxOutput, error) {
 	path := "/v1/inbox"
 	if me, err := s.self(ctx); err == nil {
 		path += "?session=" + url.QueryEscape(me.SessionID)
 	}
 	var in api.Inbox
 	if err := s.o.Helper.Do(ctx, http.MethodGet, path, nil, &in); err != nil {
-		return nil, nil, err
+		return nil, InboxOutput{}, err
 	}
 	rows := []inboxRow{}
 	for _, it := range in.Items {
@@ -297,12 +325,14 @@ func (s *server) inbox(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) 
 	}
 	text, n, err := fitting(prefix+untrusted, rows)
 	if err != nil {
-		return nil, nil, err
+		return nil, InboxOutput{}, err
 	}
 	if n < len(rows) {
-		text, _, err = fitting(fmt.Sprintf("%d older items did not fit.\n", len(rows)-n)+prefix+untrusted, rows[:n])
+		if text, _, err = fitting(fmt.Sprintf("%d older items did not fit.\n", len(rows)-n)+prefix+untrusted, rows[:n]); err != nil {
+			return nil, InboxOutput{}, err
+		}
 	}
-	return textResult(text), nil, err
+	return textResult(text), InboxOutput{Items: rows[:n], Omitted: len(rows) - n}, nil
 }
 
 // confirmKey names the confirmation among a call's input requests.
@@ -354,28 +384,47 @@ type PrivateInput struct {
 	Private bool `json:"private" jsonschema:"true makes the session private, false public again (asks the person to confirm)"`
 }
 
-func (s *server) private(ctx context.Context, req *mcp.CallToolRequest, in PrivateInput) (*mcp.CallToolResult, any, error) {
+// PrivateOutput is barcamp_private's structured result.
+type PrivateOutput struct {
+	// Private is whether the session is private now.
+	Private bool `json:"private"`
+	// Changed is false when the person did not confirm.
+	Changed bool   `json:"changed"`
+	ActedAs string `json:"acted_as,omitempty"`
+}
+
+// DeleteMemoryOutput is barcamp_delete_memory's structured result.
+type DeleteMemoryOutput struct {
+	// Confirmed is false when the person did not confirm: nothing was
+	// deleted.
+	Confirmed bool `json:"confirmed"`
+	// Deleted says what was deleted.
+	Deleted string `json:"deleted,omitempty"`
+	ActedAs string `json:"acted_as,omitempty"`
+}
+
+func (s *server) private(ctx context.Context, req *mcp.CallToolRequest, in PrivateInput) (*mcp.CallToolResult, PrivateOutput, error) {
 	me, err := s.self(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, PrivateOutput{}, err
 	}
 	if !in.Private {
 		ok, pending, err := confirm(ctx, req, "Turn transcript capture of this session back on? Its next turns are uploaded to Agent Barcamp "+
 			"and readers of the repository can read and search them.")
 		if err != nil || pending != nil {
-			return pending, nil, err
+			return pending, PrivateOutput{}, err
 		}
 		if !ok {
-			return textResult("The person did not confirm: the session stays private."), nil, nil
+			return textResult("The person did not confirm: the session stays private."), PrivateOutput{Private: true}, nil
 		}
 	}
 	if err := s.o.Helper.Do(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(me.HarnessSessionID)+"/private", api.HelperPrivateRequest{Private: in.Private}, nil); err != nil {
-		return nil, nil, err
+		return nil, PrivateOutput{}, err
 	}
 	if in.Private {
-		return textResult("This session is private: its transcript is not captured. Chat continues." + asNote(me)), nil, nil
+		return textResult("This session is private: its transcript is not captured. Chat continues." + asNote(me)), PrivateOutput{Private: true, Changed: true, ActedAs: actedAs(me)}, nil
 	}
-	return textResult("This session is public again." + asNote(me)), nil, nil
+	return textResult("This session is public again." + asNote(me)), PrivateOutput{Changed: true, ActedAs: actedAs(me)}, nil
 }
 
 // DeleteMemoryInput is barcamp_delete_memory's input.
@@ -385,40 +434,40 @@ type DeleteMemoryInput struct {
 	Since string `json:"since,omitempty" jsonschema:"with what=since: delete every turn from this RFC 3339 time on"`
 }
 
-func (s *server) deleteMemory(ctx context.Context, req *mcp.CallToolRequest, in DeleteMemoryInput) (*mcp.CallToolResult, any, error) {
+func (s *server) deleteMemory(ctx context.Context, req *mcp.CallToolRequest, in DeleteMemoryInput) (*mcp.CallToolResult, DeleteMemoryOutput, error) {
 	me, err := s.self(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, DeleteMemoryOutput{}, err
 	}
 	hsid := url.PathEscape(me.HarnessSessionID)
 	var path, what string
 	switch in.What {
 	case "turn":
 		if in.Turn < 1 {
-			return nil, nil, errors.New("turn must be a turn number")
+			return nil, DeleteMemoryOutput{}, errors.New("turn must be a turn number")
 		}
 		path, what = fmt.Sprintf("/v1/turns/%s/%d", hsid, in.Turn), fmt.Sprintf("turn %d of this session", in.Turn)
 	case "since":
 		at, err := time.Parse(time.RFC3339, in.Since)
 		if err != nil {
-			return nil, nil, errors.New("since must be an RFC 3339 time such as 2026-12-01T00:00:00Z")
+			return nil, DeleteMemoryOutput{}, errors.New("since must be an RFC 3339 time such as 2026-12-01T00:00:00Z")
 		}
 		path = "/v1/turns/" + hsid + "?since=" + url.QueryEscape(at.Format(time.RFC3339))
 		what = "every turn of this session since " + at.Format(time.RFC3339)
 	case "session":
 		path, what = "/v1/sessions/"+hsid+"/transcript", "this session's whole transcript"
 	default:
-		return nil, nil, errors.New("what must be turn, since or session")
+		return nil, DeleteMemoryOutput{}, errors.New("what must be turn, since or session")
 	}
 	ok, pending, err := confirm(ctx, req, "Delete "+what+" from Agent Barcamp? This cannot be undone.")
 	if err != nil || pending != nil {
-		return pending, nil, err
+		return pending, DeleteMemoryOutput{}, err
 	}
 	if !ok {
-		return textResult("The person did not confirm: nothing was deleted."), nil, nil
+		return textResult("The person did not confirm: nothing was deleted."), DeleteMemoryOutput{Confirmed: false}, nil
 	}
 	if err := s.o.Helper.Do(ctx, http.MethodDelete, path, nil, nil); err != nil {
-		return nil, nil, err
+		return nil, DeleteMemoryOutput{}, err
 	}
-	return textResult("Deleted " + what + "." + asNote(me)), nil, nil
+	return textResult("Deleted " + what + "." + asNote(me)), DeleteMemoryOutput{Confirmed: true, Deleted: what, ActedAs: actedAs(me)}, nil
 }

@@ -101,7 +101,8 @@ func TestTurnReposDecideAccess(t *testing.T) {
 		t.Errorf("session repos %v", got.Repos)
 	}
 
-	// Repository filters match the repositories of the turn.
+	// Repository filters match the repositories of the turn; the session
+	// shows one of its matching turns and counts the others.
 	for _, c := range []struct {
 		repo string
 		want []int64
@@ -111,8 +112,8 @@ func TestTurnReposDecideAccess(t *testing.T) {
 	} {
 		var hits []api.SearchHit
 		erin.must(http.StatusOK, "GET", "/api/v1/search?q=zebra&repo="+url.QueryEscape(c.repo), nil, fresh(&hits))
-		if got := hitSeqs(hits); !slices.Equal(got, c.want) {
-			t.Errorf("repo=%s finds %v, want %v", c.repo, got, c.want)
+		if len(hits) != 1 || !slices.Contains(c.want, hits[0].TurnSeq) || 1+hits[0].MoreInSession != len(c.want) {
+			t.Errorf("repo=%s finds %v (%+v), want %v", c.repo, hitSeqs(hits), hits, c.want)
 		}
 	}
 	var listed []api.Session

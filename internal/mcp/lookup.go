@@ -97,6 +97,16 @@ type SearchInput struct {
 	Since      string   `json:"since,omitempty" jsonschema:"only items created at or after this RFC 3339 time (default: 90 days ago, unless until is set)"`
 	Until      string   `json:"until,omitempty" jsonschema:"only items created before this RFC 3339 time"`
 	Limit      int      `json:"limit,omitempty" jsonschema:"at most this many hits (default 10, at most 50)"`
+	Offset     int      `json:"offset,omitempty" jsonschema:"skip this many hits, to see more: an answer's next_offset"`
+}
+
+// SearchOutput is barcamp_search's structured result: untrusted peer
+// content.
+type SearchOutput struct {
+	// Hits are the hits that fit, best first.
+	Hits []searchRow `json:"hits"`
+	// NextOffset is the offset of the call that returns the next hits.
+	NextOffset int `json:"next_offset,omitempty"`
 }
 
 type searchRow struct {
@@ -116,6 +126,8 @@ type searchRow struct {
 	Thread  string           `json:"thread,omitempty"`
 	Repo    string           `json:"repo,omitempty"`
 	Snippet string           `json:"snippet"`
+	// Match says how the hit matched: phrase, all or some of the words.
+	Match api.Match `json:"match,omitempty"`
 	// Partial marks a hit that matches only some of the query's words.
 	Partial bool `json:"partial,omitempty"`
 	// More counts the session's other matching turns left out.
@@ -123,25 +135,32 @@ type searchRow struct {
 }
 
 const searchHint = "Open a turn hit with barcamp_session chunk=<chunk>, a message hit with barcamp_message, a summary hit with " +
-	"barcamp_session session=<session>. partial=true: only some words match; more_in_session: further turns of that session match.\n"
+	"barcamp_session session=<session>. match: the hit holds the query as a phrase, all of its words, or only some (partial=true); " +
+	"more_in_session: further turns of that session match.\n"
 
-func (s *server) search(ctx context.Context, _ *mcp.CallToolRequest, in SearchInput) (*mcp.CallToolResult, any, error) {
+func (s *server) search(ctx context.Context, _ *mcp.CallToolRequest, in SearchInput) (*mcp.CallToolResult, SearchOutput, error) {
 	if strings.TrimSpace(in.Query) == "" {
-		return nil, nil, errors.New("query is empty")
+		return nil, SearchOutput{}, errors.New("query is empty")
 	}
 	limit := in.Limit
 	if limit == 0 {
 		limit = defaultHits
 	}
 	if limit < 1 || limit > maxHits {
-		return nil, nil, fmt.Errorf("limit must be between 1 and %d", maxHits)
+		return nil, SearchOutput{}, fmt.Errorf("limit must be between 1 and %d", maxHits)
+	}
+	if in.Offset < 0 {
+		return nil, SearchOutput{}, errors.New("offset must not be negative")
 	}
 	if in.Harness != "" && in.Harness != string(api.HarnessClaudeCode) && in.Harness != string(api.HarnessCodex) {
-		return nil, nil, fmt.Errorf("harness must be claude-code or codex, not %q", in.Harness)
+		return nil, SearchOutput{}, fmt.Errorf("harness must be claude-code or codex, not %q", in.Harness)
 	}
-	q := url.Values{"q": {in.Query}, "limit": {strconv.Itoa(limit)}}
+	q := url.Values{"q": {in.Query}, "limit": {strconv.Itoa(limit)}, "format": {"page"}}
+	if in.Offset > 0 {
+		q.Set("offset", strconv.Itoa(in.Offset))
+	}
 	if _, err := api.ParseAttributeFilters(in.Attributes); err != nil {
-		return nil, nil, err
+		return nil, SearchOutput{}, err
 	}
 	for _, a := range in.Attributes {
 		q.Add("attribute", a)
@@ -163,15 +182,25 @@ func (s *server) search(ctx context.Context, _ *mcp.CallToolRequest, in SearchIn
 		}
 		if k == "since" || k == "until" {
 			if _, err := time.Parse(time.RFC3339, v); err != nil {
-				return nil, nil, fmt.Errorf("%s must be an RFC 3339 time such as 2026-12-01T00:00:00Z", k)
+				return nil, SearchOutput{}, fmt.Errorf("%s must be an RFC 3339 time such as 2026-12-01T00:00:00Z", k)
 			}
 		}
 		q.Set(k, v)
 	}
-	var hits []api.SearchHit
-	if err := s.o.Helper.Do(ctx, http.MethodGet, "/v1/search?"+q.Encode(), nil, &hits); err != nil {
-		return nil, nil, err
+	var raw json.RawMessage
+	if err := s.o.Helper.Do(ctx, http.MethodGet, "/v1/search?"+q.Encode(), nil, &raw); err != nil {
+		return nil, SearchOutput{}, err
 	}
+	// helpers of older servers answer with a bare list
+	var page api.SearchPage
+	if strings.HasPrefix(strings.TrimSpace(string(raw)), "[") {
+		if err := json.Unmarshal(raw, &page.Hits); err != nil {
+			return nil, SearchOutput{}, err
+		}
+	} else if err := json.Unmarshal(raw, &page); err != nil {
+		return nil, SearchOutput{}, err
+	}
+	hits := page.Hits
 	names := map[string]string{}
 	if len(hits) > 0 {
 		names = s.roomNames(ctx)
@@ -180,7 +209,7 @@ func (s *server) search(ctx context.Context, _ *mcp.CallToolRequest, in SearchIn
 	for _, h := range hits {
 		row := searchRow{Type: h.Type, ID: h.ID, Session: h.SessionID, TurnSeq: h.TurnSeq, Chunk: h.Chunk, At: h.At,
 			Author: authorName(h.Owner), Person: h.Owner.Person, State: h.SessionState, Thread: h.ThreadID, Repo: h.Repo,
-			Snippet: snippet(h.Snippet), Partial: h.Partial, More: h.MoreInSession}
+			Snippet: snippet(h.Snippet), Match: h.Match, Partial: h.Partial, More: h.MoreInSession}
 		if h.RoomID != "" {
 			row.Room = nameOr(names, h.RoomID)
 		}
@@ -193,14 +222,21 @@ func (s *server) search(ctx context.Context, _ *mcp.CallToolRequest, in SearchIn
 	prefix := window + searchHint + untrusted
 	text, n, err := fitting(prefix, rows)
 	if err != nil {
-		return nil, nil, err
+		return nil, SearchOutput{}, err
 	}
-	if n < len(rows) {
-		if text, _, err = fitting(fmt.Sprintf("%d more hits did not fit; narrow the search or lower the limit.\n", len(rows)-n)+prefix, rows[:n]); err != nil {
-			return nil, nil, err
-		}
+	out := SearchOutput{Hits: rows[:n], NextOffset: page.NextOffset}
+	switch {
+	case n < len(rows):
+		out.NextOffset = in.Offset + n
+		text, _, err = fitting(fmt.Sprintf("%d more hits did not fit: call again with offset=%d, narrow the search or lower the limit.\n",
+			len(rows)-n, out.NextOffset)+prefix, rows[:n])
+	case out.NextOffset > 0:
+		text, _, err = fitting(fmt.Sprintf("More hits follow: call again with offset=%d.\n", out.NextOffset)+prefix, rows)
 	}
-	return textResult(text), nil, nil
+	if err != nil {
+		return nil, SearchOutput{}, err
+	}
+	return textResult(text), out, nil
 }
 
 // snippet puts a search snippet on one line and cuts it to maxSnippet runes
@@ -348,33 +384,33 @@ func (r *sessionResult) fits() bool {
 	return err == nil && len(text) <= maxResultBytes
 }
 
-func (s *server) lookupSession(ctx context.Context, _ *mcp.CallToolRequest, in SessionInput) (*mcp.CallToolResult, any, error) {
+func (s *server) lookupSession(ctx context.Context, _ *mcp.CallToolRequest, in SessionInput) (*mcp.CallToolResult, sessionResult, error) {
 	if err := s.sessionLinks(ctx, &in); err != nil {
-		return nil, nil, err
+		return nil, sessionResult{}, err
 	}
 	if in.Chunk != "" {
 		if err := in.openChunk(); err != nil {
-			return nil, nil, err
+			return nil, sessionResult{}, err
 		}
 	}
 	if (in.Session == "") == (in.Message == "") {
-		return nil, nil, errors.New("set exactly one of session, message and chunk")
+		return nil, sessionResult{}, errors.New("set exactly one of session, message and chunk")
 	}
 	if in.Turns < 0 || in.Turns > maxTurns {
-		return nil, nil, fmt.Errorf("turns must be between 0 and %d", maxTurns)
+		return nil, sessionResult{}, fmt.Errorf("turns must be between 0 and %d", maxTurns)
 	}
 	if in.Turns == 0 && (in.Offset != 0 || in.PartOffset != 0 || in.IncludeToolOutput || in.IncludeSubagents || in.IncludeToolInput || in.Tail) {
-		return nil, nil, errors.New("offset, part_offset, include_tool_output, include_tool_input, include_subagents and tail need turns")
+		return nil, sessionResult{}, errors.New("offset, part_offset, include_tool_output, include_tool_input, include_subagents and tail need turns")
 	}
 	if in.Offset < 0 || in.PartOffset < 0 || in.FromTurn < 0 {
-		return nil, nil, errors.New("from_turn, offset and part_offset must not be negative")
+		return nil, sessionResult{}, errors.New("from_turn, offset and part_offset must not be negative")
 	}
 	var res sessionResult
 	id := in.Session
 	if in.Message != "" {
 		ref, sessionID, err := s.lookupMessage(ctx, in.Message)
 		if err != nil {
-			return nil, nil, err
+			return nil, sessionResult{}, err
 		}
 		res.Message, id = ref, sessionID
 	}
@@ -385,17 +421,17 @@ func (s *server) lookupSession(ctx context.Context, _ *mcp.CallToolRequest, in S
 		if errors.As(err, &le) && le.Status == http.StatusNotFound && in.Message == "" {
 			var m api.Message
 			if s.o.Helper.Do(ctx, http.MethodGet, "/v1/messages/"+url.PathEscape(id), nil, &m) == nil {
-				return nil, nil, fmt.Errorf("%s is a message, not a session: show it with barcamp_message, or its session with message=%s", id, id)
+				return nil, sessionResult{}, fmt.Errorf("%s is a message, not a session: show it with barcamp_message, or its session with message=%s", id, id)
 			}
-			return nil, nil, fmt.Errorf("no session %s that you may read", id)
+			return nil, sessionResult{}, fmt.Errorf("no session %s that you may read", id)
 		}
-		return nil, nil, err
+		return nil, sessionResult{}, err
 	}
 	res.Session = headerOf(sess)
 	var sum api.Summary
 	ok, err := optionalRead(s.o.Helper.Do(ctx, http.MethodGet, base+"/summary", nil, &sum))
 	if err != nil {
-		return nil, nil, err
+		return nil, sessionResult{}, err
 	}
 	if ok {
 		res.Summary, _ = transcript.Cut(sum.Text, maxPartBytes)
@@ -418,7 +454,7 @@ func (s *server) lookupSession(ctx context.Context, _ *mcp.CallToolRequest, in S
 		q.Set("chunk", in.Chunk)
 	}
 	if res.Transcript, err = optionalRead(s.o.Helper.Do(ctx, http.MethodGet, base+"/turns?"+q.Encode(), nil, &turns)); err != nil {
-		return nil, nil, err
+		return nil, sessionResult{}, err
 	}
 	if res.Transcript {
 		if in.Turns == 0 {
@@ -429,9 +465,9 @@ func (s *server) lookupSession(ctx context.Context, _ *mcp.CallToolRequest, in S
 	}
 	text, err := res.text()
 	if err != nil {
-		return nil, nil, err
+		return nil, sessionResult{}, err
 	}
-	return textResult(text), nil, nil
+	return textResult(text), res, nil
 }
 
 // openChunk turns a chunk into the call that shows its turn from the part

@@ -200,6 +200,12 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request, id a
 		writeError(w, http.StatusBadRequest, "bad_request", "format must be page or empty")
 		return
 	}
+	var reader store.Session
+	if v := r.URL.Query().Get("mark_read"); v != "" {
+		if reader, ok = s.ownSession(w, r, id, v); !ok {
+			return
+		}
+	}
 	var (
 		msgs []store.Message
 		err  error
@@ -218,6 +224,13 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request, id a
 		return
 	}
 	page := historyPage(apiMessages(msgs), maxHistoryBytes)
+	// A session that read the room's newest messages has read the room.
+	if reader.ID != "" && before == 0 && r.URL.Query().Get("thread") == "" && len(page.Messages) > 0 {
+		if err := s.Store.MarkReadBySession(r.Context(), id.Person, reader.ID, room.ID, page.Messages[0].Seq); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
 	if format == "page" {
 		writeJSON(w, http.StatusOK, page)
 		return

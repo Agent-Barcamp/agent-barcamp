@@ -97,7 +97,69 @@ func turns(steps ...[]step) []Turn {
 // the queries ask for, among generated sessions with long logs, diffs and
 // test output that share their common words.
 func Corpus() []Session {
-	return append(stories(), Noise(160, 42)...)
+	return append(append(stories(), crowdedStories()...), Noise(160, 42)...)
+}
+
+// crowdedStories are the cases where one short message holds every word
+// of a query among many longer items that hold some of them: a long
+// session whose every turn repeats the words, and chat that mentions one
+// of them again and again.
+func crowdedStories() []Session {
+	var steps [][]step
+	for i := 1; i <= 40; i++ {
+		var sites, tests strings.Builder
+		for j := range 120 {
+			fmt.Fprintf(&sites, "internal/users/handler_%d.go:%d: resp, err := s.GetUserProfile(ctx, req.UserID) // call site %d\n", j%17, j, j)
+		}
+		for j := range 150 {
+			fmt.Fprintf(&tests, "=== RUN   TestProfile/case_%d\n--- PASS: TestProfile/case_%d (0.0%ds)\n", j, j, j%9)
+		}
+		steps = append(steps, []step{
+			user(fmt.Sprintf("Step %d of the rename: continue renaming GetUserProfile to FetchUserProfile in package %d and keep the old name as a deprecated alias.", i, i)),
+			say(call("Bash", `{"command":"rg -n GetUserProfile internal/ pkg/"}`)),
+			out(sites.String()),
+			say(call("Bash", `{"command":"go test ./internal/users/..."}`)),
+			out(tests.String()),
+			say(fmt.Sprintf("Renamed the call sites in package %d. ", i) +
+				strings.Repeat("FetchUserProfile now returns (*Profile, error); the deprecated GetUserProfile alias will be removed in v3. ", 6)),
+		})
+	}
+	var status []Message
+	for i := range 30 {
+		body := fmt.Sprintf("Status %d: ran the integration suite against staging, 3 flaky tests in deploy_test.go, retry made them green. ", i)
+		if i%3 == 0 {
+			body = fmt.Sprintf("Status %d: the latency budget of the checkout page holds after the cache change. ", i)
+		}
+		status = append(status, Message{Label: fmt.Sprintf("status-%d", i), Kind: api.KindNote, Body: strings.Repeat(body, 1+i%4)})
+	}
+	var logs [][]step
+	for i := range 12 {
+		var b strings.Builder
+		for j := range 200 {
+			fmt.Fprintf(&b, "2026-11-04T10:%02d:%02dZ level=info msg=\"upload retry scheduled\" attempt=%d request_id=%08x\n", j/60, j%60, 1+j%3, i*1000+j)
+		}
+		b.WriteString("2026-11-04T10:59:59Z level=warn msg=\"error budget for uploads at 80 percent\"\n")
+		logs = append(logs, []step{
+			user("Check the upload worker logs."),
+			say(call("Bash", `{"command":"kubectl logs deploy/upload-worker"}`)),
+			out(b.String()),
+			say("The worker retries as configured; nothing unusual."),
+		})
+	}
+	return []Session{
+		{Label: "profile-rename", Person: "carol", Repo: "acme/api", Branch: "feat/API-77-fetch-user-profile",
+			Messages: []Message{{Label: "profile-rename-warning", Kind: api.KindWarning,
+				Body: "Heads-up: GetUserProfile is renamed to FetchUserProfile in acme/api (API-77). The old name stays as a deprecated alias until v3; please migrate callers."}},
+			Turns: turns(steps...)},
+		// a session posts at most 20 messages a minute
+		{Label: "deploy-status", Person: "dave", Repo: "acme/platform", Branch: "main", Messages: status[:15], Turns: turns(logs...)},
+		{Label: "deploy-status-2", Person: "dave", Repo: "acme/platform", Branch: "main", Messages: status[15:],
+			Turns: turns([]step{user("Post the status of the integration suite."), say("Posted it to the room.")})},
+		{Label: "retry-budget", Person: "erin", Repo: "acme/platform", Branch: "main",
+			Messages: []Message{{Label: "retry-budget-question", Kind: api.KindQuestion,
+				Body: "What retry budget should clients of the upload service get before they give up?"}},
+			Turns: turns([]step{user("Ask the platform room how long upload clients should keep trying."), say("Asked in the room.")})},
+	}
 }
 
 // stories are the sessions the queries are about.

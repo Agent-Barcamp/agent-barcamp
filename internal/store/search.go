@@ -47,13 +47,18 @@ const (
 type SearchQuery struct {
 	// TSQuery is the query as to_tsquery text (textsearch.Query.TSQuery).
 	TSQuery string
-	// Clauses, set for a relaxed query, are the to_tsquery texts of its
-	// clauses (textsearch.Query.Clauses): items matching more rank first.
+	// Clauses are the to_tsquery texts of the query's clauses
+	// (textsearch.Query.Clauses): items holding more of them rank first.
 	Clauses []string
+	// Phrase is the query as one phrase (textsearch.Query.Phrase), "" for
+	// none: items holding it rank first.
+	Phrase string
 	// Fragments are identifier fragments that the trigram index looks for
-	// in chunks, when it is enabled (textsearch.Query.Fragments).
-	Fragments []string
-	Repo      string
+	// in chunks, when it is enabled (textsearch.Query.Fragments), and
+	// FragmentClauses says which clauses hold one of them.
+	Fragments       []string
+	FragmentClauses []bool
+	Repo            string
 	// Attributes filter by the writing session (attributeMatch).
 	Attributes []api.AttributeFilter
 	Person     string
@@ -90,6 +95,16 @@ type SearchCandidate struct {
 	Unscoped bool
 	Rank     float64
 }
+
+// Ranking bands of the final score: how the item matched, how many clauses
+// it holds, how many its own text holds, and whether it is a message, each
+// band above the next; the rank, squeezed into [0, 1), comes last.
+const (
+	tierBand    = 1e6
+	matchedBand = 1e4
+	bodyBand    = 1e2
+	messageBand = 1
+)
 
 // searchColumns are the columns every leg of a search returns.
 const searchColumns = `type, key, id, session_id, room_id, kind, room_key, direct_person, repo, repos, unscoped,
@@ -213,25 +228,41 @@ func ftsLegs(q SearchQuery) string {
 		ORDER BY m.created_at DESC LIMIT @cap)`
 }
 
-// searchSQL ranks the capped matches by ts_rank_cd. A relaxed query that
-// matches any of its clauses ranks items that match more clauses first.
+// matchColumns say how an item of alias a matched: how many clauses its
+// text holds (matched), how many its own text holds (body: a chunk's
+// context, weight A, is the turn's prompt and session, which every chunk
+// of the turn shares), and whether it holds the phrase. frag is a
+// condition that counts a clause as held although the text lacks it.
+func matchColumns(a, frag string) string {
+	return `(SELECT count(*) FROM unnest(q.clauses, @frag::bool[]) k(c, f) WHERE ` + frag + ` OR ` + a + `.tsv @@ k.c) AS matched,
+		(SELECT count(*) FROM unnest(q.clauses, @frag::bool[]) k(c, f)
+			WHERE ` + frag + ` OR ts_filter(` + a + `.tsv, '{b,c,d}') @@ k.c) AS body,
+		COALESCE(` + a + `.tsv @@ q.phrase, false) AS phrase`
+}
+
+// searchSQL ranks the capped matches. Items holding the query as a phrase
+// come first, then those holding every clause, then the others by how
+// many clauses they hold; within that, items whose own text holds more
+// clauses, so that the chunk where the words occur together wins over one
+// that repeats one of them. Ties are broken by ts_rank_cd, which counts
+// double for messages: short messages are written for others to read
+// and would lose on volume to long turns.
+//
 // With trigram, the full-text ranking is fused by reciprocal rank fusion
 // with the ranking of chunks whose identifiers contain all fragments: by
 // how many fragments are whole parts of an identifier, then recency. Each
-// fragment is its own LIKE, which the trigram index serves.
+// fragment is its own LIKE, which the trigram index serves; such a chunk
+// holds the clauses of the fragments.
 func searchSQL(q SearchQuery, trigram bool) string {
 	rank := `ts_rank_cd(CASE x.weights WHEN 1 THEN ` + chunkWeights + ` WHEN 2 THEN ` + proseWeights + ` ELSE ` +
 		turnWeights + ` END, x.tsv, q.q, ` + fmt.Sprint(rankNorm) + `)`
-	if len(q.Clauses) > 0 {
-		// matched clauses, plus the rank squeezed into [0, 1)
-		rank = `(SELECT count(*) FROM unnest(q.clauses) k WHERE x.tsv @@ k) + ` + rank + ` / (1 + ` + rank + `)`
-	}
 	fts := `WITH q AS (SELECT to_tsquery('simple', @tsquery) AS q,
-			ARRAY(SELECT to_tsquery('simple', k) FROM unnest(@clauses::text[]) k) AS clauses),
+			ARRAY(SELECT to_tsquery('simple', k) FROM unnest(@clauses::text[]) k) AS clauses,
+			CASE WHEN @phrase::text = '' THEN NULL ELSE to_tsquery('simple', @phrase::text) END AS phrase),
 		fts AS (
-			SELECT ` + searchColumns + `, (` + rank + `)::float8 AS rank
+			SELECT ` + searchColumns + `, (` + rank + `)::float8 AS rank, ` + matchColumns("x", "false") + `
 			FROM (` + ftsLegs(q) + `) x CROSS JOIN q)`
-	ranked := `, ranked AS (SELECT ` + searchColumns + `, rank AS score FROM fts)`
+	ranked := `, ranked AS (SELECT ` + searchColumns + `, rank AS score, matched, body, phrase FROM fts)`
 	if trigram {
 		likes := make([]string, len(q.Fragments))
 		for i := range q.Fragments {
@@ -239,17 +270,25 @@ func searchSQL(q SearchQuery, trigram bool) string {
 		}
 		ranked = `, tri AS (
 			SELECT ` + searchColumns + `, row_number() OVER (ORDER BY
-				(SELECT count(*) FROM unnest(@whole::text[]) w WHERE y.idents ~ w) DESC, at DESC, key) AS pos
-			FROM (` + chunkLeg(q, strings.Join(likes, " AND "), `c.idents`) + `) y),
+				(SELECT count(*) FROM unnest(@whole::text[]) w WHERE y.idents ~ w) DESC, at DESC, key) AS pos,
+				` + matchColumns("y", "k.f") + `
+			FROM (` + chunkLeg(q, strings.Join(likes, " AND "), `c.idents, c.tsv`) + `) y CROSS JOIN q),
 		ranked AS (
-			SELECT ` + searchColumns + `, sum(1.0 / (` + fmt.Sprint(rrfK) + ` + pos))::float8 AS score FROM (
-				SELECT ` + searchColumns + `, row_number() OVER (ORDER BY rank DESC, at DESC, key) AS pos FROM fts
+			SELECT ` + searchColumns + `, sum(1.0 / (` + fmt.Sprint(rrfK) + ` + pos))::float8 AS score,
+				max(matched) AS matched, max(body) AS body, bool_or(phrase) AS phrase FROM (
+				SELECT ` + searchColumns + `, row_number() OVER (ORDER BY rank DESC, at DESC, key) AS pos,
+					matched, body, phrase FROM fts
 				UNION ALL
-				SELECT ` + searchColumns + `, pos FROM tri) u
+				SELECT ` + searchColumns + `, pos, matched, body, phrase FROM tri) u
 			GROUP BY ` + searchColumns + `)`
 	}
-	return fts + ranked + `
-		SELECT ` + searchColumns + `, score FROM ranked
+	return fts + ranked + `,
+		tiered AS (
+			SELECT ` + searchColumns + `, tier, (tier * ` + fmt.Sprint(tierBand) + ` + least(matched, 99) * ` + fmt.Sprint(matchedBand) +
+		` + least(body, 99) * ` + fmt.Sprint(bodyBand) + ` + CASE WHEN type = 'message' THEN ` + fmt.Sprint(messageBand) + ` ELSE 0 END + b / (1 + b))::float8 AS score
+			FROM (SELECT r.*, CASE WHEN phrase THEN 2 WHEN matched >= cardinality(@clauses::text[]) THEN 1 ELSE 0 END AS tier,
+				score AS b FROM ranked r) z)
+		SELECT ` + searchColumns + `, score, tier FROM tiered
 		WHERE @after_score::float8 IS NULL OR score < @after_score
 			OR (score = @after_score AND (at < @after_at OR (at = @after_at AND key > @after_key)))
 		ORDER BY score DESC, at DESC, key
@@ -263,7 +302,8 @@ func likePattern(s string) string {
 	return "%" + s + "%"
 }
 
-// SearchCandidates returns matches ranked by relevance, then recency. The
+// SearchCandidates returns matches ranked by how they match (searchSQL),
+// then relevance, then recency, each with its Match. The
 // caller filters them by permission and pages through with After, adding
 // the repositories it found unreadable to SkipRepos, so that later pages
 // spend no rows on them. Turns under quarantine never match.
@@ -280,7 +320,9 @@ func (s *Store) SearchCandidates(ctx context.Context, q SearchQuery, limit int) 
 		return nil, errors.New("empty search query")
 	}
 	trigram := s.trigram.Load() && len(q.Fragments) > 0
-	args := pgx.NamedArgs{"tsquery": q.TSQuery, "clauses": nonNil(q.Clauses), "repo": q.Repo, "attributes": attributeFilters(q.Attributes), "person": q.Person,
+	frag := make([]bool, len(q.Clauses))
+	copy(frag, q.FragmentClauses)
+	args := pgx.NamedArgs{"tsquery": q.TSQuery, "clauses": nonNil(q.Clauses), "frag": frag, "phrase": q.Phrase, "repo": q.Repo, "attributes": attributeFilters(q.Attributes), "person": q.Person,
 		"harness": q.Harness, "skip": nonNil(q.SkipRepos), "own": nonNil(q.Own), "cap": searchCap, "limit": limit,
 		"after_score": nil, "after_at": nil, "after_key": "", "room": nullable(q.Room)}
 	if q.Since != nil {
@@ -311,9 +353,11 @@ func (s *Store) SearchCandidates(ctx context.Context, q SearchQuery, limit int) 
 		var (
 			c    SearchCandidate
 			kind string
+			tier int
 		)
 		err := r.Scan(&c.Type, &c.Key, &c.ID, &c.SessionID, &c.RoomID, &kind, &c.Room.Key, &c.Room.DirectPerson,
-			&c.Repo, &c.Repos, &c.Unscoped, &c.Harness, &c.Owner.Person, &c.Owner.DisplayName, &c.TurnSeq, &c.At, &c.Rank)
+			&c.Repo, &c.Repos, &c.Unscoped, &c.Harness, &c.Owner.Person, &c.Owner.DisplayName, &c.TurnSeq, &c.At, &c.Rank, &tier)
+		c.Match = []api.Match{api.MatchSome, api.MatchAll, api.MatchPhrase}[min(max(tier, 0), 2)]
 		if len(c.Repos) == 0 {
 			c.Repos = nil
 		}

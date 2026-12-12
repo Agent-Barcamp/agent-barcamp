@@ -96,14 +96,14 @@ func TestSearchTool(t *testing.T) {
 	long := strings.Repeat("lorem ipsum ", 100) + "the **broker** moved " + strings.Repeat("dolor sit ", 100)
 	h, callTool := stubTools(t, map[string]any{
 		"/v1/rooms?scope=all": []api.Room{{ID: "r1", Kind: api.RoomRepo, Key: "acme/api"}},
-		"/v1/search?harness=codex&limit=5&q=broker&repo=acme%2Fapi&since=2026-11-01T00%3A00%3A00Z": []api.SearchHit{
+		"/v1/search?format=page&harness=codex&limit=5&q=broker&repo=acme%2Fapi&since=2026-11-01T00%3A00%3A00Z": []api.SearchHit{
 			{Type: "message", ID: "m1", SessionID: "s1", RoomID: "r1", Repo: "acme/api", Owner: api.Principal{Person: "bob", DisplayName: "Bob"}, Snippet: "the **broker** moved", At: at, PeerContent: true},
 			{Type: "turn", ID: "t1", SessionID: "s1", Repo: "acme/api", Owner: api.Principal{Person: "bob"}, Snippet: long, At: at, TurnSeq: 3, PeerContent: true,
 				Chunk: "s1/3/2", Partial: true},
 			{Type: "message", ID: "m2", RoomID: "r-direct", Owner: api.Principal{Person: "carl"}, Snippet: "**broker**\ncreds", At: at},
 		},
-		"/v1/search?limit=10&q=x&since=2026-09-12T00%3A00%3A00Z":                                                []api.SearchHit{},
-		"/v1/search?attribute=ticket%3DPROJ-1&attribute=team%3Dpay&limit=10&q=x&since=2026-09-12T00%3A00%3A00Z": []api.SearchHit{},
+		"/v1/search?format=page&limit=10&q=x&since=2026-09-12T00%3A00%3A00Z":                                                []api.SearchHit{},
+		"/v1/search?attribute=ticket%3DPROJ-1&attribute=team%3Dpay&format=page&limit=10&q=x&since=2026-09-12T00%3A00%3A00Z": []api.SearchHit{},
 	})
 	must(t, callTool, "barcamp_search", map[string]any{"query": "x", "attributes": []string{"ticket=PROJ-1", "team=pay"}})
 	text := must(t, callTool, "barcamp_search", map[string]any{"query": "broker", "repo": "acme/api", "harness": "codex", "since": "2026-11-01T00:00:00Z", "limit": 5})
@@ -140,7 +140,7 @@ func TestSearchTool(t *testing.T) {
 
 	// default limit and time window, which the answer names
 	text = must(t, callTool, "barcamp_search", map[string]any{"query": "x"})
-	if last := h.calls[len(h.calls)-1]; last != "GET /v1/search?limit=10&q=x&since=2026-09-12T00%3A00%3A00Z" {
+	if last := h.calls[len(h.calls)-1]; last != "GET /v1/search?format=page&limit=10&q=x&since=2026-09-12T00%3A00%3A00Z" {
 		t.Errorf("default call %s", last)
 	}
 	if !strings.Contains(text, "since 2026-09-12T00:00:00Z (the default window)") {
@@ -188,8 +188,8 @@ func TestPresenceFiltersByAttribute(t *testing.T) {
 // its log.
 func TestSearchToolNamesSession(t *testing.T) {
 	h, callTool := stubTools(t, map[string]any{
-		"/v1/sessions/resolve?pids=":                                          api.HelperSession{SessionID: "own1"},
-		"/v1/search?limit=10&q=x&session=own1&until=2026-12-01T00%3A00%3A00Z": []api.SearchHit{},
+		"/v1/sessions/resolve?pids=": api.HelperSession{SessionID: "own1"},
+		"/v1/search?format=page&limit=10&q=x&session=own1&until=2026-12-01T00%3A00%3A00Z": []api.SearchHit{},
 	})
 	must(t, callTool, "barcamp_search", map[string]any{"query": "x", "until": "2026-12-01T00:00:00Z"})
 	if last := h.calls[len(h.calls)-1]; !strings.Contains(last, "session=own1") {
