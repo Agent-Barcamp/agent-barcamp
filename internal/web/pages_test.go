@@ -326,10 +326,26 @@ func TestLongSession(t *testing.T) {
 	}
 	_, body, _ := a.login("bob", "acme-devs").get("/sessions/" + sess.ID)
 	timeline := section(t, body, "timeline-h")
-	for _, want := range []string{"Show the other 10 prompts", "<h3>Thursday, 10 December 2026</h3>", "<h3>Friday, 11 December 2026</h3>", "data-clock>10:00<"} {
+	// Day headings name the UTC day; the page's script regroups them by the
+	// reader's day.
+	for _, want := range []string{"Show the other 10 prompts", `data-days="timeline"`,
+		`<li class="day"><h3><time datetime="2026-12-10T10:00:00Z" data-local="day">Thursday, 10 December 2026</time></h3></li>`,
+		`<time datetime="2026-12-11T00:00:00Z" data-local="day">Friday, 11 December 2026</time>`, "data-clock>10:00<"} {
 		if !strings.Contains(timeline, want) {
 			t.Errorf("timeline lacks %q", want)
 		}
+	}
+	// The transcript's page of parts is grouped by day too: page 2 holds
+	// parts 26 to 30, all on 11 December; page 1 spans two days.
+	turns := body[strings.Index(body, `id="turns-h"`):]
+	if !strings.Contains(body, `data-days="turns"`) || strings.Count(turns, `class="day"`) != 1 ||
+		!strings.Contains(turns, `<h3 class="day"><time datetime="2026-12-11T11:00:00Z" data-local="day">Friday, 11 December 2026</time></h3>`) {
+		t.Errorf("transcript not grouped by day: %s", turns)
+	}
+	_, first, _ := a.login("bob", "acme-devs").get("/sessions/" + sess.ID + "?page=1")
+	turns = first[strings.Index(first, `id="turns-h"`):]
+	if strings.Count(turns, `class="day"`) != 2 || strings.Index(turns, "Thursday, 10 December 2026") > strings.Index(turns, "Friday, 11 December 2026") {
+		t.Errorf("first page not grouped by day: %s", turns)
 	}
 	for _, want := range []string{"?page=1#transcript", `class="kind" href="/sessions/` + sess.ID + `?turn=30#turn-30"`, "4 min"} {
 		if !strings.Contains(body, want) {
@@ -383,6 +399,40 @@ func TestPageScript(t *testing.T) {
 		`getElementById("thread-h")`, "/auth/state", "htmx:responseError"} {
 		if !strings.Contains(string(js), want) {
 			t.Errorf("app.js lacks %q", want)
+		}
+	}
+}
+
+// Every time on the pages names its instant in datetime and is marked for
+// the page's script to show in the reader's time zone: relative times,
+// clocks, days and absolute times, the Mine page's tables included.
+func TestTimesRenderLocal(t *testing.T) {
+	a := newApp(t, options{})
+	sess, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
+	a.postAs(bobDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "retry budget notes"})
+	a.uploadTurn(aliceDev, sess.ID, 1, "the retry budget")
+	alice := a.login("alice", "acme-devs")
+	if s, _, _ := alice.post("/sessions/"+sess.ID+"/pin", url.Values{"csrf": {alice.csrf()}, "reason": {"incident review"}}); s != http.StatusSeeOther {
+		t.Fatalf("pin: %d", s)
+	}
+	if _, me, _ := alice.get("/me"); !strings.Contains(section(t, me, "ws-h"), `data-local>`) {
+		t.Errorf("workstation times are not local: %s", section(t, me, "ws-h"))
+	}
+	if _, body, _ := alice.get("/sessions/" + sess.ID); !strings.Contains(body, `data-local="date"`) {
+		t.Errorf("pin date is not local: %s", body)
+	}
+	for _, page := range []string{"/", "/rooms/" + room.ID, "/sessions/" + sess.ID, "/sessions", "/me", "/search?q=retry+budget"} {
+		_, body, _ := alice.get(page)
+		for rest := body; ; {
+			i := strings.Index(rest, "<time ")
+			if i < 0 {
+				break
+			}
+			tag := rest[i : i+strings.Index(rest[i:], ">")+1]
+			rest = rest[i+len(tag):]
+			if !strings.Contains(tag, "datetime=") || !strings.Contains(tag, "data-ago") && !strings.Contains(tag, "data-clock") && !strings.Contains(tag, "data-local") {
+				t.Errorf("%s: time %s is not shown in local time", page, tag)
+			}
 		}
 	}
 }

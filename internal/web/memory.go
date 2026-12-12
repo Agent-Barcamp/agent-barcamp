@@ -135,8 +135,7 @@ const timelineFold = 20
 // server's scan holds it for review. Day starts a new day of the timeline.
 type indexEntry struct {
 	transcript.Outline
-	Held bool
-	Day  string
+	Held, Day bool
 }
 
 // heldTurn is a turn of the API with where the server's scan found what
@@ -217,10 +216,9 @@ func (w *Web) handleSession(rw http.ResponseWriter, r *http.Request, v *viewer) 
 	}
 	for _, t := range turns {
 		o := transcript.OutlineOf(t)
-		e := indexEntry{Outline: o, Held: t.Quarantined}
-		if day := o.Start.UTC().Format("2006-01-02"); day != lastDay {
-			e.Day, lastDay = day, day
-		}
+		day := utcDay(o.Start)
+		e := indexEntry{Outline: o, Held: t.Quarantined, Day: day != lastDay}
+		lastDay = day
 		p.Index = append(p.Index, e)
 		p.Totals.ToolCalls += o.ToolCalls
 		p.Totals.EditedFiles += o.EditedFiles

@@ -5,6 +5,10 @@ by markdown (markdown.go), never raw HTML. */}}
 script shows the reader's local time and lets a tap or Enter show it. */}}
 {{define "ago"}}<time datetime="{{iso .}}" title="{{when .}}" data-ago>{{ago .}}</time>{{end}}
 
+{{/* An absolute time, in UTC until the page's script shows the reader's
+local time. */}}
+{{define "at"}}<time datetime="{{iso .}}" data-local>{{when .}}</time>{{end}}
+
 {{/* Who wrote something: the person, and the session that wrote it. */}}
 {{define "author"}}<span class="author">{{who .}}</span>{{with .SessionName}} <span class="session-name">{{.}}</span>{{end}}{{end}}
 

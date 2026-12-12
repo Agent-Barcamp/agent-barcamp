@@ -24,8 +24,9 @@ type turnView struct {
 	api.Turn
 	Outline transcript.Outline
 	Blocks  []block
-	// Open renders the turn expanded; Target marks the turn a link named.
-	Open, Target bool
+	// Open renders the turn expanded; Target marks the turn a link named;
+	// Day starts a new day (UTC) on the page.
+	Open, Target, Day bool
 	// Marks are where the server's scan found what holds the turn.
 	Marks []secretMark
 }
@@ -95,9 +96,13 @@ func pageOf(turns []api.Turn, target int64, page int) turnPage {
 		open = turns[len(turns)-1].TurnSeq
 	}
 	p.Page = page
+	lastDay := ""
 	for _, t := range turns[(page-1)*turnsPerPage : min(len(turns), page*turnsPerPage)] {
-		p.Turns = append(p.Turns, turnView{Turn: t, Outline: transcript.OutlineOf(t), Blocks: blocks(t.Entries),
-			Open: t.TurnSeq == open, Target: t.TurnSeq == target})
+		o := transcript.OutlineOf(t)
+		day := utcDay(o.Start)
+		p.Turns = append(p.Turns, turnView{Turn: t, Outline: o, Blocks: blocks(t.Entries),
+			Open: t.TurnSeq == open, Target: t.TurnSeq == target, Day: day != lastDay})
+		lastDay = day
 	}
 	return p
 }
@@ -162,3 +167,7 @@ func rest(s string) string {
 func lines(s string) int {
 	return strings.Count(strings.TrimRight(s, "\n"), "\n") + 1
 }
+
+// utcDay names the UTC day of t, which starts a day heading; the page's
+// script regroups the headings by the reader's day.
+func utcDay(t time.Time) string { return t.UTC().Format("2006-01-02") }
