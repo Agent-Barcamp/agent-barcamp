@@ -9,6 +9,7 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/agent"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
@@ -63,6 +64,9 @@ type Options struct {
 	// OnCommand is how the person switches Agent Barcamp back on;
 	// OnCommandFor gives it per harness.
 	OnCommand string
+	// Columns is the width the line has; room names shorten to fit it. 0
+	// keeps them whole.
+	Columns int
 }
 
 // The glyphs the line shares with the pane and the web UI.
@@ -149,34 +153,35 @@ func seats(online int) string {
 	return strings.Repeat(seat, online)
 }
 
-// roomNames are the rooms as the line shows them: a repository by the last
-// part of its path unless another joined repository ends the same, the
-// other rooms by their key. Direct rooms stay out: their key names two
-// principals, and what waits in them shows as "for you".
-func roomNames(all []api.StatusRoom) []string {
+// namedRooms are the rooms the line names: every joined room but direct
+// ones, whose key names two principals and what waits in them shows as
+// "for you".
+func namedRooms(all []api.StatusRoom) []api.StatusRoom {
 	rooms := make([]api.StatusRoom, 0, len(all))
 	for _, r := range all {
 		if r.Kind != api.RoomDirect {
 			rooms = append(rooms, r)
 		}
 	}
-	short := func(r api.StatusRoom) string {
-		if r.Kind != api.RoomRepo {
-			return r.Key
-		}
-		return r.Key[strings.LastIndex(r.Key, "/")+1:]
-	}
-	count := map[string]int{}
-	for _, r := range rooms {
-		if r.Kind == api.RoomRepo {
-			count[short(r)]++
-		}
-	}
+	return rooms
+}
+
+// roomNames are the rooms as the line shows them: by their key, as the web
+// names them, with overflow columns taken off for a line that would not
+// fit. A repository's owner part goes from the left behind an ellipsis
+// (acme/api, …e/api, …/api), room by room in order; never the repository's
+// own name nor another kind of room.
+func roomNames(rooms []api.StatusRoom, overflow int) []string {
+	need := max(overflow, 0)
 	names := make([]string, 0, len(rooms))
 	for _, r := range rooms {
-		name := short(r)
-		if r.Kind == api.RoomRepo && count[name] > 1 {
-			name = r.Key
+		name := r.Key
+		if slash := strings.LastIndex(r.Key, "/"); need > 0 && r.Kind == api.RoomRepo && slash > 0 {
+			owner := []rune(r.Key[:slash])
+			if save := min(need, len(owner)-1); save > 0 {
+				need -= save
+				name = "…" + string(owner[save+1:]) + r.Key[slash:]
+			}
 		}
 		names = append(names, name)
 	}
@@ -221,9 +226,18 @@ func Segments(s Snapshot, now time.Time, o Options) []Segment {
 	if !st.Connected {
 		return append(out("disconnected, retrying", Error), memory...)
 	}
-	line := []Segment{{Text: fireLit + " barcamp", Color: Brand, Bold: true}, {Text: " "}}
 	// the helper orders the rooms as configured
-	names := roomNames(st.Rooms)
+	rooms := namedRooms(st.Rooms)
+	full := line(roomNames(rooms, 0), st, memory)
+	if over := utf8.RuneCountInString(Plain(full)) - o.Columns; o.Columns > 0 && over > 0 {
+		return line(roomNames(rooms, over), st, memory)
+	}
+	return full
+}
+
+// line is a connected line with the rooms named names.
+func line(names []string, st *api.Status, memory []Segment) []Segment {
+	line := []Segment{{Text: fireLit + " barcamp", Color: Brand, Bold: true}, {Text: " "}}
 	if len(names) == 0 {
 		line = append(line, Segment{Text: " no rooms", Color: Muted})
 	}

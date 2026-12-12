@@ -33,6 +33,7 @@ func TestSharedCases(t *testing.T) {
 			HeadColor   string `json:"head_color"`
 			MemoryColor string `json:"memory_color"`
 			ForYouColor string `json:"for_you_color"`
+			Columns     int    `json:"columns"`
 		} `json:"cases"`
 	}
 	if err := json.Unmarshal(data, &file); err != nil {
@@ -47,7 +48,7 @@ func TestSharedCases(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			segs := Segments(Snapshot{Reason: c.Snapshot.Reason, At: time.UnixMilli(c.Snapshot.At), Status: c.Snapshot.Status, OptOut: c.Snapshot.OptOut}, time.UnixMilli(c.Now), Options{Location: loc})
+			segs := Segments(Snapshot{Reason: c.Snapshot.Reason, At: time.UnixMilli(c.Snapshot.At), Status: c.Snapshot.Status, OptOut: c.Snapshot.OptOut}, time.UnixMilli(c.Now), Options{Location: loc, Columns: c.Columns})
 			if got := Plain(segs); got != c.Line {
 				t.Errorf("line = %q, want %q", got, c.Line)
 			}

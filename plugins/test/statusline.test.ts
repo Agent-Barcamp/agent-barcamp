@@ -22,6 +22,7 @@ type Case = {
   head_color: string
   memory_color: string
   for_you_color?: string
+  columns?: number
 }
 
 const { cases } = JSON.parse(
@@ -30,7 +31,7 @@ const { cases } = JSON.parse(
 
 for (const one of cases) {
   test(one.name, () => {
-    const segments = statusSegments(one.snapshot, one.now, { timeZone: one.time_zone })
+    const segments = statusSegments(one.snapshot, one.now, { timeZone: one.time_zone, columns: one.columns })
     assert.equal(plain(segments), one.line)
     assert.equal(segments[0]?.color ?? '', one.head_color)
     // the memory part follows its label, as the helper's MemoryColor reads it
@@ -61,9 +62,9 @@ const connected = (online: number) =>
   }) as const
 
 test('the pane header names the open room and who is around its fire', () => {
-  assert.equal(plain(paneHeader(connected(3), 'r')), '▲ Agent Barcamp  #api · 3 around the fire')
+  assert.equal(plain(paneHeader(connected(3), 'r')), '▲ Agent Barcamp  #acme/api · 3 around the fire')
   assert.equal(plain(paneHeader(connected(3), 'g')), '▲ Agent Barcamp  #general · alone so far')
-  assert.equal(plain(paneHeader(connected(3), '')), '▲ Agent Barcamp  #api · 3 around the fire')
+  assert.equal(plain(paneHeader(connected(3), '')), '▲ Agent Barcamp  #acme/api · 3 around the fire')
   assert.equal(paneHeader(connected(3), 'r')[0]?.color, 'brand')
 })
 

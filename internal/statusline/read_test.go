@@ -36,8 +36,17 @@ func TestClaudeCodeCommand(t *testing.T) {
 	if h.path != "/v1/status?harness_session_id=s-1" {
 		t.Fatalf("asked %s", h.path)
 	}
-	if got := out.String(); !strings.Contains(got, "#\x1b[0mapi  ") || !strings.Contains(got, "●● 2 around the fire") || !strings.Contains(got, "\x1b[1;38;2;208;107;40m▲ barcamp") || !strings.HasSuffix(got, "\n") {
+	if got := out.String(); !strings.Contains(got, "#\x1b[0macme/api  ") || !strings.Contains(got, "●● 2 around the fire") || !strings.Contains(got, "\x1b[1;38;2;208;107;40m▲ barcamp") || !strings.HasSuffix(got, "\n") {
 		t.Fatalf("line = %q", got)
+	}
+
+	// a terminal that says its width gets room names that fit it
+	out.Reset()
+	if err := ClaudeCode(context.Background(), h, strings.NewReader(`{"session_id":"s-1"}`), &out, env(map[string]string{"NO_COLOR": "1", "COLUMNS": "45"})); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); got != "▲ barcamp  #…/api  ●● 2 around the fire  memory off\n" {
+		t.Fatalf("narrow line = %q", got)
 	}
 
 	out.Reset()

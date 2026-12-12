@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/agent"
@@ -64,6 +65,8 @@ func ClaudeCode(ctx context.Context, h Helper, in io.Reader, out io.Writer, gete
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	snap := Read(ctx, h, input.SessionID)
-	_, err := fmt.Fprintln(out, ANSI(Segments(snap, time.Now(), Options{}), ColorModeFrom(getenv)))
+	// the shell's COLUMNS, where Claude Code passes it on, is the line's width
+	columns, _ := strconv.Atoi(getenv("COLUMNS"))
+	_, err := fmt.Fprintln(out, ANSI(Segments(snap, time.Now(), Options{Columns: columns}), ColorModeFrom(getenv)))
 	return err
 }

@@ -32,6 +32,8 @@ const thread = atom({ plugin: 'agent-barcamp', key: 'thread' } as const, null as
 })
 const inbox = atom({ plugin: 'agent-barcamp', key: 'inbox' } as const, emptyInbox(), { shape: 'inbox-2' })
 const answering = atom({ plugin: 'agent-barcamp', key: 'answering' } as const, '')
+/** The question the band shows and the pane's keys act on; '' is the newest. */
+const selected = atom({ plugin: 'agent-barcamp', key: 'selected' } as const, '')
 const postKind = atom({ plugin: 'agent-barcamp', key: 'postKind' } as const, 'note')
 const pane = atom({ plugin: 'agent-barcamp', key: 'pane' } as const, emptyPane(), {
   shape: 'pane-2',
@@ -65,6 +67,12 @@ export function getAnswering($: StateDollar): Promise<string> {
 }
 export async function setAnswering($: StateDollar, value: string): Promise<void> {
   await update($, answering, () => value)
+}
+export function getSelected($: StateDollar): Promise<string> {
+  return read($, selected)
+}
+export async function setSelected($: StateDollar, value: string): Promise<void> {
+  await update($, selected, () => value)
 }
 export function getRoom($: StateDollar): Promise<string> {
   return read($, room)

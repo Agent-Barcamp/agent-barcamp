@@ -18,7 +18,7 @@ import type {
   Snapshot,
   Turn,
 } from '../types'
-import { agentPrompt, namedRooms, personName, plain, roomNames, ruleNames, statusSegments } from './format'
+import { agentPrompt, namedRooms, personName, plain, questionAt, ruleNames, statusSegments } from './format'
 import { enc, settingsPath } from './helper'
 import type { FormatOptions } from './format'
 import type { Reply } from './helper'
@@ -28,6 +28,7 @@ import {
   getDismissed,
   getInbox,
   getRoom,
+  getSelected,
   getSnapshot,
   getThread,
   getToasted,
@@ -37,6 +38,7 @@ import {
   setInbox,
   setPostKind,
   setRoom,
+  setSelected,
   setSnapshot,
   setThread,
   setToasted,
@@ -284,14 +286,13 @@ async function refreshRoom($: EngineInterface, status: HelperStatus): Promise<vo
 async function refreshSeats($: EngineInterface, status: HelperStatus): Promise<void> {
   const { helper } = await bind($)
   const rooms = namedRooms(status)
-  const names = roomNames(rooms)
   const bySession = new Map<string, Seat>()
-  for (const [i, one] of rooms.entries()) {
+  for (const one of rooms) {
     const reply = await helper.call<Presence[]>('GET', `/v1/rooms/${enc(one.id)}/presence`)
     if (reply.kind !== 'ok') return notice($, failure('Presence', reply))
     for (const { session } of reply.data ?? []) {
       const seat = bySession.get(session.id) ?? { session, rooms: [] }
-      seat.rooms.push(`#${names[i] ?? one.key}`)
+      seat.rooms.push(`#${one.key}`)
       bySession.set(session.id, seat)
     }
   }
@@ -425,6 +426,16 @@ export async function letAgentAnswer($: EngineInterface, item: InboxItem): Promi
     return
   }
   $.ui.toast(`Paste this prompt for your agent: ${prompt}`, { timeoutMs: 20000 })
+}
+
+/**
+ * Selects the question `step` places from the selected one, for the band to
+ * show and the pane's keys to act on; an answer begun in the band is left.
+ */
+export async function stepQuestion($: EngineInterface, step: number): Promise<void> {
+  const { item } = questionAt((await getInbox($)).items, await getSelected($), step)
+  await setAnswering($, '')
+  await setSelected($, item?.id ?? '')
 }
 
 /**

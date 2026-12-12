@@ -106,7 +106,10 @@ export const register: Register = on => {
     const engine = await next(e)
     if (e.props.maxRows === 0) return engine
     const { Box } = $.ui.resolve(e)
-    const segments = statusSegments(await getSnapshot($), await $.clock.now(), { waiting: await waiting($) })
+    const segments = statusSegments(await getSnapshot($), await $.clock.now(), {
+      waiting: await waiting($),
+      columns: e.props.columns,
+    })
     return (
       <Box flexDirection="column">
         {engine}

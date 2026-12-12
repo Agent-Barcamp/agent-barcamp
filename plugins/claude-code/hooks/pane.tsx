@@ -40,6 +40,7 @@ import {
   releaseTurn,
   scrollTo,
   search,
+  stepQuestion,
   waiting,
 } from './actions'
 import type { Color, Segment } from './format'
@@ -50,20 +51,21 @@ import {
   namedRooms,
   paneHeader,
   personName,
+  PHRASES,
   plain,
+  questionAt,
   questionSegments,
   roomLabel,
-  roomNames,
   ruleNames,
   sessionName,
   statusSegments,
   THEME,
 } from './format'
-import { getInbox, getPane, getPostKind, getSnapshot, getThread, setPostKind } from './session'
+import { getInbox, getPane, getPostKind, getSelected, getSnapshot, getThread, setPostKind } from './session'
 
 /** The sections a key jumps to, in the order the pane shows them. */
 const JUMPS: readonly { section: Section; label: string; hotkey: string }[] = [
-  { section: 'for-you', label: 'For you', hotkey: 'f' },
+  { section: 'for-you', label: PHRASES.forYou, hotkey: 'f' },
   { section: 'rooms', label: 'Rooms', hotkey: 'r' },
   { section: 'memory', label: 'Memory', hotkey: 'm' },
   { section: 'search', label: 'Search', hotkey: 's' },
@@ -106,9 +108,12 @@ export async function drawPane($: EngineInterface, e: RenderInput) {
   const data = await getPane($)
   const inbox = (await getInbox($)).items
   const mine = current.status?.session_id ?? ''
-  const first = inbox.find(item => item.type === 'question')
+  // the keys act on the selected question; n and p move them
+  const selected = questionAt(inbox, await getSelected($))
+  const first = selected.item
   const hints = [
     ...(first ? ['a answer', ...(agentMayAnswer(first, mine) ? ['g let the agent answer'] : []), 'o open', 'x dismiss'] : []),
+    ...(selected.count > 1 ? ['n next question', 'p previous'] : []),
     ...JUMPS.map(one => `${one.hotkey} ${one.label.toLowerCase()}`),
   ]
   const columns = e.props && 'bodyColumns' in e.props ? e.props.bodyColumns : WIDE_ROW
@@ -130,7 +135,7 @@ export async function drawPane($: EngineInterface, e: RenderInput) {
         <Text dimColor>{HELPER_DOWN}</Text>
       ) : (
         <Box flexDirection="column" gap={1}>
-          {forYou($, e, inbox, now, mine, columns)}
+          {forYou($, e, inbox, first?.id ?? '', selected.count, now, mine, columns)}
           {justHappened($, e, data.activity, now)}
           {aroundTheFire($, e, data.seats, mine)}
           {await rooms($, e, current, data.messages, now)}
@@ -167,14 +172,30 @@ function heading($: EngineInterface, e: RenderInput, section: Section, title: st
   )
 }
 
-function forYou($: EngineInterface, e: RenderInput, items: InboxItem[], now: number, mine: string, columns: number) {
+/**
+ * What waits for the person. The selected question (`chosen`) carries the
+ * keys a, g, o and x; with more than one question, n and p move them on.
+ */
+function forYou(
+  $: EngineInterface,
+  e: RenderInput,
+  items: InboxItem[],
+  chosen: string,
+  questions: number,
+  now: number,
+  mine: string,
+  columns: number,
+) {
   const { Box, Text, Button, Input } = $.ui.resolve(e)
-  const firstQuestion = items.find(item => item.type === 'question')?.id
   const wide = columns >= WIDE_ROW
   return (
     <Box flexDirection="column">
-      {heading($, e, 'for-you', items.length > 0 ? `For you (${items.length})` : 'For you')}
-      {items.length === 0 && <Text dimColor>Nothing waits for you.</Text>}
+      <Box flexDirection="row" gap={1}>
+        {heading($, e, 'for-you', items.length > 0 ? `${PHRASES.forYou} (${items.length})` : PHRASES.forYou)}
+        {questions > 1 && <Button key="next" label="next question" hotkey="n" onPress={() => stepQuestion($, 1)} />}
+        {questions > 1 && <Button key="previous" label="previous" hotkey="p" onPress={() => stepQuestion($, -1)} />}
+      </Box>
+      {items.length === 0 && <Text dimColor>{PHRASES.nothingForYou}</Text>}
       {items.map(item => {
         if (item.type === 'held_turn') {
           const found = item.rules?.length ? `: ${ruleNames(item.rules)}` : ''
@@ -188,7 +209,7 @@ function forYou($: EngineInterface, e: RenderInput, items: InboxItem[], now: num
             </Box>
           )
         }
-        const isFirst = item.id === firstQuestion
+        const isFirst = item.id === chosen
         const field = `answer-${item.id}`
         const buttons = [
           isFirst && <Button key="answer" label="answer" hotkey="a" onPress={() => focus($, PANE_ID, field)} />,
@@ -214,6 +235,7 @@ function forYou($: EngineInterface, e: RenderInput, items: InboxItem[], now: num
         return (
           <Box flexDirection="column">
             <Text maxLines={2}>
+              {isFirst && questions > 1 && <Text color={THEME.question}>› </Text>}
               {questionSegments(item, now, mine).map(segment => (
                 <Text color={segment.color ? THEME[segment.color] : undefined} weight={segment.bold ? 'bold' : undefined}>
                   {segment.text}
@@ -244,7 +266,7 @@ function aroundTheFire($: EngineInterface, e: RenderInput, seats: Seat[], mine: 
   const { Box, Text } = $.ui.resolve(e)
   return (
     <Box flexDirection="column">
-      {heading($, e, 'fire', 'Around the fire')}
+      {heading($, e, 'fire', PHRASES.aroundTheFire)}
       {seats.length <= 1 && <Text dimColor>Nobody else is here yet.</Text>}
       {seats.map(({ session, rooms }) => (
         <Text wrap="truncate-end">
@@ -267,7 +289,7 @@ function justHappened($: EngineInterface, e: RenderInput, activity: ActivityItem
   const { Box, Text } = $.ui.resolve(e)
   return (
     <Box flexDirection="column">
-      {heading($, e, 'activity', 'Just happened')}
+      {heading($, e, 'activity', PHRASES.justHappened)}
       {activity.length === 0 && <Text dimColor>Nothing yet.</Text>}
       {activity.map(item => {
         const when = age(item.at ?? item.created_at ?? '', now)
@@ -316,21 +338,20 @@ async function rooms($: EngineInterface, e: RenderInput, current: Snapshot, mess
   }
   const open = await currentRoom($, current.status)
   const kind = await getPostKind($)
-  const names = roomNames(joined)
   const kinds = thread ? [{ value: 'answer' as const, label: '= Answer' }, ...POST_KINDS] : POST_KINDS
   const fallback = thread?.isQuestion ? 'answer' : 'note'
   return (
     <Box flexDirection="column">
       {heading($, e, 'rooms', 'Rooms')}
       <Box flexDirection="row" gap={1} flexWrap="wrap">
-        {joined.map((one, i) => (
+        {joined.map(one => (
           <Button
             key={`room-${one.id}`}
             plain
             variant={thread === null && one.id === open ? 'primary' : 'secondary'}
             onPress={() => pickRoom($, one.id)}
           >
-            {`#${names[i] ?? one.key} `}
+            {`#${one.key} `}
             <Text color={THEME.muted}>{`· ${one.online} here`}</Text>
           </Button>
         ))}
