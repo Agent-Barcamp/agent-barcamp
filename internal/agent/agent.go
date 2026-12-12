@@ -1055,6 +1055,8 @@ func (a *Agent) handleEvent(ctx context.Context, c *client.Client, ev api.Event)
 		a.kick()
 	case api.EventMessageRetracted:
 		a.retractLocked(ev.MessageID)
+	case api.EventMessagesRead:
+		a.dropReadLocked(ev.SessionID, ev.MessageIDs)
 	case api.EventRoomClosed:
 		for _, s := range a.st.Sessions {
 			s.Rooms = filterRooms(s.Rooms, ev.RoomID)
@@ -1090,6 +1092,19 @@ func (a *Agent) queuedLocked(key string) bool {
 		}
 	}
 	return false
+}
+
+// dropReadLocked drops the queued deliveries of messages that a session
+// read through its room's history: the server counts them as delivered.
+// Without a session id the read counts for every session.
+func (a *Agent) dropReadLocked(sessionID string, messageIDs []string) {
+	read := map[string]bool{}
+	for _, id := range messageIDs {
+		read[id] = true
+	}
+	a.st.Queue = filterItems(a.st.Queue, func(it *item) bool {
+		return it.Retraction || !read[it.MessageID] || (sessionID != "" && it.ServerID != sessionID)
+	})
 }
 
 // retractLocked drops undelivered copies of a message and queues a notice
