@@ -138,7 +138,7 @@ The owner of a session's items is its person; what an in-cluster agent wrote is 
 
 Every deletion is a hard delete: the rows go in one transaction with a tombstone per item, object-storage bodies are deleted after the commit (a queue in the database retries failures, so a crash leaves no orphan), and the owner's workstations receive `turn.deleted`. Deleted messages emit `message.retracted` as with `DELETE /api/v1/messages/{id}`.
 
-`turn.quarantined`, `turn.released`, `turn.deleted` and `turn.redacted` events carry `session_id` and `turn_seq` and reach every workstation of the session's person, not the workstations that share a room with the session. `turn.redacted` also carries `message_id`: the text of that deleted message was replaced in the turn by `[retracted:<message id>]`. An upload whose entries carry the `[barcamp:msg:<id>]` frame of a deleted message is stored with it redacted the same way.
+`turn.quarantined`, `turn.released`, `turn.deleted` and `turn.redacted` events carry `session_id` and `turn_seq` and reach every workstation of the session's person, not the workstations that share a room with the session. `turn.redacted` also carries `message_id`: the text of that deleted message was replaced in the turn by `[retracted:<message id>]`. An upload whose entries carry the `[barcamp:msg:<id>]` tag or the frame of an older helper of a deleted message is stored with it redacted the same way.
 
 When the server's re-scan is on, every new or changed turn is scanned after upload. A hit quarantines the turn: it disappears from search and from everyone but the owner, its session's summary is deleted, and `turn.quarantined` tells the owner, who releases or deletes it. A turn stays visible while it waits for its scan.
 
@@ -181,7 +181,7 @@ The helper listens on a Unix socket, mode `0600`:
 | `POST /v1/sessions` | `{"harness", "harness_session_id", "transcript_path", "cwd", "pid", "inbox_socket", "inbox_token"}` | `api.RegisterSessionResponse`; `202` with the local session while the server does not answer (the heartbeat keeps trying), `503 not_enrolled` before enrolment | SessionStart hook |
 | `GET /v1/sessions/resolve?harness_session_id=&inbox_socket=&pids=<pid,...>` | | `api.HelperSession` of the caller, found by harness session id, Claude Code inbox socket or the nearest ancestor process that runs sessions; `ambiguous` when that process runs several and the one whose hook ran last was picked; `404` otherwise | MCP server |
 | `POST /v1/sessions/{harness_session_id}/state` | `{"state": "busy"}` or `idle` | `204` | hooks |
-| `POST /v1/sessions/{harness_session_id}/boundary` | `{"event": "post-tool-use"}` or `stop` | `api.HelperBoundaryResponse`: the framed messages a busy Codex session takes at this hook; empty text when none waits | Codex PostToolUse and Stop hooks |
+| `POST /v1/sessions/{harness_session_id}/boundary` | `{"event": "post-tool-use"}` or `stop` | `api.HelperBoundaryResponse`: the wake notices (author, kind, room, message id, never the message's text) a busy Codex session takes at this hook; empty text when none waits | Codex PostToolUse and Stop hooks |
 | `POST /v1/sessions/{harness_session_id}/stop` | | `204`; marks the transcript changed | Stop hook |
 | `POST /v1/sessions/{harness_session_id}/end` | | `204` | SessionEnd hook |
 | `POST /v1/sessions/{harness_session_id}/checkpoint` | | `204`; captures the running turn now | PreCompact hook |
