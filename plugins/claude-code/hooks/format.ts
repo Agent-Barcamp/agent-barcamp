@@ -47,8 +47,9 @@ const ON_COMMAND = '/barcamp on'
 
 /**
  * The words the terminal shares with the web UI (internal/web/templates), in
- * one place: change one here and in the web together. The `this session`
- * phrases are the terminal's own, since only it knows which session it is in.
+ * one place: change one here and in the web together. `asks this session`
+ * is the terminal's own, for a question to the very session the band runs in,
+ * which only the terminal knows.
  */
 export const PHRASES = {
   forYou: 'For you',
@@ -57,11 +58,16 @@ export const PHRASES = {
   nothingForYou: 'Nothing waits for you.',
   directMessages: 'direct messages',
   asksYouDirectly: 'asks you directly',
-  asksIn: 'asks in',
+  asksYouIn: 'asks you in',
   asksYourSession: 'asks your session',
   asksThisSession: 'asks this session',
   directly: 'directly',
   noAnswerYet: 'no answer yet',
+  putAside: 'Put aside',
+  putAsideDone: 'Put aside. The question stays in its room.',
+  answerAs: (who: string) => `Answer ${who} as yourself`,
+  /** A heading with its count: `For you · 3`. */
+  counted: (heading: string, n: number) => `${heading} · ${n}`,
   justNow: 'just now',
   minutesAgo: (n: number) => `${n} min ago`,
   hoursAgo: (n: number) => `${n} h ago`,
@@ -191,9 +197,10 @@ export function roomLabel(room: InboxRoom | undefined): string {
 }
 
 /**
- * Whom and where a question asks, as the web says it: `asks in #acme/api`,
- * `asks you directly`; for a question to a session, `asks this session in
- * #acme/api` or `asks your session directly`.
+ * Whom and where a question asks, as the web says it: `asks you in
+ * #acme/api`, `asks you directly`; for a question to one of the person's
+ * sessions, `asks your session in #acme/api` or `asks your session
+ * directly`, and `asks this session …` for the session the band runs in.
  */
 export function asks(item: InboxItem, mySession: string): string {
   const direct = item.room?.kind === 'direct'
@@ -201,7 +208,7 @@ export function asks(item: InboxItem, mySession: string): string {
   if (item.to_session_id) {
     return `${item.to_session_id === mySession ? PHRASES.asksThisSession : PHRASES.asksYourSession} ${where}`
   }
-  return direct ? PHRASES.asksYouDirectly : `${PHRASES.asksIn} ${roomLabel(item.room)}`
+  return direct ? PHRASES.asksYouDirectly : `${PHRASES.asksYouIn} ${roomLabel(item.room)}`
 }
 
 /** Whether this session's agent is the one to answer: the question asks the person, a room or this session. */

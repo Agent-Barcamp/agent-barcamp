@@ -239,8 +239,9 @@ test('the band shows the newest question; a answers it in the band as the person
   await clock.advance(1000)
   const ui = await $.ui.mount(BAND)
   expect((await ui.find({ type: 'Text', text: /Dana/ }))?.text).toBe(
-    '? Dana · rate limiter · asks in #acme/api · 4 min ago  Is anyone changing the rate limiter?',
+    '? Dana · rate limiter · asks you in #acme/api · 4 min ago  Is anyone changing the rate limiter?',
   )
+  expect((await ui.find({ type: 'Button', key: 'dismiss' }))?.props.label).toBe('put aside')
   for (const [key, hotkey] of [['answer', 'a'], ['agent', 'g'], ['open', 'o'], ['dismiss', 'x'], ['more', 'f']]) {
     expect((await ui.find({ type: 'Button', key }))?.props).toMatchObject({ hotkey, plain: true })
   }
@@ -301,7 +302,7 @@ test('where no prompt box takes it, g toasts the prompt to paste', async ($, on)
   await ui.unmount()
 })
 
-test('x dismisses the question, u brings it back for a while, then the band goes', async ($, on) => {
+test('x puts the question aside, u brings it back for a while, then the band goes', async ($, on) => {
   const routes: Route[] = [...inboxRoutes([QUESTION]), { method: 'POST', path: '/v1/inbox/m7/restore' }]
   const { clock, requests } = world(on, routes)
 
@@ -313,7 +314,7 @@ test('x dismisses the question, u brings it back for a while, then the band goes
   await ui.press({ key: 'dismiss' })
   expect(requests.some(one => one.method === 'POST' && one.path === '/v1/inbox/m7/dismiss')).toBe(true)
   await clock.advance(1000)
-  expect((await ui.find({ type: 'Text', text: /^Dismissed/ }))?.text).toBe("Dismissed Dana's question; it stays in its room.")
+  expect((await ui.find({ type: 'Text', text: /^Put aside/ }))?.text).toBe('Put aside. The question stays in its room.')
   expect((await ui.find({ type: 'Button', key: 'undo' }))?.props).toMatchObject({ hotkey: 'u' })
   await ui.press({ key: 'undo' })
   expect(requests.some(one => one.method === 'POST' && one.path === '/v1/inbox/m7/restore')).toBe(true)
@@ -416,8 +417,9 @@ test('the pane is one Now view: for you, just happened, around the fire, rooms, 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   const text = async (pattern: RegExp) => (await ui.find({ type: 'Text', text: pattern }))?.text
 
-  expect(await text(/^For you/)).toBe('For you (2)')
-  expect(await text(/Dana/)).toBe('? Dana · rate limiter · asks in #acme/api · 4 min ago  Is anyone changing the rate limiter?')
+  expect(await text(/^For you/)).toBe('For you · 2')
+  expect(await text(/^Around the fire/)).toBe('Around the fire · 2')
+  expect(await text(/Dana/)).toBe('? Dana · rate limiter · asks you in #acme/api · 4 min ago  Is anyone changing the rate limiter?')
   // a rule the web has no words for keeps its id
   expect(await text(/^⚠ part 9/)).toBe('⚠ part 9 of this session is held for review: possible-secret. Only you see it.')
   expect(await text(/orders migration Kim/)).toBe('● busy orders migration Kim · #acme/api · #general · Codex')
@@ -428,7 +430,7 @@ test('the pane is one Now view: for you, just happened, around the fire, rooms, 
   expect(await text(/^part 9/)).toBe('part 9 held for review: possible-secret')
   expect((await ui.find({ type: 'Button', key: 'release-9' }))?.props.label).toBe('release')
   expect(await text(/^a answer/)).toBe(
-    'a answer · g let the agent answer · o open · x dismiss · f for you · r rooms · m memory · s search',
+    'a answer · g let the agent answer · o open · x put aside · f for you · r rooms · m memory · s search',
   )
   // the web's order
   const order = ['for-you', 'activity', 'fire', 'rooms', 'memory', 'search']
@@ -759,7 +761,7 @@ test('every question in the pane is reached by keyboard: n and p move the keys t
   expect(await keys('m8')).toEqual([undefined, undefined, undefined])
   expect((await ui.find({ type: 'Button', key: 'next' }))?.props).toMatchObject({ hotkey: 'n' })
   expect((await ui.find({ type: 'Text', text: /^a answer/ }))?.text).toBe(
-    'a answer · g let the agent answer · o open · x dismiss · n next question · p previous · f for you · r rooms · m memory · s search',
+    'a answer · g let the agent answer · o open · x put aside · n next question · p previous · f for you · r rooms · m memory · s search',
   )
 
   await ui.press({ key: 'next' })

@@ -112,7 +112,7 @@ export async function drawPane($: EngineInterface, e: RenderInput) {
   const selected = questionAt(inbox, await getSelected($))
   const first = selected.item
   const hints = [
-    ...(first ? ['a answer', ...(agentMayAnswer(first, mine) ? ['g let the agent answer'] : []), 'o open', 'x dismiss'] : []),
+    ...(first ? ['a answer', ...(agentMayAnswer(first, mine) ? ['g let the agent answer'] : []), 'o open', `x ${PHRASES.putAside.toLowerCase()}`] : []),
     ...(selected.count > 1 ? ['n next question', 'p previous'] : []),
     ...JUMPS.map(one => `${one.hotkey} ${one.label.toLowerCase()}`),
   ]
@@ -191,7 +191,7 @@ function forYou(
   return (
     <Box flexDirection="column">
       <Box flexDirection="row" gap={1}>
-        {heading($, e, 'for-you', items.length > 0 ? `${PHRASES.forYou} (${items.length})` : PHRASES.forYou)}
+        {heading($, e, 'for-you', items.length > 0 ? PHRASES.counted(PHRASES.forYou, items.length) : PHRASES.forYou)}
         {questions > 1 && <Button key="next" label="next question" hotkey="n" onPress={() => stepQuestion($, 1)} />}
         {questions > 1 && <Button key="previous" label="previous" hotkey="p" onPress={() => stepQuestion($, -1)} />}
       </Box>
@@ -222,12 +222,17 @@ function forYou(
             />
           ),
           <Button key={`open-${item.id}`} label="open" hotkey={isFirst ? 'o' : undefined} onPress={() => openThread($, item)} />,
-          <Button key={`dismiss-${item.id}`} label="dismiss" hotkey={isFirst ? 'x' : undefined} onPress={() => dismiss($, item)} />,
+          <Button
+            key={`dismiss-${item.id}`}
+            label={PHRASES.putAside.toLowerCase()}
+            hotkey={isFirst ? 'x' : undefined}
+            onPress={() => dismiss($, item)}
+          />,
         ]
         const input = (
           <Input
             key={field}
-            placeholder={`Answer ${personName(item.author)} as yourself`}
+            placeholder={PHRASES.answerAs(personName(item.author))}
             submitLabel="send"
             onSubmit={body => answer($, item, body)}
           />
@@ -266,7 +271,7 @@ function aroundTheFire($: EngineInterface, e: RenderInput, seats: Seat[], mine: 
   const { Box, Text } = $.ui.resolve(e)
   return (
     <Box flexDirection="column">
-      {heading($, e, 'fire', PHRASES.aroundTheFire)}
+      {heading($, e, 'fire', seats.length > 0 ? PHRASES.counted(PHRASES.aroundTheFire, seats.length) : PHRASES.aroundTheFire)}
       {seats.length <= 1 && <Text dimColor>Nobody else is here yet.</Text>}
       {seats.map(({ session, rooms }) => (
         <Text wrap="truncate-end">

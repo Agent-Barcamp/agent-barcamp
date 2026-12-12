@@ -20,7 +20,7 @@ import {
   stepQuestion,
 } from './actions'
 import type { Segment } from './format'
-import { agentMayAnswer, personName, questionAt, questionSegments, ruleNames, THEME } from './format'
+import { agentMayAnswer, personName, PHRASES, questionAt, questionSegments, ruleNames, THEME } from './format'
 import { getAnswering, getDismissed, getInbox, getSelected, getSnapshot, setAnswering } from './session'
 
 /** The band's own answer field. */
@@ -95,7 +95,7 @@ async function drawQuestion(
         <Box flexDirection="row" gap={1}>
           <Input
             key={ANSWER_FIELD}
-            placeholder={`Answer ${personName(item.author)} as yourself`}
+            placeholder={PHRASES.answerAs(personName(item.author))}
             submitLabel="send"
             autoFocus
             onSubmit={body => answer($, item, body)}
@@ -118,7 +118,7 @@ async function drawQuestion(
             <Button key="agent" plain hotkey="g" label="let the agent answer" onPress={() => letAgentAnswer($, item)} />
           )}
           <Button key="open" plain hotkey="o" label="open" onPress={() => openThread($, item)} />
-          <Button key="dismiss" plain hotkey="x" label="dismiss" onPress={() => dismiss($, item)} />
+          <Button key="dismiss" plain hotkey="x" label={PHRASES.putAside.toLowerCase()} onPress={() => dismiss($, item)} />
           {stepper($, e, index, count)}
           {more($, e, others)}
           <Text color={THEME.muted}>{FOCUS_HINT}</Text>
@@ -150,7 +150,7 @@ function drawUndo($: EngineInterface, e: RenderInput<'AbovePrompt'>, dismissed: 
   const { Box, Button, Text } = $.ui.resolve(e)
   return (
     <Box flexDirection="row" gap={2}>
-      <Text color={THEME.muted} wrap="truncate-end">{`Dismissed ${personName(dismissed.item.author)}'s question; it stays in its room.`}</Text>
+      <Text color={THEME.muted} wrap="truncate-end">{PHRASES.putAsideDone}</Text>
       <Button key="undo" plain hotkey="u" label="undo" onPress={() => restore($, dismissed.item)} />
       <Text color={THEME.muted}>{FOCUS_HINT}</Text>
     </Box>

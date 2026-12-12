@@ -68,6 +68,10 @@ test('room names shorten only to fit, from the left of the owner part', () => {
 
 test('the sections and their order are the web\'s', () => {
   assert.deepEqual([PHRASES.forYou, PHRASES.justHappened, PHRASES.aroundTheFire], ['For you', 'Just happened', 'Around the fire'])
+  assert.equal(PHRASES.counted(PHRASES.forYou, 3), 'For you · 3')
+  assert.equal(PHRASES.putAside, 'Put aside')
+  assert.equal(PHRASES.putAsideDone, 'Put aside. The question stays in its room.')
+  assert.equal(PHRASES.answerAs('Dana'), 'Answer Dana as yourself')
 })
 
 test('a session is named by what it works on, else its branch, else a short id', () => {
@@ -83,7 +87,7 @@ test('a session is named by what it works on, else its branch, else a short id',
 
 test('a question for you names the asking session and where it asks, as the web does', () => {
   const segments = questionSegments(question, NOW)
-  assert.equal(plain(segments), '? Dana · rate limiter · asks in #acme/api · 4 min ago  Is anyone changing the rate limiter?')
+  assert.equal(plain(segments), '? Dana · rate limiter · asks you in #acme/api · 4 min ago  Is anyone changing the rate limiter?')
   assert.equal(segments[0]?.color, 'question')
   const direct = { ...question, room: { id: 'd', kind: 'direct', key: 'x' } } as const
   assert.equal(plain(questionSegments(direct, NOW)), '? Dana · rate limiter · asks you directly · 4 min ago  Is anyone changing the rate limiter?')

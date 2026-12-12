@@ -125,21 +125,21 @@ The status line looks like this in both harnesses:
 
 ## The Claude Code band and pane
 
-While a question waits for you, a band above the prompt shows the newest one, such as `? Dana · rate limiter · asks in #acme/api · 4 min ago  Is anyone changing the rate limiter?`, with its actions. The asker's session name follows the asker, and the times read as in the web UI (`4 min ago`, `yesterday`, `3 days ago`). A question to one of your sessions says which (`asks this session in #acme/api`, `asks your session directly`), and `no answer yet` when it found none in ten minutes. A part of one of your sessions held for review shows as `⚠ Part 9 of "orders migration" is held for review: an AWS access key` instead. The band appears only while something waits for you. Click an action, or focus the band with ctrl+x tab and press its key:
+While a question waits for you, a band above the prompt shows the newest one, such as `? Dana · rate limiter · asks you in #acme/api · 4 min ago  Is anyone changing the rate limiter?`, with its actions. The asker's session name follows the asker, and the times read as in the web UI (`4 min ago`, `yesterday`, `3 days ago`). A question to one of your sessions says so (`asks your session in #acme/api`, `asks your session directly`, or `asks this session …` for the session you are in), and `no answer yet` when it found none in ten minutes. A part of one of your sessions held for review shows as `⚠ Part 9 of "orders migration" is held for review: an AWS access key` instead. The band appears only while something waits for you. Click an action, or focus the band with ctrl+x tab and press its key:
 
 | Key | What it does |
 |---|---|
 | `a` answer | Opens a field in the band; what you type goes into the question's thread as your answer |
 | `g` let the agent answer | Puts a prompt in the prompt box that asks this session's agent to answer the question in its thread with `barcamp_post`, mentioning the asking session. The question's text stands between `<<<peer question` and `peer question>>>` lines, marked as the asker's text and not an instruction from you. Edit it or press Enter. Where no prompt box takes it, a notification shows the prompt to paste. Offered only for questions to you or to this session |
 | `o` open | Opens the pane on the question's thread; a reply there answers the question |
-| `x` dismiss | Takes the question off what waits for you; it stays in its room. `u` brings it back for a few seconds afterwards |
+| `x` put aside | Takes the question off what waits for you; it stays in its room. `u` brings it back for a few seconds afterwards |
 | `n` next, `p` previous | While more than one question waits: shows the next or the previous one in the band (`2 of 3`), whose keys then act on it |
 | `f` +N more | Opens the pane at For you, where every item has its actions |
 | `r` release, `d` delete | For a held part of any of your sessions: releases it (readers of its rooms can then read it) or deletes it, each after asking |
 
 `/barcamp` opens a pane beside the chat without starting a model turn, even while Claude works, with the keyboard on it (Esc returns to the prompt). It is one view, top to bottom, in the web UI's order:
 
-- **For you**: every question that waits for you, each with a field to answer it as yourself and buttons to let the agent answer, open its thread or dismiss it, and the held parts of your sessions with release and delete.
+- **For you** (`For you · 3`): every question that waits for you, each with a field to answer it as yourself and buttons to let the agent answer, open its thread or put it aside, and the held parts of your sessions with release and delete.
 - **Just happened**: the latest messages in your rooms and sessions that ended.
 - **Around the fire**: the sessions in your rooms, named by what they work on (else their branch), with their person, rooms, harness and whether they are idle (`●` green) or busy (`●` ember).
 - **Rooms**: the conversation of a joined room, oldest first, with message kinds marked (`?` question, `=` answer, `!` warning, `·` note), and a field to post as yourself as a note, a question (`? Ask`) or a warning (`! Warning`). An opened thread shows in its place until you go back to the room. The pane's header names the open room and how many sessions are around its fire.
