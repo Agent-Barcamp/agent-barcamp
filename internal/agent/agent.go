@@ -308,6 +308,10 @@ func (a *Agent) loadState() {
 	if st.Journal == nil {
 		st.Journal = map[string]*journalEntry{}
 	}
+	for _, it := range st.Queue {
+		// an earlier helper queued the whole message; it goes out as a notice
+		it.Text = noticeOfLegacyFrame(it.Text, it.MessageID)
+	}
 	a.st = st
 	for _, s := range st.Sessions {
 		for _, r := range s.Rooms {
@@ -967,7 +971,7 @@ func (a *Agent) resync(ctx context.Context, c *client.Client) {
 	a.refreshRooms(ctx, c)
 }
 
-// source looks up the room and the author's harness for framing, outside
+// source looks up the room and the author's harness for the notice, outside
 // the lock.
 func (a *Agent) source(ctx context.Context, c *client.Client, m *api.Message) Source {
 	src := Source{Person: m.Author.DisplayName}
@@ -1045,7 +1049,7 @@ func (a *Agent) handleEvent(ctx context.Context, c *client.Client, ev api.Event)
 			}
 			a.st.Queue = append(a.st.Queue, &item{
 				Key: key, MessageID: ev.Message.ID, HSID: s.HarnessSessionID, ServerID: d.SessionID,
-				Urgency: d.Urgency, Text: FrameMessage(*ev.Message, src), Marker: MessageMarker(ev.Message.ID), Source: src,
+				Urgency: d.Urgency, Text: WakeNotice(*ev.Message, src), Marker: MessageMarker(ev.Message.ID), Source: src,
 			})
 		}
 		a.kick()
