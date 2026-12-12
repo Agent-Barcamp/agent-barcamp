@@ -323,6 +323,7 @@ func (w *Web) Handler() http.Handler {
 	})
 	page("GET /rooms/{id}/presence", w.handlePresence)
 	page("GET /rooms/{id}/since", w.handleSince)
+	page("POST /rooms/{id}/read", w.handleRead)
 	page("GET /events", w.handleEvents)
 	pages.HandleFunc("GET /auth/state", w.handleSignInState)
 	page("POST /rooms/{id}/messages", w.handlePost)

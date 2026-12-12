@@ -409,7 +409,8 @@ details.more-prompts > summary { cursor: pointer; color: var(--link); margin: .5
 /* Search: snippets as plain text, partial matches labelled. */
 p.snippet { white-space: pre-wrap; overflow-wrap: anywhere; margin: .35rem 0; font: .875rem/1.5 var(--font-mono); }
 p.snippet .role { font-family: var(--font-body); }
-.partial { font-size: .8rem; font-style: italic; }
+.match { font-size: .8rem; }
+.partial { font-style: italic; }
 
 /* The room list's filter. */
 .room-filter { display: flex; gap: .5rem; margin: 0 0 1rem; }

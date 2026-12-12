@@ -1,6 +1,8 @@
 package web
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"math"
 	"net/http"
@@ -239,7 +241,7 @@ func (w *Web) handleSession(rw http.ResponseWriter, r *http.Request, v *viewer) 
 	for i := range p.Page.Turns {
 		p.Page.Turns[i].Marks = marks[p.Page.Turns[i].TurnSeq]
 	}
-	p.Open = target != 0 || q.Get("page") != ""
+	p.Open = target != 0 || q.Get("page") != "" || q.Get("q") != ""
 	p.Q = q.Get("q")
 	switch q.Get("done") {
 	case "released":
@@ -344,21 +346,50 @@ type searchPage struct {
 	Filtered bool
 	// Error says in words why the search could not run.
 	Error string
-	// More links to more results; Limit is how many were asked.
-	More  string
-	Limit int
+	// More links to the next results, First to the first ones when this
+	// page shows later results, from hit From.
+	More, First string
+	From        int
 }
 
-// searchLimits are how many results a search shows, then on "more".
-const (
-	searchLimit     = 50
-	searchLimitMore = 100
-)
+// searchLimit is how many results a search page shows.
+const searchLimit = 50
 
 // searchHit is a search result with the label of the part it matched.
 type searchHit struct {
 	api.SearchHit
-	Role string
+	// Match says how the hit matched the query: "phrase", "all" or "some".
+	Match string `json:"match,omitempty"`
+	Role  string `json:"-"`
+}
+
+// MatchLabel says in words how the hit matched; servers before the match
+// field only flag hits that match some words.
+func (h searchHit) MatchLabel() string {
+	switch {
+	case h.Match == "phrase":
+		return "matches the phrase"
+	case h.Match == "all":
+		return "matches every word"
+	case h.Match == "some" || h.Partial:
+		return "matches some words"
+	}
+	return ""
+}
+
+// searchResults is a page of search hits; NextOffset is set when more
+// follow. Servers before paging answer a plain list.
+type searchResults struct {
+	Hits       []searchHit `json:"hits"`
+	NextOffset int         `json:"next_offset,omitempty"`
+}
+
+func (s *searchResults) UnmarshalJSON(b []byte) error {
+	if bytes.HasPrefix(bytes.TrimSpace(b), []byte("[")) {
+		return json.Unmarshal(b, &s.Hits)
+	}
+	type plain searchResults
+	return json.Unmarshal(b, (*plain)(s))
 }
 
 // RoomLink opens a message hit in its room, beside the conversation in its
@@ -392,11 +423,14 @@ func (w *Web) handleSearch(rw http.ResponseWriter, r *http.Request, v *viewer) {
 		w.renderPage(rw, r, http.StatusOK, "search", page{Title: "Search", Nav: "search", V: v, Search: box, Data: p})
 		return
 	}
-	p.Limit = searchLimit
-	if q.Get("limit") == strconv.Itoa(searchLimitMore) {
-		p.Limit = searchLimitMore
+	aq := url.Values{"q": {p.Q}, "limit": {strconv.Itoa(searchLimit)}, "format": {"page"}}
+	if offset, err := strconv.Atoi(q.Get("offset")); err == nil && offset > 0 {
+		aq.Set("offset", strconv.Itoa(offset))
+		p.From = offset + 1
+		first := r.URL.Query()
+		first.Del("offset")
+		p.First = "/search?" + first.Encode()
 	}
-	aq := url.Values{"q": {p.Q}, "limit": {strconv.Itoa(p.Limit)}}
 	setNonEmpty(aq, "repo", p.Repo, "attribute", p.Attribute, "person", p.Person, "harness", p.Harness, "room", p.Room)
 	// Date inputs give days; until includes its whole day.
 	for k, val := range map[string]string{"since": p.Since, "until": p.Until} {
@@ -414,8 +448,8 @@ func (w *Web) handleSearch(rw http.ResponseWriter, r *http.Request, v *viewer) {
 		}
 		aq.Set(k, d.Format(time.RFC3339))
 	}
-	var hits []api.SearchHit
-	if err := w.api(v).do(r.Context(), "GET", "/api/v1/search", aq, nil, &hits); err != nil {
+	var res searchResults
+	if err := w.api(v).do(r.Context(), "GET", "/api/v1/search", aq, nil, &res); err != nil {
 		var ae *apiError
 		if !errors.As(err, &ae) || ae.Status != http.StatusBadRequest {
 			w.fail(rw, r, v, err)
@@ -430,13 +464,13 @@ func (w *Web) handleSearch(rw http.ResponseWriter, r *http.Request, v *viewer) {
 		return
 	}
 	p.Searched = true
-	for _, h := range hits {
-		role, _ := snippetRole(h.Snippet)
-		p.Hits = append(p.Hits, searchHit{SearchHit: h, Role: role})
+	p.Hits = res.Hits
+	for i := range p.Hits {
+		p.Hits[i].Role, _ = snippetRole(p.Hits[i].Snippet)
 	}
-	if len(hits) == searchLimit && p.Limit == searchLimit {
+	if res.NextOffset > 0 {
 		more := r.URL.Query()
-		more.Set("limit", strconv.Itoa(searchLimitMore))
+		more.Set("offset", strconv.Itoa(res.NextOffset))
 		p.More = "/search?" + more.Encode()
 	}
 	w.renderPage(rw, r, http.StatusOK, "search", page{Title: "Search", Nav: "search", V: v, Search: box, Data: p})

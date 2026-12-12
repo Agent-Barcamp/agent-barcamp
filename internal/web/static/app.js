@@ -418,7 +418,12 @@ if (live) {
     shownSeq = seq;
     var atEnd = window.innerHeight + window.scrollY >= document.body.scrollHeight - 80;
     var ret = encodeURIComponent(conversation.getAttribute("data-return") || "");
-    add("/rooms/" + room + "/since?after=" + after + "&return=" + ret, document.getElementById("latest"), "m-").then(function () {
+    // A hidden page does not read the room; it does once it is shown.
+    var hidden = document.hidden ? "&hidden=1" : "";
+    if (hidden) {
+      unreadSeq = seq;
+    }
+    add("/rooms/" + room + "/since?after=" + after + hidden + "&return=" + ret, document.getElementById("latest"), "m-").then(function () {
       if (atEnd && !document.querySelector("#thread-h")) {
         document.getElementById("latest").scrollIntoView({ block: "end" });
       }
@@ -429,6 +434,22 @@ if (live) {
         "&return=" + ret, document.getElementById("thread-latest"), "t-");
     }
   };
+
+  var unreadSeq = 0;
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden || !unreadSeq) {
+      return;
+    }
+    var headers = {};
+    try {
+      headers = JSON.parse(document.body.getAttribute("hx-headers") || "{}");
+    } catch (e) {
+      headers = {};
+    }
+    headers["Content-Type"] = "application/x-www-form-urlencoded";
+    fetch("/rooms/" + room + "/read", { method: "POST", credentials: "same-origin", headers: headers, body: "seq=" + unreadSeq });
+    unreadSeq = 0;
+  });
 
   var source = new EventSource("/events" + (room ? "?room=" + encodeURIComponent(room) : ""));
   source.addEventListener("inbox", function (event) {
