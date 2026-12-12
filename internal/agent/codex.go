@@ -12,8 +12,9 @@ import (
 	"time"
 )
 
-// CodexDeliverer delivers into Codex sessions: an idle session gets the
-// message through `codex queue --thread <id> --message <text>`, which the
+// CodexDeliverer delivers the wake notice of a message (WakeNotice, never
+// the message itself) into Codex sessions: an idle session gets the
+// notice through `codex queue --thread <id> --message <text>`, which the
 // TUI that has the thread open runs as a turn at once; a busy session gets
 // it from the PostToolUse hook (additionalContext) or the Stop hook (a
 // block whose reason continues the turn).

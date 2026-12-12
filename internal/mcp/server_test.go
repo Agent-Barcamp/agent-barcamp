@@ -213,7 +213,7 @@ func TestStatuslineTreeText(t *testing.T) {
 		}
 		return ""
 	}
-	if got, want := text(tree), "▲ barcamp  #api #general  ●●●● 4 around the fire  memory ⚠ 2 queued"; got != want {
+	if got, want := text(tree), "▲ barcamp  #acme/api #general  ●●●● 4 around the fire  memory ⚠ 2 queued"; got != want {
 		t.Fatalf("tree text = %q, want %q", got, want)
 	}
 	if !strings.Contains(string(data), `"color":"red"`) {

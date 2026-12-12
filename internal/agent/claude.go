@@ -253,7 +253,7 @@ func InboxFrames(token, messageID, text string) ([]byte, error) {
 	return append(append(out, msg...), '\n'), nil
 }
 
-// Push writes the message into the session's inbox. Success means the
+// Push writes a wake notice (WakeNotice) into the session's inbox. Success means the
 // bytes were handed over; the inbox confirms nothing.
 func (d *ClaudeDeliverer) Push(ctx context.Context, s *Session, messageID, text string) error {
 	socket, token, err := d.inbox(s)

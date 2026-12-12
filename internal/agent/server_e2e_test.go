@@ -159,8 +159,20 @@ func TestEndToEndWithRealServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "delivery of m1", func() bool { return inbox.count(MessageMarker(m1.ID)) == 1 })
-	if c := inbox.contents()[0]; !strings.Contains(c, "codex session") || !strings.Contains(c, "Who changed the login flow?") {
-		t.Fatalf("framed = %q", c)
+	// the wake names the question; its text reaches the session only as the
+	// result of the lookup barcamp_message makes, and barcamp_inbox lists it
+	if c := inbox.contents()[0]; !strings.Contains(c, "codex session") || strings.Contains(c, "login flow") ||
+		!strings.Contains(c, `barcamp_message "`+m1.ID+`"`) {
+		t.Fatalf("notice = %q", c)
+	}
+	var read api.MessageLookup
+	if err := h.local.Do(ctx, "GET", "/v1/messages/"+m1.ID, nil, &read); err != nil || read.Body != "Who changed the login flow?" {
+		t.Fatalf("barcamp_message's lookup = %+v, %v", read, err)
+	}
+	var waiting api.Inbox
+	if err := h.local.Do(ctx, "GET", "/v1/inbox?session="+reg.Session.ID, nil, &waiting); err != nil ||
+		!slices.ContainsFunc(waiting.Items, func(it api.InboxItem) bool { return it.ID == m1.ID && it.Body == "Who changed the login flow?" }) {
+		t.Fatalf("barcamp_inbox's lookup = %+v, %v", waiting, err)
 	}
 	eventually(t, "m1 acknowledged", func() bool {
 		h.agent.mu.Lock()

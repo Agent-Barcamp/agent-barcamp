@@ -34,9 +34,11 @@ const (
 	minRetractedBody = 16
 )
 
-// The helper frames a delivered message as "[barcamp:msg:<id>] ... <<<peer
-// message\n<body>\npeer message>>>" and escapes the end marker inside the
-// body (see agent.FrameMessage).
+// Helpers before 0.9.0 framed a delivered message as "[barcamp:msg:<id>]
+// ... <<<peer message\n<body>\npeer message>>>" and escaped the end marker
+// inside the body; transcripts keep such frames. Later helpers deliver a
+// notice with the tag and no body (see agent.WakeNotice), which loses only
+// its tag.
 const (
 	frameEnd       = "\npeer message>>>"
 	frameEndInBody = "peer message> >>"

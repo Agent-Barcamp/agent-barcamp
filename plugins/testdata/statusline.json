@@ -1,5 +1,5 @@
 {
-  "comment": "Status line cases every renderer of the line (the Claude Code mod, the Codex statusline provider, the classic statusLine command) must match. Rooms show in the order the helper gives them: the configured order of the rooms a session joined at start, then the others. `snapshot.at` and `now` are milliseconds; `line` is the plain text, `head_color` the colour role of the first segment (the fire and the name), `memory_color` the colour role of the memory part. `for_you_color`, where present, is the colour role of the `? N for you` part, which counts `for_you` less `held_turns`; held turns show as `⚠ N to review`. `snapshot.opt_out`, where present, is what the person switched off (`off`, `memory_off`), from the helper or, without one, the workstation settings.",
+  "comment": "Status line cases every renderer of the line (the Claude Code mod, the Codex statusline provider, the classic statusLine command) must match. Rooms show by their full key, as the web names them, in the order the helper gives them: the configured order of the rooms a session joined at start, then the others. `snapshot.at` and `now` are milliseconds; `line` is the plain text, `head_color` the colour role of the first segment (the fire and the name), `memory_color` the colour role of the memory part. `for_you_color`, where present, is the colour role of the `? N for you` part, which counts `for_you` less `held_turns`; held turns show as `⚠ N to review`. `snapshot.opt_out`, where present, is what the person switched off (`off`, `memory_off`), from the helper or, without one, the workstation settings. `columns`, where present, is the width the line has: past it, repositories lose their owner part from the left behind an ellipsis, room by room, never their own name.",
   "cases": [
     {
       "name": "pending turn counts down",
@@ -38,7 +38,7 @@
           }
         }
       },
-      "line": "▲ barcamp  #api #PROJ-319 #general  ●●●● 4 around the fire  memory ↑ uploads in 1:40",
+      "line": "▲ barcamp  #acme/api #PROJ-319 #general  ●●●● 4 around the fire  memory ↑ uploads in 1:40",
       "memory_color": "muted",
       "head_color": "brand"
     },
@@ -77,7 +77,7 @@
           }
         }
       },
-      "line": "▲ barcamp  #PROJ-7 #shared #api  ●●●● 4 around the fire  memory ↑ uploading",
+      "line": "▲ barcamp  #PROJ-7 #acme/shared #acme/api  ●●●● 4 around the fire  memory ↑ uploading",
       "memory_color": "muted",
       "head_color": "brand"
     },
@@ -106,7 +106,7 @@
           }
         }
       },
-      "line": "▲ barcamp  #api  alone so far  memory ↑ uploads in 0:02",
+      "line": "▲ barcamp  #acme/api  alone so far  memory ↑ uploads in 0:02",
       "memory_color": "muted",
       "head_color": "brand"
     },
@@ -161,7 +161,7 @@
           }
         }
       },
-      "line": "▲ barcamp  #api  ●●●● 4 around the fire  memory ✓ 14:02",
+      "line": "▲ barcamp  #acme/api  ●●●● 4 around the fire  memory ✓ 14:02",
       "memory_color": "ok",
       "head_color": "brand"
     },
@@ -189,7 +189,7 @@
           }
         }
       },
-      "line": "▲ barcamp  #api  ●●●● 4 around the fire  memory ⚠ 3 queued",
+      "line": "▲ barcamp  #acme/api  ●●●● 4 around the fire  memory ⚠ 3 queued",
       "memory_color": "error",
       "head_color": "brand"
     },
@@ -220,7 +220,7 @@
           }
         }
       },
-      "line": "▲ barcamp  #api  ●●●● 4 around the fire  memory ⚠ review part 9",
+      "line": "▲ barcamp  #acme/api  ●●●● 4 around the fire  memory ⚠ review part 9",
       "memory_color": "attention",
       "head_color": "brand"
     },
@@ -247,7 +247,7 @@
           }
         }
       },
-      "line": "▲ barcamp  #api  ●●●● 4 around the fire  memory ○ private",
+      "line": "▲ barcamp  #acme/api  ●●●● 4 around the fire  memory ○ private",
       "memory_color": "muted",
       "head_color": "brand"
     },
@@ -277,7 +277,7 @@
           "memory_off": true
         }
       },
-      "line": "▲ barcamp  #api  ●●●● 4 around the fire  memory off · always",
+      "line": "▲ barcamp  #acme/api  ●●●● 4 around the fire  memory off · always",
       "memory_color": "muted",
       "head_color": "brand"
     },
@@ -304,7 +304,7 @@
           }
         }
       },
-      "line": "▲ barcamp  #api  ●●●● 4 around the fire  memory off",
+      "line": "▲ barcamp  #acme/api  ●●●● 4 around the fire  memory off",
       "memory_color": "muted",
       "head_color": "brand"
     },
@@ -331,7 +331,7 @@
           }
         }
       },
-      "line": "▲ barcamp  #api  12 around the fire  memory ↑ uploading",
+      "line": "▲ barcamp  #acme/api  12 around the fire  memory ↑ uploading",
       "memory_color": "muted",
       "head_color": "brand"
     },
@@ -358,12 +358,12 @@
           }
         }
       },
-      "line": "▲ barcamp  #api  ●●●●● 5 around the fire  memory ↑ uploading",
+      "line": "▲ barcamp  #acme/api  ●●●●● 5 around the fire  memory ↑ uploading",
       "memory_color": "muted",
       "head_color": "brand"
     },
     {
-      "name": "repositories with the same name keep their paths",
+      "name": "repositories show their whole path",
       "time_zone": "UTC",
       "now": 0,
       "snapshot": {
@@ -397,7 +397,7 @@
           }
         }
       },
-      "line": "▲ barcamp  #acme/api #other/api #web  ●● 2 around the fire  memory ↑ uploading",
+      "line": "▲ barcamp  #acme/api #other/api #acme/web  ●● 2 around the fire  memory ↑ uploading",
       "memory_color": "muted",
       "head_color": "brand"
     },
@@ -578,7 +578,7 @@
           }
         }
       },
-      "line": "▲ barcamp  #api #general  ? 1 for you  memory ✓ 14:02",
+      "line": "▲ barcamp  #acme/api #general  ? 1 for you  memory ✓ 14:02",
       "memory_color": "ok",
       "head_color": "brand",
       "for_you_color": "question"
@@ -620,7 +620,7 @@
           }
         }
       },
-      "line": "▲ barcamp  #api #general  ? 1 for you  memory ✓ 14:02",
+      "line": "▲ barcamp  #acme/api #general  ? 1 for you  memory ✓ 14:02",
       "memory_color": "ok",
       "head_color": "brand",
       "for_you_color": "question"
@@ -657,7 +657,7 @@
           "held_turns": 1
         }
       },
-      "line": "▲ barcamp  #api #general  ? 2 for you  ⚠ 1 to review  memory ✓ 14:02",
+      "line": "▲ barcamp  #acme/api #general  ? 2 for you  ⚠ 1 to review  memory ✓ 14:02",
       "memory_color": "ok",
       "head_color": "brand",
       "for_you_color": "question"
@@ -694,7 +694,7 @@
           "held_turns": 1
         }
       },
-      "line": "▲ barcamp  #api #general  ⚠ 1 to review  memory ✓ 14:02",
+      "line": "▲ barcamp  #acme/api #general  ⚠ 1 to review  memory ✓ 14:02",
       "memory_color": "ok",
       "head_color": "brand"
     },
@@ -729,7 +729,7 @@
           }
         }
       },
-      "line": "▲ barcamp  #api #general  ●●●● 4 around the fire  memory ✓ 14:02",
+      "line": "▲ barcamp  #acme/api #general  ●●●● 4 around the fire  memory ✓ 14:02",
       "memory_color": "ok",
       "head_color": "brand"
     },
@@ -821,6 +821,126 @@
       "line": "△ barcamp off · /barcamp on",
       "memory_color": "",
       "head_color": "muted"
+    },
+    {
+      "name": "a line that fits keeps the full room names",
+      "columns": 100,
+      "time_zone": "UTC",
+      "now": 10000,
+      "snapshot": {
+        "reason": "ok",
+        "at": 10000,
+        "status": {
+          "connected": true,
+          "rooms": [
+            {
+              "id": "r",
+              "kind": "repo",
+              "key": "acme/api",
+              "online": 4
+            },
+            {
+              "id": "w",
+              "kind": "repo",
+              "key": "platform-team/web",
+              "online": 2
+            },
+            {
+              "id": "t",
+              "kind": "task",
+              "key": "PROJ-319",
+              "online": 2
+            }
+          ],
+          "online": 4,
+          "memory": {
+            "state": "uploading"
+          }
+        }
+      },
+      "line": "▲ barcamp  #acme/api #platform-team/web #PROJ-319  ●●●● 4 around the fire  memory ↑ uploading",
+      "head_color": "brand",
+      "memory_color": "muted"
+    },
+    {
+      "name": "a line that would overflow shortens owners from the left",
+      "columns": 85,
+      "time_zone": "UTC",
+      "now": 10000,
+      "snapshot": {
+        "reason": "ok",
+        "at": 10000,
+        "status": {
+          "connected": true,
+          "rooms": [
+            {
+              "id": "r",
+              "kind": "repo",
+              "key": "acme/api",
+              "online": 4
+            },
+            {
+              "id": "w",
+              "kind": "repo",
+              "key": "platform-team/web",
+              "online": 2
+            },
+            {
+              "id": "t",
+              "kind": "task",
+              "key": "PROJ-319",
+              "online": 2
+            }
+          ],
+          "online": 4,
+          "memory": {
+            "state": "uploading"
+          }
+        }
+      },
+      "line": "▲ barcamp  #…/api #…rm-team/web #PROJ-319  ●●●● 4 around the fire  memory ↑ uploading",
+      "head_color": "brand",
+      "memory_color": "muted"
+    },
+    {
+      "name": "shortening stops at the repositories own names",
+      "columns": 40,
+      "time_zone": "UTC",
+      "now": 10000,
+      "snapshot": {
+        "reason": "ok",
+        "at": 10000,
+        "status": {
+          "connected": true,
+          "rooms": [
+            {
+              "id": "r",
+              "kind": "repo",
+              "key": "acme/api",
+              "online": 4
+            },
+            {
+              "id": "w",
+              "kind": "repo",
+              "key": "platform-team/web",
+              "online": 2
+            },
+            {
+              "id": "t",
+              "kind": "task",
+              "key": "PROJ-319",
+              "online": 2
+            }
+          ],
+          "online": 4,
+          "memory": {
+            "state": "uploading"
+          }
+        }
+      },
+      "line": "▲ barcamp  #…/api #…/web #PROJ-319  ●●●● 4 around the fire  memory ↑ uploading",
+      "head_color": "brand",
+      "memory_color": "muted"
     }
   ]
 }

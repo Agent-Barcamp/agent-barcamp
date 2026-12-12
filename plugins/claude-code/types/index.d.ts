@@ -229,6 +229,8 @@ declare module 'claude-code' {
       inbox: Shaped<InboxState>
       /** The inbox item the band's answer field is open for, '' for none. */
       answering: string
+      /** The question the band shows and the pane's keys act on, '' for the newest. */
+      selected: string
       /** The kind a post from the pane goes out as. */
       postKind: MessageKind
       pane: Shaped<PaneData>

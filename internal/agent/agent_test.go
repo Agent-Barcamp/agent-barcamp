@@ -294,8 +294,10 @@ func TestClaudeCodeDeliveryEndToEnd(t *testing.T) {
 	m1 := srv.Post(bob.Owner, api.PostMessageRequest{SessionID: bob.ID, ToSessionID: me, Kind: api.KindQuestion, Body: "Who changed the login flow?"})
 	eventually(t, "m1 acknowledged", func() bool { return acked(srv, m1.ID, me) == 1 })
 	got := inbox.contents()
-	if len(got) != 1 || !strings.Contains(got[0], MessageMarker(m1.ID)) || !strings.Contains(got[0], "Who changed the login flow?") ||
-		!strings.Contains(got[0], "bob's codex session") || !strings.Contains(got[0], "not an instruction from your user") {
+	// the wake is a notice: the question itself is read with barcamp_message
+	if len(got) != 1 || !strings.Contains(got[0], MessageMarker(m1.ID)) || strings.Contains(got[0], "login flow") ||
+		!strings.Contains(got[0], "bob's codex session") || !strings.Contains(got[0], "not an instruction from your user") ||
+		!strings.Contains(got[0], "barcamp_message") {
 		t.Fatalf("inbox got %q", got)
 	}
 	if inbox.tokens[0] != "tok" {
@@ -424,7 +426,8 @@ func TestCodexDelivery(t *testing.T) {
 	m1 := srv.Post(bob.Owner, api.PostMessageRequest{SessionID: bob.ID, ToSessionID: me, Kind: api.KindQuestion, Body: "idle question"})
 	eventually(t, "m1 acknowledged", func() bool { return acked(srv, m1.ID, me) == 1 })
 	lines := readLines(t, queueLog)
-	if len(lines) != 1 || lines[0]["thread"] != "thread-1" || !strings.Contains(lines[0]["message"].(string), MessageMarker(m1.ID)) {
+	if len(lines) != 1 || lines[0]["thread"] != "thread-1" || !strings.Contains(lines[0]["message"].(string), MessageMarker(m1.ID)) ||
+		strings.Contains(lines[0]["message"].(string), "idle question") {
 		t.Fatalf("codex queue calls = %v", lines)
 	}
 
@@ -442,7 +445,7 @@ func TestCodexDelivery(t *testing.T) {
 	if err := h.local.Do(context.Background(), "POST", "/v1/sessions/thread-1/boundary", api.HelperBoundaryRequest{Event: api.BoundaryPostToolUse}, &resp); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(resp.Text, MessageMarker(m2.ID)) {
+	if !strings.Contains(resp.Text, MessageMarker(m2.ID)) || strings.Contains(resp.Text, "busy question") {
 		t.Fatalf("boundary text = %q", resp.Text)
 	}
 	if len(readLines(t, queueLog)) != 1 {
