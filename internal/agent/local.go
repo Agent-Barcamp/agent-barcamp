@@ -84,13 +84,19 @@ func (l *Local) Alive(ctx context.Context) bool {
 	return l.Do(ctx, http.MethodGet, "/v1/status", nil, nil) == nil
 }
 
-// EnsureRunning returns a client of the helper, starting `<exe> agent`
-// detached when the socket does not answer, and waiting up to wait for it.
+// EnsureRunning returns a client of a helper of this release or a newer
+// one: it starts `<exe> agent` detached when the socket does not answer,
+// first stopping a helper of an older release, and waits up to wait for
+// it.
 func EnsureRunning(ctx context.Context, paths Paths, exe string, wait time.Duration) (*Local, error) {
-	l := Dial(paths.Socket)
-	if l.Alive(ctx) {
-		return l, nil
-	}
+	return ensureRunning(ctx, paths, ensureOptions{version: Version, wait: wait, start: func() (<-chan struct{}, error) {
+		return spawnHelper(paths, exe)
+	}})
+}
+
+// spawnHelper starts `<exe> agent` detached, logging to agent.log; the
+// channel closes when it exits.
+func spawnHelper(paths Paths, exe string) (<-chan struct{}, error) {
 	if exe == "" {
 		var err error
 		if exe, err = os.Executable(); err != nil {
@@ -114,19 +120,9 @@ func EnsureRunning(ctx context.Context, paths Paths, exe string, wait time.Durat
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	go func() { _ = cmd.Wait() }()
-	deadline := time.Now().Add(wait)
-	for time.Now().Before(deadline) {
-		if l.Alive(ctx) {
-			return l, nil
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
-	return nil, fmt.Errorf("the helper did not start within %s; see %s", wait, logFile.Name())
+	exited := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(exited) }()
+	return exited, nil
 }
 
 func withoutEnv(env []string, names ...string) []string {

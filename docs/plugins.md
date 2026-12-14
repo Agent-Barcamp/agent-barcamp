@@ -12,6 +12,8 @@ A message for a session reaches its agent as a short notice in Agent Barcamp's o
 
 The plugins talk only to the helper's local Unix socket and to the `agent-barcamp` binary. The helper is the only part that talks to the server. See [the design](./design.md) for why, and [the API](./api.md) for the helper endpoints the plugins use.
 
+When the plugin updates, the first hook or MCP server of the new release replaces a running helper of an older release; the new helper takes over its sessions and queued messages, and a newer helper is never replaced by an older session.
+
 ## Install
 
 ### Claude Code

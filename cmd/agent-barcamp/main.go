@@ -40,6 +40,8 @@ commands:
 var version = "dev"
 
 func main() {
+	// the helper reports it, and a newer release replaces an older helper
+	agent.Version = version
 	os.Exit(run(os.Args[1:]))
 }
 

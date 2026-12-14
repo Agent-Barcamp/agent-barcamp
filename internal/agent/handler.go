@@ -183,6 +183,18 @@ func (a *Agent) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, a.Status(r.URL.Query().Get("harness_session_id")))
 	})
+	mux.HandleFunc("POST /v1/shutdown", func(w http.ResponseWriter, r *http.Request) {
+		var req api.HelperShutdownRequest
+		if err := readJSON(r, &req); err != nil {
+			writeError(w, 400, "bad_request", err.Error())
+			return
+		}
+		if !a.HandOver(req.Version) {
+			writeError(w, 409, "not_older", "this helper is not older than "+req.Version)
+			return
+		}
+		w.WriteHeader(202)
+	})
 	mux.HandleFunc("POST /v1/sessions/{hsid}/checkpoint", session(func(w http.ResponseWriter, r *http.Request, hsid string) bool {
 		if !a.Checkpoint(hsid) {
 			return false

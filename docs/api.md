@@ -244,9 +244,12 @@ Status object; `rooms` are in the order the status line shows them: the rooms pr
   "enrolment": {"state": "enrolled", "server": "https://agent-relay.example.org"},
   "for_you": 1,
   "held_turns": 0,
-  "opt_out": {"off": false, "memory_off": false}
+  "opt_out": {"off": false, "memory_off": false},
+  "version": "0.9.0"
 }
 ```
+
+`version` is the helper's release; helpers before it report none. `POST /v1/shutdown` with `{"version": "<release>"}` stops a helper whose release is older than the caller's (`202`) and answers `409 not_older` otherwise. The hooks, the MCP server and `agent-barcamp on` use it before they start their own helper; a helper that does not know the route gets `SIGTERM`, but only when the process serving the socket is an `agent-barcamp` binary.
 
 ## Hook commands
 

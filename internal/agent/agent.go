@@ -91,6 +91,8 @@ type Config struct {
 	OpenBrowser func(string) error
 	// Log receives the helper's log; nil discards it.
 	Log io.Writer
+	// Version is the release the helper reports; default Version.
+	Version string
 }
 
 // Session is one harness session the helper serves.
@@ -175,7 +177,8 @@ type Agent struct {
 	deliverers map[api.Harness]Deliverer
 
 	mu         sync.Mutex
-	ctx        context.Context // Run's, for work that outlives a request
+	ctx        context.Context    // Run's, for work that outlives a request
+	stop       context.CancelFunc // ends Run, for a handover to a newer release
 	cred       *Credential
 	srv        *client.Client
 	enrol      enrolment
@@ -238,6 +241,9 @@ func New(cfg Config) (*Agent, error) {
 	}
 	if cfg.Log == nil {
 		cfg.Log = io.Discard
+	}
+	if cfg.Version == "" {
+		cfg.Version = Version
 	}
 	deliverers := map[api.Harness]Deliverer{
 		api.HarnessClaudeCode: &ClaudeDeliverer{},
@@ -382,7 +388,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	a.mu.Lock()
-	a.ctx = ctx
+	a.ctx, a.stop = ctx, cancel
 	a.mu.Unlock()
 	httpServer := &http.Server{Handler: a.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	var wg sync.WaitGroup
@@ -1353,7 +1359,7 @@ func (a *Agent) Status(hsid string) HelperStatus {
 		p := a.prefs
 		st.Preferences = &p
 	}
-	return HelperStatus{Status: st, OptOut: a.optOutLocked()}
+	return HelperStatus{Status: st, OptOut: a.optOutLocked(), Version: a.cfg.Version}
 }
 
 func (a *Agent) status(hsid string) api.Status {

@@ -134,9 +134,11 @@ func (a *Agent) refreshPreferences(ctx context.Context, c *client.Client) {
 	a.mu.Unlock()
 }
 
-// HelperStatus is GET /v1/status: the status object and what is switched
-// off.
+// HelperStatus is GET /v1/status: the status object, what is switched
+// off and the helper's release.
 type HelperStatus struct {
 	api.Status
 	OptOut OptOut `json:"opt_out"`
+	// Version is the helper's release; helpers before it report none.
+	Version string `json:"version,omitempty"`
 }

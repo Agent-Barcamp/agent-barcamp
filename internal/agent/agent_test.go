@@ -24,6 +24,10 @@ func TestMain(m *testing.M) {
 	if filepath.Base(os.Args[0]) == "codex" {
 		os.Exit(fakeCodex(os.Args[1:]))
 	}
+	// and as a helper of a release without a version or a shutdown route
+	if filepath.Base(os.Args[0]) == "agent-barcamp" {
+		os.Exit(fakeOldHelper(os.Args[1:]))
+	}
 	os.Exit(m.Run())
 }
 
@@ -212,6 +216,26 @@ func startHelper(t *testing.T, srv *fake.Server, mod func(*Config)) *testHelper 
 func startHelperAt(t *testing.T, srv *fake.Server, paths Paths, mod func(*Config)) *testHelper {
 	t.Helper()
 	dir := filepath.Dir(paths.Socket)
+	cfg := testConfig(paths)
+	if mod != nil {
+		mod(&cfg)
+	}
+	a, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	h := &testHelper{srv: srv, agent: a, paths: paths, dir: dir, cancel: cancel, done: make(chan error, 1)}
+	go func() { h.done <- a.Run(ctx) }()
+	h.local = Dial(paths.Socket)
+	eventually(t, "the helper socket", func() bool { return h.local.Alive(context.Background()) })
+	t.Cleanup(h.stop)
+	return h
+}
+
+// testConfig is a helper's configuration on paths with short test timings.
+func testConfig(paths Paths) Config {
+	dir := filepath.Dir(paths.Socket)
 	cfg := Config{
 		Paths:            paths,
 		Tick:             10 * time.Millisecond,
@@ -229,20 +253,7 @@ func startHelperAt(t *testing.T, srv *fake.Server, paths Paths, mod func(*Config
 	if testing.Verbose() {
 		cfg.Log = os.Stderr
 	}
-	if mod != nil {
-		mod(&cfg)
-	}
-	a, err := New(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	h := &testHelper{srv: srv, agent: a, paths: paths, dir: dir, cancel: cancel, done: make(chan error, 1)}
-	go func() { h.done <- a.Run(ctx) }()
-	h.local = Dial(paths.Socket)
-	eventually(t, "the helper socket", func() bool { return h.local.Alive(context.Background()) })
-	t.Cleanup(h.stop)
-	return h
+	return cfg
 }
 
 func (h *testHelper) stop() {
