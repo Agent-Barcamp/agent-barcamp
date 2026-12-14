@@ -26,6 +26,12 @@ type HelperPrivateRequest struct {
 	Private bool `json:"private"`
 }
 
+// HelperShutdownRequest asks an older helper to hand over to the caller's
+// release (POST /v1/shutdown).
+type HelperShutdownRequest struct {
+	Version string `json:"version"`
+}
+
 // HelperStateRequest reports a session's state from a hook
 // (POST /v1/sessions/{harness_session_id}/state).
 type HelperStateRequest struct {
