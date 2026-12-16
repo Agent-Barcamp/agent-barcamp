@@ -423,3 +423,65 @@ export function paneHeader(snapshot: Snapshot, roomId: string): Segment[] {
 export function plain(segments: readonly Segment[]): string {
   return segments.map(segment => segment.text).join('')
 }
+
+/**
+ * The tag that starts a wake notice in the transcript (internal/agent/framing.go):
+ * the message it is about, and whether it is the notice of its retraction.
+ */
+export function noticeTag(text: string): { id: string; isRetraction: boolean } | undefined {
+  const match = /^\s*\[barcamp:(msg|retract):([A-Za-z0-9._-]+)\]/.exec(text)
+  if (match === null || match[2] === undefined) return undefined
+  return { id: match[2], isRetraction: match[1] === 'retract' }
+}
+
+/** Terminal escape sequences: CSI, OSC (links, titles) and the two-character ones. */
+const ESCAPES = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|\u001b[^\n]?/g
+/** Control, format and private-use characters, and lone surrogates. */
+const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}]/gu
+
+/**
+ * Untrusted text as lines to draw and nothing else: escape sequences and
+ * control and format characters (bidirectional overrides included) gone,
+ * tabs as two spaces, blank lines at either end dropped.
+ */
+export function displayLines(text: string): string[] {
+  const lines = text
+    .replace(ESCAPES, '')
+    .replace(/\r\n?|[\u2028\u2029]/g, '\n')
+    .replace(/\t/g, '  ')
+    .split('\n')
+    .map(line => line.replace(UNPRINTABLE, '').trimEnd())
+  while (lines.length > 0 && lines[0] === '') lines.shift()
+  while (lines.length > 0 && lines.at(-1) === '') lines.pop()
+  return lines
+}
+
+/** Untrusted text as one line of at most `max` characters. */
+export function displayLine(text: string, max = 80): string {
+  const line = displayLines(text).join(' ').replace(/\s+/g, ' ').trim()
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line
+}
+
+/**
+ * The head of `lines` within `maxLines` lines and `maxChars` characters: a
+ * line the characters run out in is cut with `…`, and `more` counts the
+ * lines left out.
+ */
+export function headLines(
+  lines: readonly string[],
+  maxLines: number,
+  maxChars: number,
+): { lines: string[]; more: number; isCut: boolean } {
+  const head: string[] = []
+  let room = maxChars
+  for (const line of lines) {
+    if (head.length === maxLines || room <= 0) break
+    if (line.length > room) {
+      head.push(`${line.slice(0, room)}…`)
+      return { lines: head, more: lines.length - head.length, isCut: true }
+    }
+    head.push(line)
+    room -= line.length
+  }
+  return { lines: head, more: lines.length - head.length, isCut: head.length < lines.length }
+}
