@@ -93,15 +93,6 @@ type Cursor struct {
 	CustomTitle string `json:"custom_title,omitempty"`
 }
 
-// SessionTitle returns the session's title: the one the person chose, else
-// the latest generated one.
-func (c Cursor) SessionTitle() string {
-	if c.CustomTitle != "" {
-		return c.CustomTitle
-	}
-	return c.Title
-}
-
 // Clone returns a deep copy of the cursor.
 func (c Cursor) Clone() Cursor {
 	out := Cursor{Ordinal: c.Ordinal, Seen: maps.Clone(c.Seen), Title: c.Title, CustomTitle: c.CustomTitle, Cwd: c.Cwd}

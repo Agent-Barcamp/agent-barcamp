@@ -31,36 +31,36 @@ func TestReadClaudeEditedPathsAndTitle(t *testing.T) {
 	if !slices.Equal(paths, []string{"/w/app/login.go", "/w/app/new.go", "/w/app/n.ipynb"}) {
 		t.Fatalf("paths %v", paths)
 	}
-	if got := cur.SessionTitle(); got != "Neutral title one" {
+	if got := cur.Title; got != "Neutral title one" {
 		t.Fatalf("title %q", got)
 	}
-	read := func(records ...any) string {
+	read := func(records ...any) Cursor {
 		t.Helper()
 		writeLines(t, path, true, records...)
 		if _, err := ReadClaude(path, &cur, Options{}); err != nil {
 			t.Fatal(err)
 		}
-		return cur.SessionTitle()
+		return cur
 	}
 	// The latest generated title wins.
-	if got := read(map[string]any{"type": "ai-title", "aiTitle": "Neutral title two", "sessionId": "s"}); got != "Neutral title two" {
+	if got := read(map[string]any{"type": "ai-title", "aiTitle": "Neutral title two", "sessionId": "s"}).Title; got != "Neutral title two" {
 		t.Fatalf("later ai-title %q", got)
 	}
-	// A title the person chose wins over generated ones, also later ones.
-	if got := read(map[string]any{"type": "custom-title", "customTitle": "Chosen title", "sessionId": "s"}); got != "Chosen title" {
-		t.Fatalf("custom title %q", got)
+	// A title the person chose is kept apart from generated ones, also later ones.
+	if got := read(map[string]any{"type": "custom-title", "customTitle": "Chosen title", "sessionId": "s"}); got.CustomTitle != "Chosen title" {
+		t.Fatalf("custom title %+v", got)
 	}
-	if got := read(map[string]any{"type": "ai-title", "aiTitle": "Neutral title three", "sessionId": "s"}); got != "Chosen title" {
-		t.Fatalf("ai-title after a custom title %q", got)
+	if got := read(map[string]any{"type": "ai-title", "aiTitle": "Neutral title three", "sessionId": "s"}); got.CustomTitle != "Chosen title" || got.Title != "Neutral title three" {
+		t.Fatalf("ai-title after a custom title %+v", got)
 	}
-	if c := cur.Clone(); c.SessionTitle() != "Chosen title" {
-		t.Fatalf("copied title %q", c.SessionTitle())
+	if c := cur.Clone(); c.CustomTitle != "Chosen title" || c.Title != "Neutral title three" {
+		t.Fatalf("copied titles %+v", c)
 	}
 	// A subagent's file never sets the session's title.
 	writeLines(t, filepath.Join(dir, "s", "subagents", "agent-x.jsonl"), false,
 		map[string]any{"type": "custom-title", "customTitle": "Subagent title", "sessionId": "x"})
-	if got := read(); got != "Chosen title" {
-		t.Fatalf("subagent title %q", got)
+	if got := read(); got.CustomTitle != "Chosen title" {
+		t.Fatalf("subagent title %+v", got)
 	}
 }
 
@@ -68,8 +68,8 @@ func TestReadClaudeOlderSummaryTitle(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "s.jsonl")
 	writeLines(t, path, false, map[string]any{"type": "summary", "summary": "Neutral summary", "leafUuid": "u1"})
 	var cur Cursor
-	if _, err := ReadClaude(path, &cur, Options{}); err != nil || cur.SessionTitle() != "Neutral summary" {
-		t.Fatalf("summary title %q %v", cur.SessionTitle(), err)
+	if _, err := ReadClaude(path, &cur, Options{}); err != nil || cur.Title != "Neutral summary" {
+		t.Fatalf("summary title %q %v", cur.Title, err)
 	}
 }
 

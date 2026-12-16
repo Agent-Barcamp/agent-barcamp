@@ -275,7 +275,7 @@ func TestEvaluateSources(t *testing.T) {
 	}
 
 	// The harness's title wins over the prompt.
-	in.Title = "Login rework"
+	in.Titles.Generated = "Login rework"
 	if v := api.AttributeValue(evaluateAttributes(ctx, c, in, newSlowCache()), "working_on"); v != "Login rework" {
 		t.Errorf("working_on with a title = %q", v)
 	}
@@ -357,28 +357,120 @@ func roomRefs(refs []api.RoomRef) string {
 	return strings.Join(out, ",")
 }
 
+// What a session works on: the person's /rename, else what the agent set,
+// else the harness's generated title, else the latest prompt; the ticket of
+// the task room rule goes in front unless the text names it.
+func TestWorkingOnPrecedenceAndTicket(t *testing.T) {
+	ticket := src(api.SourceBranchRegex)
+	ticket.Pattern = `[A-Z][A-Z0-9]+-\d+`
+	capped := spec("working_on", src(api.SourceWorkingOn))
+	capped.MaxLength = 30
+	c := sessionConfig{
+		attributes: []localAttribute{capped, spec("ticket", ticket)},
+		rules:      []api.RoomRule{{Kind: api.RoomTask, Attribute: "ticket"}},
+	}
+	value := func(c sessionConfig, in sourceInput) string {
+		return api.AttributeValue(evaluateAttributes(context.Background(), c, in, newSlowCache()), "working_on")
+	}
+	in := sourceInput{Branch: "main", LastPrompt: "fix the login"}
+	for _, step := range []struct {
+		change func(*sourceInput)
+		want   string
+	}{
+		{func(*sourceInput) {}, "fix the login"},
+		{func(in *sourceInput) { in.Titles.Generated = "Login form" }, "Login form"},
+		{func(in *sourceInput) { in.Titles.Agent = "CA rotation" }, "CA rotation"},
+		{func(in *sourceInput) { in.Titles.Custom = "My rename" }, "My rename"},
+		{func(in *sourceInput) { in.Titles.Custom = ""; in.Branch = "feat/PROJ-801-ca" }, "PROJ-801 · CA rotation"},
+		{func(in *sourceInput) { in.Titles.Agent = "PROJ-801: rotate the CA" }, "PROJ-801: rotate the CA"},
+		// the prefix counts towards max_length
+		{func(in *sourceInput) { in.Titles.Agent = "Rotating the Kafka client CA everywhere" }, "PROJ-801 · Rotating the Kafka "},
+	} {
+		step.change(&in)
+		if got := value(c, in); got != step.want {
+			t.Errorf("%+v: working_on = %q, want %q", in, got, step.want)
+		}
+	}
+	// without a task room rule nothing names the ticket
+	c.rules = nil
+	in.Titles.Agent = "CA rotation"
+	if got := value(c, in); got != "CA rotation" {
+		t.Errorf("without a rule: %q", got)
+	}
+	// a private session keeps none of them
+	in.Private = true
+	if got := value(c, in); got != "" {
+		t.Errorf("private: %q", got)
+	}
+}
+
+// When the prompt hook reminds the agent to say what it works on: once per
+// condition, only where a working_on attribute shows it, and never against
+// the person's own name for the session.
+func TestWorkingOnNudge(t *testing.T) {
+	base := nudgeInput{Shown: true, Branch: "feat/PROJ-801-ca"}
+	for _, c := range []struct {
+		name   string
+		change func(*nudgeInput)
+		key    string
+	}{
+		{"no title yet", func(*nudgeInput) {}, "unnamed"},
+		{"a slug for a title", func(n *nudgeInput) { n.Title = "weathering-fox" }, "unnamed"},
+		{"a three-word slug", func(n *nudgeInput) { n.Title = "calm-blue-river" }, "unnamed"},
+		{"an id prefix for a title", func(n *nudgeInput) { n.Title = "a403cff4" }, "unnamed"},
+		{"a real title", func(n *nudgeInput) { n.Title = "Rotate the Kafka client CA" }, ""},
+		{"already reminded", func(n *nudgeInput) { n.Nudged = "unnamed" }, ""},
+		{"the person named it", func(n *nudgeInput) { n.Custom = "my name" }, ""},
+		{"set on this branch", func(n *nudgeInput) { n.Agent, n.AgentBranch = "CA rotation", "feat/PROJ-801-ca" }, ""},
+		{"set on another branch", func(n *nudgeInput) { n.Agent, n.AgentBranch = "CA rotation", "main" }, "branch:feat/PROJ-801-ca"},
+		{"reminded of this branch", func(n *nudgeInput) {
+			n.Agent, n.AgentBranch, n.Nudged = "CA rotation", "main", "branch:feat/PROJ-801-ca"
+		}, ""},
+		{"nothing shows it", func(n *nudgeInput) { n.Shown = false }, ""},
+		{"private", func(n *nudgeInput) { n.Private = true }, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			in := base
+			c.change(&in)
+			key, text := workingOnNudge(in)
+			if key != c.key || (key == "") != (text == "") {
+				t.Fatalf("nudge %q %q, want key %q", key, text, c.key)
+			}
+			if text != "" && (!strings.Contains(text, "barcamp_working_on") || strings.Contains(text, "\n") || len(text) > 200) {
+				t.Fatalf("not one short line naming the tool: %q", text)
+			}
+		})
+	}
+}
+
 // The session's name reached every room member with a prompt the server's
 // scan then held for review (a key in it). Transcript-derived values come
-// only from turns the server took and never from a held turn.
+// only from turns the server took and never from a held turn. What the
+// agent set waits for no upload, but a held turn hides it too, and the
+// person's own name for the session wins over it.
 func TestTranscriptFactsLeaveHeldTurnsOut(t *testing.T) {
 	turn := func(state, preview, path string) *memTurn {
 		return &memTurn{State: state, Preview: preview, Paths: []string{path}}
 	}
+	titles := sessionTitles{Agent: "CA rotation", Generated: "Login form"}
 	for _, tc := range []struct {
-		name                string
-		turns               []*memTurn
-		title, prompt, path string
+		name                     string
+		turns                    []*memTurn
+		titles                   sessionTitles
+		generated, agent, prompt string
+		path                     string
 	}{
-		{"newest turn held for review", []*memTurn{turn(api.TurnUploaded, "fix the login", "a.go"), turn(api.TurnQuarantined, "use the key AKIAFAKE", "b.go")}, "", "fix the login", "a.go"},
-		{"newest turn held by the person", []*memTurn{turn(api.TurnUploaded, "fix the login", "a.go"), turn(api.TurnHeld, "private plan", "b.go")}, "", "fix the login", "a.go"},
-		{"newest turn not uploaded yet", []*memTurn{turn(api.TurnUploaded, "fix the login", "a.go"), turn(api.TurnPending, "use the key AKIAFAKE", "b.go")}, "Login form", "fix the login", "b.go"},
-		{"nothing uploaded yet", []*memTurn{turn(api.TurnPending, "use the key AKIAFAKE", "b.go")}, "", "", "b.go"},
-		{"all uploaded", []*memTurn{turn(api.TurnUploaded, "first", "a.go"), turn(api.TurnUploaded, "second", "b.go")}, "Login form", "second", "b.go"},
+		{"newest turn held for review", []*memTurn{turn(api.TurnUploaded, "fix the login", "a.go"), turn(api.TurnQuarantined, "use the key AKIAFAKE", "b.go")}, titles, "", "", "fix the login", "a.go"},
+		{"newest turn held by the person", []*memTurn{turn(api.TurnUploaded, "fix the login", "a.go"), turn(api.TurnHeld, "private plan", "b.go")}, titles, "", "", "fix the login", "a.go"},
+		{"newest turn not uploaded yet", []*memTurn{turn(api.TurnUploaded, "fix the login", "a.go"), turn(api.TurnPending, "use the key AKIAFAKE", "b.go")}, titles, "Login form", "CA rotation", "fix the login", "b.go"},
+		{"nothing uploaded yet", []*memTurn{turn(api.TurnPending, "use the key AKIAFAKE", "b.go")}, titles, "", "CA rotation", "", "b.go"},
+		{"all uploaded", []*memTurn{turn(api.TurnUploaded, "first", "a.go"), turn(api.TurnUploaded, "second", "b.go")}, titles, "Login form", "CA rotation", "second", "b.go"},
+		{"the person named it", []*memTurn{turn(api.TurnPending, "first", "b.go")}, sessionTitles{Custom: "My name", Agent: "CA rotation"}, "", "", "", "b.go"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			title, prompt, paths := transcriptFacts("Login form", tc.turns)
-			if title != tc.title || prompt != tc.prompt || len(paths) == 0 || paths[0][0] != tc.path {
-				t.Fatalf("title %q prompt %q paths %v", title, prompt, paths)
+			got, prompt, paths := transcriptFacts(tc.titles, tc.turns)
+			if got.Generated != tc.generated || got.Agent != tc.agent || prompt != tc.prompt || len(paths) == 0 || paths[0][0] != tc.path {
+				t.Fatalf("titles %+v prompt %q paths %v", got, prompt, paths)
 			}
 			for _, p := range paths {
 				if p[0] == "b.go" && tc.path != "b.go" {

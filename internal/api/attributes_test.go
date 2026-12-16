@@ -26,6 +26,35 @@ func TestSessionName(t *testing.T) {
 	}
 }
 
+func TestCleanWorkingOn(t *testing.T) {
+	for in, want := range map[string]string{
+		"  Rotating the\nclient CA\u0007  ": "Rotating the client CA",
+		"\u202eevil\u200b text\x1b[31m":     "evil text [31m",
+		"":                                  "",
+		" \n\t ":                            "",
+		strings.Repeat("ä", MaxWorkingOn+5): strings.Repeat("ä", MaxWorkingOn),
+		"Kafka client CA " + strings.Repeat("x", 90): "Kafka client CA " + strings.Repeat("x", MaxWorkingOn-16),
+	} {
+		if got := CleanWorkingOn(in); got != want {
+			t.Errorf("CleanWorkingOn(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestWithTicket(t *testing.T) {
+	for _, c := range []struct{ ticket, name, want string }{
+		{"PROJ-801", "Kafka client CA rotation", "PROJ-801 · Kafka client CA rotation"},
+		{"PROJ-801", "PROJ-801: rotate the CA", "PROJ-801: rotate the CA"},
+		{"PROJ-801", "fix proj-801 and more", "PROJ-801 · fix proj-801 and more"},
+		{"", "Kafka client CA rotation", "Kafka client CA rotation"},
+		{"PROJ-801", "", ""},
+	} {
+		if got := WithTicket(c.ticket, c.name); got != c.want {
+			t.Errorf("WithTicket(%q, %q) = %q, want %q", c.ticket, c.name, got, c.want)
+		}
+	}
+}
+
 func TestNormalizeAttributes(t *testing.T) {
 	got, err := NormalizeAttributes([]Attribute{
 		{Name: "branch", Label: " Branch ", Value: " main\n"},

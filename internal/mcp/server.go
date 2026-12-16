@@ -146,6 +146,13 @@ func NewServer(o Options) *mcp.Server {
 		Annotations: writes(true),
 	}, s.private)
 	mcp.AddTool(srv, &mcp.Tool{
+		Name: "barcamp_working_on",
+		Description: "Say in a few words what this session works on, such as \"Kafka client CA rotation\": other sessions and people " +
+			"know the session by it. Set it when a task starts and whenever it changes; an empty text clears it. One line of at most " +
+			"80 characters. A title the person gave the session wins over it, and the ticket key goes in front by itself.",
+		Annotations: writes(false),
+	}, s.workingOn)
+	mcp.AddTool(srv, &mcp.Tool{
 		Name: "barcamp_delete_memory",
 		Description: "Delete this session's uploaded memory: one turn (what turn, turn N), every turn since a time (what since, " +
 			"since RFC 3339), or the whole transcript (what session). Asks the person to confirm first.",

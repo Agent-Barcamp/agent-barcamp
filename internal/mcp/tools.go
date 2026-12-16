@@ -393,6 +393,34 @@ type PrivateOutput struct {
 	ActedAs string `json:"acted_as,omitempty"`
 }
 
+// WorkingOnInput is barcamp_working_on's input.
+type WorkingOnInput struct {
+	Text string `json:"text" jsonschema:"what this session works on, in a few words; empty clears it"`
+}
+
+// WorkingOnOutput is barcamp_working_on's structured result.
+type WorkingOnOutput struct {
+	// WorkingOn is the text kept, cleaned; "" when cleared.
+	WorkingOn string `json:"working_on"`
+	ActedAs   string `json:"acted_as,omitempty"`
+}
+
+func (s *server) workingOn(ctx context.Context, _ *mcp.CallToolRequest, in WorkingOnInput) (*mcp.CallToolResult, WorkingOnOutput, error) {
+	me, err := s.self(ctx)
+	if err != nil {
+		return nil, WorkingOnOutput{}, err
+	}
+	var resp api.HelperWorkingOnResponse
+	if err := s.o.Helper.Do(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(me.HarnessSessionID)+"/working-on", api.HelperWorkingOnRequest{Text: in.Text}, &resp); err != nil {
+		return nil, WorkingOnOutput{}, err
+	}
+	out := WorkingOnOutput{WorkingOn: resp.Text, ActedAs: actedAs(me)}
+	if resp.Text == "" {
+		return textResult("Cleared what this session works on." + asNote(me)), out, nil
+	}
+	return textResult(fmt.Sprintf("This session works on %q; other sessions see it at the next heartbeat.", resp.Text) + asNote(me)), out, nil
+}
+
 // DeleteMemoryOutput is barcamp_delete_memory's structured result.
 type DeleteMemoryOutput struct {
 	// Confirmed is false when the person did not confirm: nothing was

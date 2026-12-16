@@ -141,7 +141,14 @@ func Run(ctx context.Context, harness, event string, o Options) error {
 	case eventSessionStart:
 		return sessionStart(ctx, local, h, in, o)
 	case eventUserPromptSubmit:
-		return ignoreUnknown(local.Do(ctx, http.MethodPost, path+"/state", api.HelperStateRequest{State: api.StateBusy}, nil))
+		// marks the session busy; the answer is a reminder for the agent, if one is due
+		var resp api.HelperPromptResponse
+		if err := local.Do(ctx, http.MethodPost, path+"/prompt", nil, &resp); err != nil {
+			return ignoreUnknown(err)
+		}
+		if resp.Text != "" {
+			return writeJSON(o.Stdout, map[string]any{"hookSpecificOutput": map[string]string{"hookEventName": "UserPromptSubmit", "additionalContext": resp.Text}})
+		}
 	case eventPreCompact:
 		// capture the running turn before the harness compacts it
 		return ignoreUnknown(local.Do(ctx, http.MethodPost, path+"/checkpoint", nil, nil))

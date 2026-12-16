@@ -137,21 +137,48 @@ type sourceInput struct {
 	Workstation string
 	// Private sessions compute no transcript-derived attributes.
 	Private bool
-	// Title is the harness's title of the session and LastPrompt the
-	// first line of its latest prompt, both redacted.
-	Title, LastPrompt string
+	// Titles name the session and LastPrompt is the first line of its
+	// latest prompt, all redacted.
+	Titles     sessionTitles
+	LastPrompt string
 	// TurnPaths are the files edited per turn, newest turn first.
 	TurnPaths [][]string
 	Getenv    func(string) string
+}
+
+// sessionTitles are the names a session has, in the order working_on
+// prefers them.
+type sessionTitles struct {
+	// Custom is the title the person gave the session (/rename).
+	Custom string
+	// Agent is what the session's agent says it works on (barcamp_working_on).
+	Agent string
+	// Generated is the title the harness generated.
+	Generated string
+}
+
+// first returns the first title set.
+func (t sessionTitles) first() string {
+	for _, v := range []string{t.Custom, t.Agent, t.Generated} {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // transcriptFacts picks what transcript-derived attributes may show of a
 // session's turns, oldest first. Every session in the session's rooms sees
 // these values, so nothing comes from a turn that is held (by the person or
 // for review after the server's scan), a prompt only from a turn the server
-// took, and the harness's title, which repeats what the prompts said, only
-// while no turn is held and one was taken.
-func transcriptFacts(title string, turns []*memTurn) (string, string, [][]string) {
+// took, and the harness's and the person's titles, which repeat what the
+// prompts said, only while no turn is held and one was taken. What the
+// agent set needs no upload but is hidden while a turn is held, and gives
+// way to the person's title even while that is hidden.
+func transcriptFacts(titles sessionTitles, turns []*memTurn) (sessionTitles, string, [][]string) {
+	if titles.Custom != "" {
+		titles.Agent = ""
+	}
 	var lastPrompt string
 	var paths [][]string
 	held, uploaded := false, false
@@ -170,9 +197,12 @@ func transcriptFacts(title string, turns []*memTurn) (string, string, [][]string
 		paths = append(paths, t.Paths)
 	}
 	if held || !uploaded {
-		title = ""
+		titles.Custom, titles.Generated = "", ""
 	}
-	return title, lastPrompt, paths
+	if held {
+		titles.Agent = ""
+	}
+	return titles, lastPrompt, paths
 }
 
 // slowCache keeps the values of sources that run commands, per attribute.
@@ -212,6 +242,9 @@ func (c *slowCache) get(key string, compute func() string) string {
 // are left out.
 func evaluateAttributes(ctx context.Context, c sessionConfig, in sourceInput, cache *slowCache) []api.Attribute {
 	out := []api.Attribute{}
+	// what the session works on, ticketed once every value is known
+	type workingOn struct{ index, limit int }
+	var ticketed []workingOn
 	for _, a := range c.attributes {
 		transcript := api.TranscriptSource(a.Source.Type)
 		if transcript && in.Private {
@@ -233,9 +266,72 @@ func evaluateAttributes(ctx context.Context, c sessionConfig, in sourceInput, ca
 		if visibility == "" {
 			visibility = api.VisibleToReaders
 		}
+		if a.Source.Type == api.SourceWorkingOn {
+			ticketed = append(ticketed, workingOn{len(out), limit})
+		}
 		out = append(out, api.Attribute{Name: a.Name, Label: label, Value: api.Cap(value, limit), Visibility: visibility, Transcript: transcript})
 	}
+	if ticket := c.ticket(out); ticket != "" {
+		for _, w := range ticketed {
+			out[w.index].Value = api.Cap(api.WithTicket(ticket, out[w.index].Value), w.limit)
+		}
+	}
 	return out
+}
+
+// ticket returns the session's ticket key: the value of the attribute the
+// first task room rule names, "" without one.
+func (c sessionConfig) ticket(attrs []api.Attribute) string {
+	for _, r := range c.rules {
+		if r.Kind == api.RoomTask {
+			return api.AttributeValue(attrs, r.Attribute)
+		}
+	}
+	return ""
+}
+
+// slugTitle matches what names a session before anything says what it
+// works on: a word slug such as weathering-fox, or the start of an id.
+var slugTitle = regexp.MustCompile(`^(?:[a-z]+(?:-[a-z]+){1,2}|[0-9a-f]{8})$`)
+
+// nudgeInput is what decides whether the prompt hook reminds the agent to
+// say what its session works on.
+type nudgeInput struct {
+	// Shown says whether an attribute shows what the session works on.
+	Shown   bool
+	Private bool
+	// Custom, Agent and Title are the person's, the agent's and the
+	// harness's generated title; AgentBranch the branch when the agent set
+	// its own, Branch the branch now.
+	Custom, Agent, Title string
+	Branch, AgentBranch  string
+	// Nudged is the condition the agent was last reminded of.
+	Nudged string
+}
+
+// workingOnNudge returns the condition that is due a reminder and its one
+// line for the agent, or "" twice: when the session has no name of its own
+// but a placeholder (unnamed), or when the branch changed since the agent
+// set what it works on (branch:<branch>). A condition is reminded of once,
+// never where nothing shows the text, for a private session, or against
+// the person's own title.
+func workingOnNudge(in nudgeInput) (key, text string) {
+	if !in.Shown || in.Private || in.Custom != "" {
+		return "", ""
+	}
+	switch {
+	case in.Agent == "" && (in.Title == "" || slugTitle.MatchString(in.Title)):
+		key = "unnamed"
+		text = "Agent Barcamp: other sessions know this one by what it works on. Say so in a few words with barcamp_working_on."
+	case in.Agent != "" && in.Branch != in.AgentBranch:
+		key = "branch:" + in.Branch
+		text = "Agent Barcamp: the branch is now " + api.Cap(api.OneLine(in.Branch), 100) +
+			". If your task changed, update what this session works on with barcamp_working_on."
+	}
+	if key == in.Nudged {
+		return "", ""
+	}
+	return key, text
 }
 
 func sourceValue(ctx context.Context, c sessionConfig, a localAttribute, in sourceInput, cache *slowCache) string {
@@ -248,8 +344,8 @@ func sourceValue(ctx context.Context, c sessionConfig, a localAttribute, in sour
 	case api.SourceWorkstation:
 		return in.Workstation
 	case api.SourceWorkingOn:
-		if in.Title != "" {
-			return in.Title
+		if title := in.Titles.first(); title != "" {
+			return title
 		}
 		return in.LastPrompt
 	case api.SourceRecentPaths:
@@ -475,9 +571,13 @@ func (a *Agent) describe(ctx context.Context, c *client.Client, hsid, cwd string
 	if s, ok := a.st.Sessions[hsid]; ok {
 		in.Private = s.Private
 		touched = slices.Clone(s.Touched)
+		if !s.Private {
+			in.Titles.Agent = s.WorkingOn
+		}
 	}
 	if ms, ok := a.mem.sessions[hsid]; ok && !in.Private {
-		in.Title, in.LastPrompt, in.TurnPaths = transcriptFacts(ms.Cursor.SessionTitle(), ms.Turns)
+		in.Titles.Custom, in.Titles.Generated = ms.Cursor.CustomTitle, ms.Cursor.Title
+		in.Titles, in.LastPrompt, in.TurnPaths = transcriptFacts(in.Titles, ms.Turns)
 	}
 	cache, ok := a.slow[hsid]
 	if !ok {

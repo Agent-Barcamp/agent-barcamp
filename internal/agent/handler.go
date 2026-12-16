@@ -107,6 +107,31 @@ func (a *Agent) Handler() http.Handler {
 		w.WriteHeader(204)
 		return true
 	}))
+	mux.HandleFunc("POST /v1/sessions/{hsid}/prompt", session(func(w http.ResponseWriter, r *http.Request, hsid string) bool {
+		text, err := a.Prompt(r.Context(), hsid)
+		if errors.Is(err, errUnknownSession) {
+			return false
+		}
+		writeJSON(w, 200, api.HelperPromptResponse{Text: text})
+		return true
+	}))
+	mux.HandleFunc("POST /v1/sessions/{hsid}/working-on", session(func(w http.ResponseWriter, r *http.Request, hsid string) bool {
+		var req api.HelperWorkingOnRequest
+		if err := readJSON(r, &req); err != nil {
+			writeError(w, 400, "bad_request", err.Error())
+			return true
+		}
+		text, err := a.SetWorkingOn(r.Context(), hsid, req.Text)
+		switch {
+		case errors.Is(err, errUnknownSession):
+			return false
+		case errors.Is(err, errPrivateSession):
+			writeError(w, 409, "private", err.Error())
+			return true
+		}
+		writeJSON(w, 200, api.HelperWorkingOnResponse{Text: text})
+		return true
+	}))
 	mux.HandleFunc("POST /v1/sessions/{hsid}/boundary", session(func(w http.ResponseWriter, r *http.Request, hsid string) bool {
 		var req api.HelperBoundaryRequest
 		if err := readJSON(r, &req); err != nil {
