@@ -59,7 +59,7 @@ Built-in derivations, which both places may use:
 | `git_branch` | The branch checked out in the session's directory | |
 | `branch_regex` | The first match of `pattern` in the branch name, or its first capture group | `pattern` (RE2) |
 | `workstation` | The workstation's enrolled name, else its host name | |
-| `working_on` | The harness's title of the session (in Claude Code a title you set with `/rename`, else the title Claude Code generates), else the first line of the latest prompt; from the transcript | |
+| `working_on` | What the session works on: see [What a session works on](#what-a-session-works-on); from the transcript and the agent | |
 | `recent_paths` | Files edited in the last turns, relative to the session's directory, newest first; from the transcript | `turns` (default 3) |
 | `change_request` | The URL of the open pull or merge request of the branch; off unless the workstation sets `forge` | |
 
@@ -74,6 +74,19 @@ Local sources, which only the workstation's `config.json` may use:
 The helper reads at most 4 KiB of a command's output. It computes attributes when a session registers and at every heartbeat (about every 45 seconds), and sends them when they changed; it runs a `command` or `change_request` source at most every 5 minutes per session and reuses the value meanwhile.
 
 `change_request` asks the forge's command-line tool, which must be installed and signed in: `forge: "github"` runs `gh pr view --json url,state`, `forge: "gitlab"` runs `glab mr view --output json`. Only the workstation can set `forge`, so a server that declares a `change_request` attribute never makes a workstation without one run anything.
+
+### What a session works on
+
+A session is known by its `working_on` attribute (people and the tools name it so, else by its branch, else by the start of its id). Its value is the first of:
+
+1. the title the person gave the session (in Claude Code with `/rename`);
+2. what the session's agent said it works on with the `barcamp_working_on` tool: one line, control characters removed, at most 80 characters; an empty text clears it;
+3. the title the harness generated;
+4. the first line of the latest prompt.
+
+When a room rule of kind `task` names an attribute with a value, that ticket key goes in front (`PROJ-801 · Kafka client CA rotation`) unless the text already holds it; the result is still cut to `max_length`.
+
+The agent's text exists because generated titles are made early and never follow the work, and a new session has only a placeholder such as `weathering-fox` or an id prefix. The `UserPromptSubmit` hook therefore reminds the agent once, in one line, while the session has neither the person's nor the agent's name and its generated title is missing or such a placeholder, and once more when the branch changed since the agent set its text. It reminds only where an attribute uses the `working_on` source, never for a private session, and never against the person's own title. The helper keeps the text per session, never for a private session (making a session private clears it), and hides it while a turn is held, like the titles.
 
 ### Repository
 
@@ -113,7 +126,7 @@ The server's configuration reaches every workstation, so it must not be able to 
 ## Privacy
 
 - **Visibility**: an `owner` attribute is shown only to the session's owner, in every view of the API and the web UI, is left out of presence events, and a filter by it matches only the owner's own sessions, so others cannot probe its value.
-- **Private sessions**: `working_on` and `recent_paths` come from the transcript. The helper never computes them for a private session, and the server drops every attribute marked as transcript-derived when a session is private or turns private.
+- **Private sessions**: `working_on` and `recent_paths` come from the transcript and the agent. The helper never computes them for a private session, and the server drops every attribute marked as transcript-derived when a session is private or turns private.
 - **Caps**: every value is one line of at most `max_length` characters (500 at most, also enforced by the server).
 - **Workstation name**: hide it by not configuring a `workstation` attribute, or with `{"name": "workstation", "disabled": true}` on the workstation.
 - `recent_paths` lists only files inside the session's directory, relative to it, so no local path outside the repository leaves the workstation.

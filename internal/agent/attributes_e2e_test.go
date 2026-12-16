@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -88,7 +89,7 @@ func TestSessionAttributesEndToEnd(t *testing.T) {
 	h.stop(t)
 	eventually(t, "transcript attributes on the server", func() bool {
 		a := attrsOf(bob)
-		return api.AttributeValue(a, "working_on") == "fix the login form" && api.AttributeValue(a, "recent_paths") == "web/login.go"
+		return api.AttributeValue(a, "working_on") == "PROJ-12 · fix the login form" && api.AttributeValue(a, "recent_paths") == "web/login.go"
 	})
 
 	// Claude Code's generated title replaces the prompt
@@ -97,7 +98,24 @@ func TestSessionAttributesEndToEnd(t *testing.T) {
 	h.tr.end()
 	h.stop(t)
 	eventually(t, "the title as working_on", func() bool {
-		return api.AttributeValue(attrsOf(bob), "working_on") == "Neutral session title"
+		return api.AttributeValue(attrsOf(bob), "working_on") == "PROJ-12 · Neutral session title"
+	})
+
+	// what the agent says it works on replaces the generated title, one clean line
+	var set api.HelperWorkingOnResponse
+	if err := h.local.Do(context.Background(), "POST", "/v1/sessions/m1/working-on", api.HelperWorkingOnRequest{Text: "Rotating the\nclient CA\u0007"}, &set); err != nil || set.Text != "Rotating the client CA" {
+		t.Fatalf("working-on %+v %v", set, err)
+	}
+	eventually(t, "the agent's working-on", func() bool {
+		return api.AttributeValue(attrsOf(bob), "working_on") == "PROJ-12 · Rotating the client CA"
+	})
+	// the person's /rename wins over it
+	h.tr.add(map[string]any{"type": "custom-title", "customTitle": "Login and CA", "sessionId": "m1"})
+	h.tr.prompt("go on")
+	h.tr.end()
+	h.stop(t)
+	eventually(t, "the person's name", func() bool {
+		return api.AttributeValue(attrsOf(bob), "working_on") == "PROJ-12 · Login and CA"
 	})
 
 	// a private session keeps none of them, on the server and locally
@@ -109,6 +127,18 @@ func TestSessionAttributesEndToEnd(t *testing.T) {
 	time.Sleep(300 * time.Millisecond) // a few heartbeats
 	if a := attrsOf(alice); api.AttributeValue(a, "working_on") != "" {
 		t.Fatalf("a heartbeat sent a transcript attribute of a private session: %v", names(a))
+	}
+	// and refuses to keep what the agent says it works on
+	err = h.local.Do(context.Background(), "POST", "/v1/sessions/m1/working-on", api.HelperWorkingOnRequest{Text: "secret plan"}, nil)
+	var le *LocalError
+	if !errors.As(err, &le) || le.Status != 409 || le.Body.Code != "private" {
+		t.Fatalf("working-on of a private session: %v", err)
+	}
+	h.agent.mu.Lock()
+	kept := h.agent.st.Sessions["m1"].WorkingOn
+	h.agent.mu.Unlock()
+	if kept != "" {
+		t.Fatalf("a private session keeps %q", kept)
 	}
 
 	// the filters find the session by attribute

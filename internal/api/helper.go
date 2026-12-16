@@ -38,6 +38,25 @@ type HelperStateRequest struct {
 	State SessionState `json:"state"`
 }
 
+// HelperWorkingOnRequest sets what the session's agent says it works on
+// (POST /v1/sessions/{harness_session_id}/working-on); "" clears it.
+type HelperWorkingOnRequest struct {
+	Text string `json:"text"`
+}
+
+// HelperWorkingOnResponse is the text the helper kept, cleaned
+// (CleanWorkingOn); "" when it was cleared.
+type HelperWorkingOnResponse struct {
+	Text string `json:"text"`
+}
+
+// HelperPromptResponse answers a prompt hook
+// (POST /v1/sessions/{harness_session_id}/prompt): one line of context for
+// the agent, or "" for none.
+type HelperPromptResponse struct {
+	Text string `json:"text,omitempty"`
+}
+
 // Turn boundary events a hook reports.
 const (
 	BoundaryPostToolUse = "post-tool-use"

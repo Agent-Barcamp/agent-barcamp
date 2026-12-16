@@ -181,6 +181,8 @@ The helper listens on a Unix socket, mode `0600`:
 | `POST /v1/sessions` | `{"harness", "harness_session_id", "transcript_path", "cwd", "pid", "inbox_socket", "inbox_token"}` | `api.RegisterSessionResponse`; `202` with the local session while the server does not answer (the heartbeat keeps trying), `503 not_enrolled` before enrolment | SessionStart hook |
 | `GET /v1/sessions/resolve?harness_session_id=&inbox_socket=&pids=<pid,...>` | | `api.HelperSession` of the caller, found by harness session id, Claude Code inbox socket or the nearest ancestor process that runs sessions; `ambiguous` when that process runs several and the one whose hook ran last was picked; `404` otherwise | MCP server |
 | `POST /v1/sessions/{harness_session_id}/state` | `{"state": "busy"}` or `idle` | `204` | hooks |
+| `POST /v1/sessions/{harness_session_id}/prompt` | | `api.HelperPromptResponse`: marks the session busy; `text` is a one-line reminder to set what the session works on when one is due (see [Session attributes](session-attributes.md#what-a-session-works-on)), else empty | UserPromptSubmit hooks |
+| `POST /v1/sessions/{harness_session_id}/working-on` | `{"text": "<what the session works on>"}`; `""` clears it | `api.HelperWorkingOnResponse` with the text kept: one line, control characters removed, at most 80 characters; `409 private` for a private session, which keeps none | `barcamp_working_on` |
 | `POST /v1/sessions/{harness_session_id}/boundary` | `{"event": "post-tool-use"}` or `stop` | `api.HelperBoundaryResponse`: the wake notices (author, kind, room, message id, never the message's text) a busy Codex session takes at this hook; empty text when none waits | Codex PostToolUse and Stop hooks |
 | `POST /v1/sessions/{harness_session_id}/stop` | | `204`; marks the transcript changed | Stop hook |
 | `POST /v1/sessions/{harness_session_id}/end` | | `204` | SessionEnd hook |
@@ -257,12 +259,13 @@ The plugins call `agent-barcamp hook <harness> <event>` with the hook's JSON on 
 
 | Harness | Events |
 |---|---|
-| `claude-code` | `SessionStart`, `Stop`, `PreCompact`, `SessionEnd`, `PostToolUse` |
-| `codex` | `SessionStart`, `Stop`, `PostToolUse`, `SessionEnd` |
+| `claude-code` | `SessionStart`, `UserPromptSubmit`, `Stop`, `PreCompact`, `SessionEnd`, `PostToolUse` |
+| `codex` | `SessionStart`, `UserPromptSubmit`, `Stop`, `PostToolUse`, `SessionEnd` |
 
-Both also take `UserPromptSubmit`, which marks the session busy; other events are ignored. Output:
+Other events are ignored. Output:
 
 - `SessionStart` prints `additionalContext` naming the joined rooms and how peer messages are tagged. On a workstation that is not enrolled it asks the helper to sign in (`POST /v1/enrol`) when a server URL is configured and says that a browser sign-in opened; without one it says how the person signs in. Either happens at most once a day per workstation (the file `enrol-prompted` in the helper's state folder records it).
+- `UserPromptSubmit` marks the session busy and prints `additionalContext` with one line when the agent is due a reminder to set what the session works on, at most once per reason.
 - Claude Code `PreCompact` captures the running turn (`POST /v1/sessions/{harness_session_id}/checkpoint`); `Stop` marks the transcript changed, and `SessionEnd` only queues what is left.
 - Codex `PostToolUse` prints `additionalContext`, and Codex `Stop` prints `{"decision": "block", "reason": ...}`, when messages wait for the session.
 

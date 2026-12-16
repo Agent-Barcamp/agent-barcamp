@@ -41,10 +41,20 @@ func resolveWork(ctx context.Context, cwd string, repo repositorySettings) workC
 	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
 	return workContext{
-		Repo: repoOf(ctx, cwd, repo),
-		// empty on a detached HEAD
-		Branch: git(ctx, cwd, "symbolic-ref", "--short", "-q", "HEAD"),
+		Repo:   repoOf(ctx, cwd, repo),
+		Branch: branchIn(ctx, cwd),
 	}
+}
+
+// branchIn reads the branch checked out in dir: "" outside a repository
+// and on a detached HEAD.
+func branchIn(ctx context.Context, dir string) string {
+	if dir == "" {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
+	defer cancel()
+	return git(ctx, dir, "symbolic-ref", "--short", "-q", "HEAD")
 }
 
 // repoOf reads the repository path of dir from its Git remote: the

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -65,6 +66,31 @@ func Cap(s string, n int) string {
 		return s
 	}
 	return string([]rune(s)[:n])
+}
+
+// MaxWorkingOn caps what an agent says its session works on, in characters.
+const MaxWorkingOn = 80
+
+// CleanWorkingOn makes what an agent says its session works on one
+// printable line of at most MaxWorkingOn characters: control and format
+// characters become spaces, and "" clears it.
+func CleanWorkingOn(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return ' '
+		}
+		return r
+	}, s)
+	return strings.TrimSpace(Cap(OneLine(s), MaxWorkingOn))
+}
+
+// WithTicket puts a ticket key in front of what a session works on, unless
+// the text names it already; either empty leaves the text as it is.
+func WithTicket(ticket, text string) string {
+	if ticket == "" || text == "" || strings.Contains(text, ticket) {
+		return text
+	}
+	return ticket + " · " + text
 }
 
 // OneLine trims s and joins its lines with single spaces.
@@ -204,8 +230,10 @@ const (
 	// SourceWorkstation is the workstation's enrolled name, else its host
 	// name.
 	SourceWorkstation SourceType = "workstation"
-	// SourceWorkingOn is the harness's title of the session, else the first
-	// line of the latest prompt; transcript-derived.
+	// SourceWorkingOn is the title the person gave the session, else what its
+	// agent says it works on (barcamp_working_on), else the harness's generated
+	// title, else the first line of the latest prompt, with the ticket of the
+	// task room rule in front; transcript-derived.
 	SourceWorkingOn SourceType = "working_on"
 	// SourceRecentPaths lists the files edited in the last Turns turns;
 	// transcript-derived.

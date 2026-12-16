@@ -152,6 +152,32 @@ func TestTools(t *testing.T) {
 	}
 }
 
+// barcamp_working_on keeps one clean line for the session, clears it with
+// an empty text, and keeps nothing for a private session.
+func TestWorkingOnTool(t *testing.T) {
+	srv := fake.New(t)
+	local := startHelper(t, srv)
+	if err := local.Do(context.Background(), "POST", "/v1/sessions", api.HelperRegisterRequest{
+		Harness: api.HarnessCodex, HarnessSessionID: "th-w",
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"CODEX_THREAD_ID": "th-w"}
+	cs := connect(t, Options{Helper: local, Getenv: func(k string) string { return env[k] }, Ancestors: func() []int { return nil }})
+
+	if text, isErr := call(t, cs, "barcamp_working_on", map[string]any{"text": "Parser\nrewrite\u0007 " + strings.Repeat("x", 100)}); isErr ||
+		!strings.Contains(text, `"Parser rewrite `) || strings.Contains(text, strings.Repeat("x", 80)) {
+		t.Fatalf("set = %q", text)
+	}
+	if text, isErr := call(t, cs, "barcamp_working_on", map[string]any{"text": ""}); isErr || !strings.Contains(text, "Cleared") {
+		t.Fatalf("clear = %q", text)
+	}
+	call(t, cs, "barcamp_private", map[string]any{"private": true})
+	if text, isErr := call(t, cs, "barcamp_working_on", map[string]any{"text": "secret plan"}); !isErr || !strings.Contains(text, "private") {
+		t.Fatalf("private = %q %v", text, isErr)
+	}
+}
+
 func TestToolsWithoutSession(t *testing.T) {
 	srv := fake.New(t)
 	local := startHelper(t, srv)

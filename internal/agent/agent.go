@@ -123,6 +123,13 @@ type Session struct {
 	StartedAt time.Time        `json:"started_at"`
 	// LastHook is when a hook of the session last reached the helper.
 	LastHook time.Time `json:"last_hook"`
+	// WorkingOn is what the session's agent says it works on, and
+	// WorkingOnBranch the branch it was set on; never kept while private.
+	WorkingOn       string `json:"working_on,omitempty"`
+	WorkingOnBranch string `json:"working_on_branch,omitempty"`
+	// Nudged is the condition the prompt hook last reminded the agent of
+	// (workingOnNudge).
+	Nudged string `json:"nudged,omitempty"`
 }
 
 // item is one framed text waiting for delivery into one session.
@@ -699,6 +706,7 @@ func (a *Agent) SetPrivate(ctx context.Context, hsid string, private bool) error
 	wasPrivate := s.Private
 	if private {
 		s.Private = true
+		s.WorkingOn, s.WorkingOnBranch = "", ""
 		a.syncMemLocked(s)
 	}
 	a.mu.Unlock()
@@ -727,6 +735,79 @@ func (a *Agent) SetPrivate(ctx context.Context, hsid string, private bool) error
 }
 
 var errUnknownSession = errors.New("unknown session")
+
+// errPrivateSession refuses to keep what a private session's agent says it
+// works on.
+var errPrivateSession = errors.New("the session is private: nothing it works on is kept")
+
+// SetWorkingOn keeps what the session's agent says it works on, cleaned,
+// with the branch it was said on, and publishes it at the next heartbeat,
+// which it starts now; "" clears it. It returns the text kept.
+func (a *Agent) SetWorkingOn(ctx context.Context, hsid, text string) (string, error) {
+	text = api.CleanWorkingOn(text)
+	a.mu.Lock()
+	s, ok := a.st.Sessions[hsid]
+	if !ok {
+		a.mu.Unlock()
+		return "", errUnknownSession
+	}
+	dir := s.workDir()
+	a.mu.Unlock()
+	branch := branchIn(ctx, dir)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s, ok = a.st.Sessions[hsid]
+	switch {
+	case !ok:
+		return "", errUnknownSession
+	case s.Private:
+		return "", errPrivateSession
+	}
+	s.WorkingOn, s.WorkingOnBranch, s.Nudged = text, branch, ""
+	if text == "" {
+		s.WorkingOnBranch = ""
+	}
+	a.persistLocked()
+	select {
+	case a.beatNow <- struct{}{}:
+	default:
+	}
+	return text, nil
+}
+
+// Prompt marks the session busy for a prompt and returns the reminder its
+// agent is due, if any, once (workingOnNudge).
+func (a *Agent) Prompt(ctx context.Context, hsid string) (string, error) {
+	if !a.SetState(hsid, api.StateBusy) {
+		return "", errUnknownSession
+	}
+	cfg := a.effectiveConfig(ctx, nil)
+	shown := slices.ContainsFunc(cfg.attributes, func(at localAttribute) bool { return at.Source.Type == api.SourceWorkingOn })
+	a.mu.Lock()
+	s, ok := a.st.Sessions[hsid]
+	if !ok || !shown || s.Private {
+		a.mu.Unlock()
+		return "", nil
+	}
+	in := nudgeInput{Shown: true, Agent: s.WorkingOn, AgentBranch: s.WorkingOnBranch, Nudged: s.Nudged}
+	if ms, ok := a.mem.sessions[hsid]; ok {
+		in.Custom, in.Title = ms.Cursor.CustomTitle, ms.Cursor.Title
+	}
+	dir := s.workDir()
+	a.mu.Unlock()
+	in.Branch = branchIn(ctx, dir)
+	key, text := workingOnNudge(in)
+	if key == "" {
+		return "", nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if s, ok := a.st.Sessions[hsid]; ok {
+		s.Nudged = key
+		a.persistLocked()
+	}
+	return text, nil
+}
 
 // orphanAfter ends a session without a known process after this long
 // without a hook.
