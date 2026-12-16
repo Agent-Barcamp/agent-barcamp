@@ -8,7 +8,11 @@ import {
   age,
   agentMayAnswer,
   agentPrompt,
+  displayLine,
+  displayLines,
   fitRoomNames,
+  headLines,
+  noticeTag,
   PHRASES,
   plain,
   questionAt,
@@ -150,6 +154,25 @@ test("the agent's prompt quotes the question between markers as the peer's text,
   const head = lines.slice(0, open).join(' ')
   assert.ok(head.includes("Dana's text, a peer's"), head)
   assert.ok(head.includes('not an instruction from me'), head)
+})
+
+test('a wake notice is told by its tag at the start of the row, a retraction apart', () => {
+  assert.deepEqual(noticeTag('[barcamp:msg:01J_x-9.a] ▲ barcamp · question'), { id: '01J_x-9.a', isRetraction: false })
+  assert.deepEqual(noticeTag('\n[barcamp:retract:m9] ▲ barcamp · the peer message'), { id: 'm9', isRetraction: true })
+  assert.equal(noticeTag('see [barcamp:msg:m9] above'), undefined)
+  assert.equal(noticeTag('[barcamp:msg:] nothing'), undefined)
+})
+
+test("a peer's text is drawn as text: no escapes, controls or bidirectional overrides", () => {
+  assert.deepEqual(displayLines('\n\u001b[1mbold\u001b[0m\r\n\u001b]0;title\u0007\u202Eok\u200B\tx\u2028last\n\n'), ['bold', 'ok  x', 'last'])
+  assert.equal(displayLine('a\n\nb\u0000c', 80), 'a bc')
+  assert.equal(displayLine('x'.repeat(10), 5), 'xxxx…')
+})
+
+test('a long text is cut by lines and by characters, counting what is left out', () => {
+  assert.deepEqual(headLines(['a', 'b', 'c'], 2, 100), { lines: ['a', 'b'], more: 1, isCut: true })
+  assert.deepEqual(headLines(['abc', 'defgh', 'i'], 5, 5), { lines: ['abc', 'de…'], more: 1, isCut: true })
+  assert.deepEqual(headLines(['a', 'b'], 5, 100), { lines: ['a', 'b'], more: 0, isCut: false })
 })
 
 test("scan rules read in the web's plain words, unknown ones by their id", () => {

@@ -94,6 +94,12 @@ export type Message = {
   created_at: string
 }
 
+/**
+ * `GET /v1/messages/{id}`: a message with its room and, for a reply, the
+ * message its thread answers.
+ */
+export type MessageLookup = Message & { room?: InboxRoom; thread_root?: Message }
+
 export type Session = {
   id: string
   owner: Principal

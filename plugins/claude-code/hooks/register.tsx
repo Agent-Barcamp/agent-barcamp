@@ -1,12 +1,14 @@
 // Agent Barcamp's mod: the status line under the prompt, the band above it
 // while something waits for the person, the /barcamp pane beside the chat,
-// and toasts. It talks only to the helper's socket.
+// the peer's text in the rows of wake notices, and toasts. It talks only to
+// the helper's socket.
 
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Section } from '../types'
 import { enrol, flip, HELPER_DOWN, SWITCHED_OFF, join, openPane, PANE_ID, poll, refreshPane, setPrivate, statusText, waiting } from './actions'
 import { drawBand } from './band'
+import { drawNotice } from './notice'
 import { plain, statusSegments } from './format'
 import { drawPane, segmentsText } from './pane'
 import { getSnapshot } from './session'
@@ -101,6 +103,9 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE_ID }, ($, e) => drawPane($, e))
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => (await drawBand($, e)) ?? next(e))
+
+  // A wake notice's row shows the peer's message to the person; the model still reads the notice alone.
+  on('ui.render', { component: 'UserMessage' }, ($, e, next) => drawNotice($, e, () => next(e)))
 
   on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
     const engine = await next(e)
