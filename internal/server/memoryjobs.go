@@ -20,9 +20,6 @@ const (
 	summaryLease = 5 * time.Minute
 	// summaryAttempts is how often a failing summary is tried.
 	summaryAttempts = 3
-	// silentSession is how long a session that never ended (its
-	// workstation crashed or slept) must be silent before it is summarized.
-	silentSession = time.Hour
 	// summaryBackoff is the wait after a failed summary.
 	summaryBackoff = time.Hour
 	// objectBatch is how many queued object deletions one maintenance run

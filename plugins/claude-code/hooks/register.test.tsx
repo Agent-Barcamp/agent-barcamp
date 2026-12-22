@@ -769,6 +769,18 @@ test('a question to another session of the person offers no g here, and says who
   await ui.unmount()
 })
 
+test('a question only for another session is not read again at every poll', async ($, on) => {
+  const other: InboxItem = { ...QUESTION, reason: 'unanswered', to_session_id: 'srv-2' }
+  const { clock, requests } = world(on, inboxRoutes([other]))
+
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const ui = await $.ui.mount(BAND)
+  for (let i = 0; i < 20; i++) await clock.advance(1000)
+  expect(requests.filter(one => one.path.startsWith('/v1/inbox')).length).toBe(1)
+  await ui.unmount()
+})
+
 test('a held turn of another session is named, and released from here by its server id', async ($, on) => {
   const elsewhere: InboxItem = {
     ...HELD,

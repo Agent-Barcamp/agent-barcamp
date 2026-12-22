@@ -84,7 +84,7 @@ A session's state doubles as its heartbeat: the helper sends `PATCH` with the cu
 
 | Method and path | Body | Response |
 |---|---|---|
-| `GET /api/v1/me/inbox?session=<id>&dismissed=1` | | `api.Inbox` with `items` and `count`, newest first, at most 50. Select an owned session or monitor all your active sessions. `dismissed=1` lists questions put aside in the last 30 days. |
+| `GET /api/v1/me/inbox?session=<id>&dismissed=1` | | `api.Inbox` with `items` and `count`, newest first, at most 50. Select an owned session or monitor all your active sessions. Questions to a session silent for an hour without ending are left out until it is heard from again. `dismissed=1` lists questions put aside in the last 30 days. |
 | `POST /api/v1/me/inbox/{id}/dismiss` | | `204`. Takes a question out of the caller's inbox ("later", "not for me"); it stays in its room. `404` for a message that is not a question the caller may read, `400` for a held turn |
 | `POST /api/v1/me/inbox/{id}/restore` | | `204`. Undoes a dismissal: the question is back in the inbox unless it was answered meanwhile. Same errors as dismiss |
 | `GET /api/v1/me/activity?limit=<n>&scope=joined\|all` | | `api.Activity`: `{"items": [api.ActivityItem]}`, newest first, `limit` default 20, at most 100. `scope=joined` keeps to the caller's rooms (as `GET /api/v1/rooms?scope=joined`) and to sessions that ended in them; the default is `all` |

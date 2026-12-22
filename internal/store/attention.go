@@ -91,6 +91,8 @@ type InboxQuestion struct {
 type InboxFilter struct {
 	Person  string
 	Session string
+	// SeenSince skips the sessions last heard from before it.
+	SeenSince time.Time
 	// Dismissed selects the questions the person dismissed since
 	// DismissedSince instead of the open ones.
 	Dismissed      bool
@@ -108,13 +110,13 @@ func (s *Store) InboxQuestions(ctx context.Context, f InboxFilter) ([]InboxQuest
  FROM messages JOIN rooms r ON r.id=messages.room_id
  LEFT JOIN inbox_dismissals d ON d.person=$1 AND d.message_id=messages.id
  WHERE messages.kind='question' AND messages.retracted_at IS NULL
- AND EXISTS (SELECT FROM sessions mine WHERE mine.person=$1 AND mine.state<>'ended' AND ($3='' OR mine.id::text=$3)
+ AND EXISTS (SELECT FROM sessions mine WHERE mine.person=$1 AND mine.state<>'ended' AND mine.last_seen_at>=$6 AND ($3='' OR mine.id::text=$3)
  AND messages.author_session IS DISTINCT FROM mine.id
  AND (messages.to_session_id=mine.id OR mine.id::text=ANY(messages.mentions)
  OR (r.kind='direct' AND EXISTS (SELECT FROM memberships mb WHERE mb.room_id=r.id AND mb.session_id=mine.id))))
  AND `+unansweredSQL+`
  AND CASE WHEN $4 THEN d.dismissed_at >= $5 ELSE d.dismissed_at IS NULL END
- ORDER BY messages.created_at DESC LIMIT $2`, f.Person, f.Limit, f.Session, f.Dismissed, f.DismissedSince)
+ ORDER BY messages.created_at DESC LIMIT $2`, f.Person, f.Limit, f.Session, f.Dismissed, f.DismissedSince, f.SeenSince)
 	if err != nil {
 		return nil, err
 	}

@@ -169,7 +169,8 @@ async function syncInbox($: EngineInterface, status: HelperStatus | null): Promi
     return
   }
   const fresh = (await $.clock.now()) - held.at < INBOX_MAX_AGE
-  if (count === held.count && held.items.length > 0 && fresh) return
+  // a copy without items is still current: the questions may ask other sessions
+  if (count === held.count && fresh) return
   await refreshInbox($, count)
 }
 
