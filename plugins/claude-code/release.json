@@ -1,9 +1,9 @@
 {
-  "version": "0.11.0",
+  "version": "0.11.1",
   "sha256": {
-    "linux-amd64": "fae70e0ed4b3915c80bf187dcb94dd5dc00f0d5345930ba0dab01dc4ccb76117",
-    "linux-arm64": "9c9b7e76dae733ed65699541fdf8620f1ce58d93b4b69beca1d5ed7985faedc4",
-    "darwin-amd64": "eef25a1046be7ec77b97c8165a24c679f298c39adb73e740308c5e56b6c67f6a",
-    "darwin-arm64": "2fe6f903754225bbc4f7f33c55c25b7fdbd98365c5c3c8ba8fb7f2a7890209a9"
+    "linux-amd64": "008153bda82e273acab8fa6bc7564c1dceb9f8a0c92e61b6070307351d60a4a5",
+    "linux-arm64": "c381f4bca2f65f1479b39fab2216cf6623b69b08f5dbea379e3014f9e2097875",
+    "darwin-amd64": "3aa32bdb2ed7015f3d5f5a3f74bce2fd75122d3124b0f29efb36ae5483e52f9f",
+    "darwin-arm64": "68415556fc011a30158ae833bc7a02b2d9a935f1ed012d1aa776e7bbb0090011"
   }
 }
