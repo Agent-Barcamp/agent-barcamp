@@ -11,9 +11,9 @@ import (
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 )
 
-// TestParticipantsAndPersonMentions checks the addressee list of a room
-// and that a person's post wakes the sessions it mentions.
-func TestParticipantsAndPersonMentions(t *testing.T) {
+// TestParticipantsAndSessionMentions checks the addressee list of a room
+// and that a session's post wakes the sessions it mentions.
+func TestParticipantsAndSessionMentions(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
 	alice := r.client(t, "dev:alice:acme-devs")
 	bob := r.client(t, "dev:bob:acme-devs")
@@ -38,8 +38,11 @@ func TestParticipantsAndPersonMentions(t *testing.T) {
 	carol := r.client(t, "dev:carol")
 	carol.must(http.StatusForbidden, "GET", "/api/v1/rooms/"+room.ID+"/participants", nil, nil)
 
-	m := alice.post(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindQuestion, Body: "bob's agent, why?",
+	m := alice.fixturePost(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindQuestion, Body: "bob's agent, why?",
 		Mentions: []string{bRes.Session.ID}})
+	if len(m.MentionHandles) != 1 || m.MentionHandles[0] != bRes.Session.SessionHandle {
+		t.Fatal(m)
+	}
 	if got := deliveriesOf(t, r, m.ID); !slices.Equal(got, []api.Delivery{{SessionID: bRes.Session.ID, Urgency: api.UrgencyWake}}) {
 		t.Fatalf("person mention deliveries %+v", got)
 	}
@@ -65,9 +68,9 @@ func TestJoinedScope(t *testing.T) {
 	old := alice.registerWorkingOn("a3", "acme/old", "z").Session.ID
 	web := roomOf(t, bob.registerWorkingOn("b1", "acme/web", "w"), api.RoomRepo)
 	docs := roomOf(t, bob.registerWorkingOn("b2", "acme/docs", "d"), api.RoomRepo)
-	alice.post(api.PostMessageRequest{RoomID: docs.ID, Kind: api.KindNote, Body: "from the web"})
-	bob.post(api.PostMessageRequest{RoomID: web.ID, Kind: api.KindNote, Body: "web news"})
-	bob.post(api.PostMessageRequest{RoomID: apiRoom.ID, Kind: api.KindWarning, Body: "api news"})
+	alice.post(api.PostMessageRequest{SessionID: alice.registerWorkingOn("docs", "acme/docs", "docs").Session.ID, RoomID: docs.ID, Kind: api.KindNote, Body: "from the web"})
+	bob.fixturePost(api.PostMessageRequest{RoomID: web.ID, Kind: api.KindNote, Body: "web news"})
+	bob.fixturePost(api.PostMessageRequest{RoomID: apiRoom.ID, Kind: api.KindWarning, Body: "api news"})
 	for id, ago := range map[string]string{recent: "13 days", old: "15 days"} {
 		if _, err := r.pool.Exec(context.Background(), `UPDATE sessions SET state = 'ended', ended_at = now() - $2::interval
 			WHERE id = $1`, id, ago); err != nil {
@@ -164,13 +167,13 @@ func TestRecentWarnings(t *testing.T) {
 	bob := r.client(t, "dev:bob:acme-devs")
 	apiRoom := roomOf(t, bob.registerWorkingOn("b1", "acme/api", "x"), api.RoomRepo)
 	webRoom := roomOf(t, bob.registerWorkingOn("b2", "acme/web", "y"), api.RoomRepo)
-	stale := bob.post(api.PostMessageRequest{RoomID: apiRoom.ID, Kind: api.KindWarning, Body: "yesterday's news"})
+	stale := bob.fixturePost(api.PostMessageRequest{RoomID: apiRoom.ID, Kind: api.KindWarning, Body: "yesterday's news"})
 	age(t, r, stale.ID, 25*time.Hour)
-	short := bob.post(api.PostMessageRequest{RoomID: apiRoom.ID, Kind: api.KindWarning, Body: "renaming GetUserProfile"})
-	bob.post(api.PostMessageRequest{RoomID: apiRoom.ID, Kind: api.KindNote, Body: "a note"})
-	long := bob.post(api.PostMessageRequest{RoomID: apiRoom.ID, Kind: api.KindWarning, Body: strings.Repeat("é", 400)})
+	short := bob.fixturePost(api.PostMessageRequest{RoomID: apiRoom.ID, Kind: api.KindWarning, Body: "renaming GetUserProfile"})
+	bob.fixturePost(api.PostMessageRequest{RoomID: apiRoom.ID, Kind: api.KindNote, Body: "a note"})
+	long := bob.fixturePost(api.PostMessageRequest{RoomID: apiRoom.ID, Kind: api.KindWarning, Body: strings.Repeat("é", 400)})
 	for i := range 6 {
-		bob.post(api.PostMessageRequest{RoomID: webRoom.ID, Kind: api.KindWarning, Body: "web " + string(rune('a'+i))})
+		bob.fixturePost(api.PostMessageRequest{RoomID: webRoom.ID, Kind: api.KindWarning, Body: "web " + string(rune('a'+i))})
 	}
 
 	res := alice.registerWorkingOn("a1", "acme/api", "z")
@@ -195,8 +198,8 @@ func TestMessageLookup(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
 	alice := r.client(t, "dev:alice:acme-devs")
 	room := roomOf(t, alice.registerWorkingOn("a1", "acme/api", "x"), api.RoomRepo)
-	q := alice.post(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindQuestion, Body: "why?"})
-	reply := alice.post(api.PostMessageRequest{RoomID: room.ID, ThreadID: q.ID, Kind: api.KindAnswer, Body: "because"})
+	q := alice.fixturePost(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindQuestion, Body: "why?"})
+	reply := alice.fixturePost(api.PostMessageRequest{RoomID: room.ID, ThreadID: q.ID, Kind: api.KindAnswer, Body: "because"})
 	var got api.MessageLookup
 	alice.must(http.StatusOK, "GET", "/api/v1/messages/"+reply.ID, nil, &got)
 	if got.ID != reply.ID || got.Body != "because" || got.Room == nil || got.Room.Key != "acme/api" ||

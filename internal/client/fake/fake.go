@@ -61,12 +61,10 @@ type Server struct {
 	quarantined       map[string]bool // session id/turn seq
 	heldAt            map[string]time.Time
 
-	dismissed map[string]map[string]time.Time // person -> inbox item id -> dismissal
-	// escalateAfter: see SetEscalateAfter
-	escalateAfter time.Duration
-	inboxCounts   map[string]int   // person -> inbox size last told
-	inboxPerson   map[int64]string // inbox.changed seq -> its person
-	inboxReads    int
+	dismissed   map[string]map[string]time.Time // person -> inbox item id -> dismissal
+	inboxCounts map[string]int                  // person -> inbox size last told
+	inboxPerson map[int64]string                // inbox.changed seq -> its person
+	inboxReads  int
 }
 
 // TurnUpload records one PUT or DELETE of a turn.
@@ -249,6 +247,9 @@ func (s *Server) AddSession(person string, harness api.Harness, repo string) api
 func (s *Server) Post(author api.Principal, req api.PostMessageRequest) api.Message {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if req.SessionID != "" {
+		author.SessionID = req.SessionID
+	}
 	m, _ := s.postLocked(author, req)
 	return m
 }
@@ -584,7 +585,11 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, c caller) {
 			}
 		}
 		author := api.Principal{Person: c.person}
-		if req.SessionID != "" {
+		if req.SessionID == "" {
+			writeError(w, 400, "session_required", "only sessions may post")
+			return
+		}
+		{
 			if s.sessionWS[req.SessionID] != c.ws {
 				writeError(w, 403, "forbidden", "not your session")
 				return

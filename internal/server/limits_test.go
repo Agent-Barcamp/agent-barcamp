@@ -27,11 +27,11 @@ func TestMessageSizeLimits(t *testing.T) {
 	// six messages of 10 KiB do not fit into one page of history
 	var posted []api.Message
 	for i := range 6 {
-		posted = append(posted, alice.post(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote,
+		posted = append(posted, alice.fixturePost(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote,
 			Body: strconv.Itoa(i) + strings.Repeat("y", 10<<10)}))
 	}
 	// an old message of 40 KiB, from before the body limit
-	big := alice.post(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "big"})
+	big := alice.fixturePost(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "big"})
 	if _, err := r.pool.Exec(context.Background(), `UPDATE messages SET body = $2 WHERE id = $1`, big.ID,
 		strings.Repeat("z", 40<<10)); err != nil {
 		t.Fatal(err)
@@ -112,5 +112,5 @@ func TestPostRateLimit(t *testing.T) {
 		t.Fatalf("21st post: %d %+v Retry-After %q", resp.StatusCode, e, resp.Header.Get("Retry-After"))
 	}
 	// the person, posting without a session, is not limited by it
-	alice.post(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "from the web"})
+	alice.fixturePost(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "from the web"})
 }

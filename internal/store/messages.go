@@ -38,7 +38,11 @@ type Message struct {
 const messageColumns = `messages.id, messages.seq, messages.room_id, messages.author_person, messages.author_display,
 	messages.author_session, messages.kind, messages.body, messages.thread_id, messages.mentions,
 	messages.to_session_id, messages.created_at, messages.expires_at,
-	(SELECT s.attributes FROM sessions s WHERE s.id = messages.author_session),
+	COALESCE((SELECT handle FROM session_handles WHERE session_id = messages.author_session), ''),
+ (SELECT s.attributes FROM sessions s WHERE s.id = messages.author_session),
+ ARRAY(SELECT h.handle FROM unnest(messages.mentions) WITH ORDINALITY AS mention(value,ord)
+ JOIN session_handles h ON h.session_id=CASE WHEN mention.value ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' THEN mention.value::uuid END
+ ORDER BY mention.ord),
 	(SELECT count(*) FROM messages r WHERE r.thread_id = messages.id AND r.retracted_at IS NULL)`
 
 // messageRow holds the scan targets of messageColumns.
@@ -51,7 +55,7 @@ type messageRow struct {
 func (r *messageRow) fields() []any {
 	m := &r.m
 	return []any{&m.ID, &m.Seq, &m.RoomID, &m.Author.Person, &m.Author.DisplayName, &r.authorSession,
-		&m.Kind, &m.Body, &r.thread, &m.Mentions, &r.to, &m.CreatedAt, &m.ExpiresAt, &r.attrs, &m.Replies}
+		&m.Kind, &m.Body, &r.thread, &m.Mentions, &r.to, &m.CreatedAt, &m.ExpiresAt, &m.Author.SessionHandle, &r.attrs, &m.MentionHandles, &m.Replies}
 }
 
 // message completes the scanned message.
@@ -61,6 +65,9 @@ func (r *messageRow) message() Message {
 	// Messages reach every reader of their room, so only attributes
 	// visible to readers name the author's session.
 	m.Author.SessionName = api.SessionName(api.ReaderAttributes(r.attrs), m.Author.SessionID)
+	if len(m.MentionHandles) == 0 {
+		m.MentionHandles = nil
+	}
 	if len(m.Mentions) == 0 {
 		m.Mentions = nil
 	}

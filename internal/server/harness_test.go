@@ -351,3 +351,12 @@ func (s *stream) none(typ api.EventType, d time.Duration) {
 		}
 	}
 }
+
+// fixturePost uses a dedicated session for tests that only need room content.
+func (c *client) fixturePost(req api.PostMessageRequest, header ...string) api.Message {
+	c.t.Helper()
+	var res api.RegisterSessionResponse
+	c.must(http.StatusOK, "POST", "/api/v1/sessions", api.RegisterSessionRequest{Harness: api.HarnessCodex, HarnessSessionID: "fixture", Attributes: []api.Attribute{}}, &res)
+	req.SessionID = res.Session.ID
+	return c.post(req, header...)
+}

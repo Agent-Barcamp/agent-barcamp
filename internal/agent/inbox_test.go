@@ -41,7 +41,7 @@ func TestForYouFollowsTheInbox(t *testing.T) {
 			general = r.ID
 		}
 	}
-	asked := srv.Post(bob.Owner, api.PostMessageRequest{SessionID: bob.ID, RoomID: general, Kind: api.KindQuestion, Body: "Alice, is the migration done?", Mentions: []string{"alice"}})
+	asked := srv.Post(bob.Owner, api.PostMessageRequest{SessionID: bob.ID, RoomID: general, Kind: api.KindQuestion, Body: "Alice, is the migration done?", Mentions: []string{other.ID}})
 	eventually(t, "two items for you", func() bool { return h.status(t, "unknown").ForYou == 2 })
 
 	var inbox fake.Inbox
@@ -61,8 +61,9 @@ func TestForYouFollowsTheInbox(t *testing.T) {
 		t.Fatalf("dismissals = %q", got)
 	}
 
-	// answering as the person in the thread clears the question
-	answer := api.PostMessageRequest{RoomID: general, Kind: api.KindAnswer, ThreadID: inbox.Items[0].ThreadID, Body: "Yes, since Monday."}
+	// An answer by a session clears the question.
+	writer := h.register(t, api.HelperRegisterRequest{Harness: api.HarnessCodex, HarnessSessionID: "writer"})
+	answer := api.PostMessageRequest{SessionID: writer.Session.ID, RoomID: general, Kind: api.KindAnswer, ThreadID: inbox.Items[0].ThreadID, Body: "Yes, since Monday."}
 	if err := h.local.Do(context.Background(), "POST", "/v1/messages", answer, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -129,6 +130,6 @@ func TestStatusCountsHeldTurnsApart(t *testing.T) {
 			general = r.ID
 		}
 	}
-	srv.Post(bob.Owner, api.PostMessageRequest{SessionID: bob.ID, RoomID: general, Kind: api.KindQuestion, Body: "Alice, done?", Mentions: []string{"alice"}})
+	srv.Post(bob.Owner, api.PostMessageRequest{SessionID: bob.ID, RoomID: general, Kind: api.KindQuestion, Body: "Alice, done?", Mentions: []string{mine.ID}})
 	eventually(t, "a question and a held turn", func() bool { st := h.status(t, "unknown"); return st.ForYou == 2 && st.HeldTurns == 1 })
 }

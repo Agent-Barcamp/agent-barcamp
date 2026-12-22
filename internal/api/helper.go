@@ -79,6 +79,7 @@ type HelperBoundaryResponse struct {
 // HelperSession is the helper's view of one of its sessions
 // (GET /v1/sessions/resolve).
 type HelperSession struct {
+	SessionHandle    string       `json:"session_handle,omitempty"`
 	Harness          Harness      `json:"harness"`
 	HarnessSessionID string       `json:"harness_session_id"`
 	SessionID        string       `json:"session_id,omitempty"`
@@ -144,13 +145,16 @@ type EnrolStatus struct {
 // Status is what the Claude Code mod and the Codex statusline provider show
 // (GET /v1/status).
 type Status struct {
-	Connected bool         `json:"connected"`
-	Server    string       `json:"server"`
-	SessionID string       `json:"session_id"`
-	Rooms     []StatusRoom `json:"rooms"`
-	Online    int          `json:"online"`
-	Memory    MemoryStatus `json:"memory"`
-	Enrolment EnrolStatus  `json:"enrolment"`
+	SessionHandle string       `json:"session_handle,omitempty"`
+	Talking       int          `json:"talking"`
+	Waiting       int          `json:"waiting"`
+	Connected     bool         `json:"connected"`
+	Server        string       `json:"server"`
+	SessionID     string       `json:"session_id"`
+	Rooms         []StatusRoom `json:"rooms"`
+	Online        int          `json:"online"`
+	Memory        MemoryStatus `json:"memory"`
+	Enrolment     EnrolStatus  `json:"enrolment"`
 	// ForYou counts what waits for the workstation's person: questions
 	// that ask them or their sessions and held turns (GET /v1/inbox).
 	ForYou int `json:"for_you"`

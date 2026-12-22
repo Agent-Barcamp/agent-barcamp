@@ -23,7 +23,7 @@ func (s Session) Presence() api.Presence {
 }
 
 const sessionColumns = `s.id, s.person, s.display_name, s.workstation_id, s.harness, s.harness_session_id,
-	s.repo, s.repos, s.attributes, s.state, s.private, s.started_at, s.ended_at, s.last_seen_at`
+	s.repo, s.repos, s.attributes, s.state, s.private, s.started_at, s.ended_at, s.last_seen_at, (SELECT handle FROM session_handles WHERE session_id=s.id)`
 
 const sessionFrom = ` FROM sessions s`
 
@@ -31,7 +31,7 @@ const sessionFrom = ` FROM sessions s`
 func sessionFields(s *Session) []any {
 	return []any{&s.ID, &s.Owner.Person, &s.Owner.DisplayName, &s.WorkstationID,
 		&s.Harness, &s.HarnessSessionID, &s.Repo, &s.Repos, &s.Attributes, &s.State, &s.Private,
-		&s.StartedAt, &s.EndedAt, &s.LastSeen}
+		&s.StartedAt, &s.EndedAt, &s.LastSeen, &s.SessionHandle}
 }
 
 // finish completes a scanned session: its attributes are never nil, and
@@ -64,26 +64,27 @@ func (s *Store) GetSession(ctx context.Context, id string) (Session, error) {
 
 // SessionLabel is how readers see a session in lists: its name and state.
 type SessionLabel struct {
-	Name  string
-	State api.SessionState
+	Handle string
+	Name   string
+	State  api.SessionState
 }
 
 // SessionLabels returns the names of sessions as their readers see them,
 // from the attributes visible to readers (api.SessionName), and their
 // states.
 func (s *Store) SessionLabels(ctx context.Context, ids []string) (map[string]SessionLabel, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, attributes, state FROM sessions WHERE id = ANY($1::uuid[])`, ids)
+	rows, err := s.pool.Query(ctx, `SELECT id, attributes, state, handle FROM sessions JOIN session_handles ON session_id=id WHERE id = ANY($1::uuid[])`, ids)
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]SessionLabel{}
 	var (
-		id    string
-		attrs []api.Attribute
-		state api.SessionState
+		id, handle string
+		attrs      []api.Attribute
+		state      api.SessionState
 	)
-	_, err = pgx.ForEachRow(rows, []any{&id, &attrs, &state}, func() error {
-		out[id] = SessionLabel{Name: api.SessionName(api.ReaderAttributes(attrs), id), State: state}
+	_, err = pgx.ForEachRow(rows, []any{&id, &attrs, &state, &handle}, func() error {
+		out[id] = SessionLabel{Handle: handle, Name: api.SessionName(api.ReaderAttributes(attrs), id), State: state}
 		return nil
 	})
 	return out, err

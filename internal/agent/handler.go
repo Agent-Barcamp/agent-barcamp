@@ -293,6 +293,8 @@ func (a *Agent) Handler() http.Handler {
 		"GET /v1/messages/{id}",
 		"DELETE /v1/messages/{id}",
 		"GET /v1/sessions/{id}",
+		"GET /v1/sessions",
+		"GET /v1/sessions/{id}/exchanges",
 		"GET /v1/sessions/{id}/turns",
 		"GET /v1/sessions/{id}/summary",
 		// held turns of any of the person's sessions, by server session id

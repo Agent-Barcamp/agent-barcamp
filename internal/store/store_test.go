@@ -413,3 +413,20 @@ func TestJobLock(t *testing.T) {
 		t.Fatalf("job did not run: %v %v", ran, err)
 	}
 }
+
+func TestHandleVocabulary(t *testing.T) {
+	s, _ := newStore(t)
+	var n, bad int
+	err := s.pool.QueryRow(t.Context(), `SELECT count(*), count(*) FILTER(WHERE phrase !~ '^[a-z]+-[a-z]+$'
+ OR phrase ~ '(^|-)(rosa|luna|clara|serena)(-|$)' OR phrase IN ('ming-yue','qing-shan','stille-bach','nube-blanco')) FROM handle_pairs`).Scan(&n, &bad)
+	if err != nil || bad != 0 || n < 9000 {
+		t.Fatalf("%d phrases, %d invalid: %v", n, bad, err)
+	}
+	t.Logf("%d distinct handles", 99*n)
+	for _, phrase := range []string{"quiet-creek", "stiller-bach", "stille-quelle", "stilles-feuer", "lac-calme", "nube-blanca", "pinho-verde", "fiamma-calda", "api-hangat", "shiroi-kumo", "bai-yun"} {
+		var found bool
+		if err := s.pool.QueryRow(t.Context(), "SELECT EXISTS (SELECT FROM handle_pairs WHERE phrase=$1)", phrase).Scan(&found); err != nil || !found {
+			t.Fatalf("missing %s: %v", phrase, err)
+		}
+	}
+}

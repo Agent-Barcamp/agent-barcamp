@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"maps"
 	"net/http"
 	"slices"
 	"testing"
@@ -51,12 +50,9 @@ func TestAnswersWakeTheAsker(t *testing.T) {
 	if got := deliveriesOf(t, r, agent.ID); !slices.Equal(got, wakeA) {
 		t.Fatalf("agent answer in the room: deliveries %+v, want %+v", got, wakeA)
 	}
-	person := bob.post(api.PostMessageRequest{RoomID: room.ID, ThreadID: q.ID, Kind: api.KindAnswer, Body: "bob here"})
-	if got := deliveriesOf(t, r, person.ID); !slices.Equal(got, wakeA) {
-		t.Fatalf("person answer from the web: deliveries %+v, want %+v", got, wakeA)
-	}
+	bob.must(http.StatusBadRequest, "POST", "/api/v1/messages", api.PostMessageRequest{RoomID: room.ID, ThreadID: q.ID, Kind: api.KindAnswer, Body: "personal reply"}, nil)
 	// a reply to a reply lands in the question's thread and wakes the asker
-	nested := bob.post(api.PostMessageRequest{RoomID: room.ID, ThreadID: agent.ID, Kind: api.KindAnswer, Body: "and more"})
+	nested := bob.fixturePost(api.PostMessageRequest{RoomID: room.ID, ThreadID: agent.ID, Kind: api.KindAnswer, Body: "and more"})
 	if nested.ThreadID != q.ID {
 		t.Fatalf("reply to a reply has thread %s, want the root %s", nested.ThreadID, q.ID)
 	}
@@ -70,8 +66,8 @@ func TestAnswersWakeTheAsker(t *testing.T) {
 	}
 	var thread []api.Message
 	bob.must(http.StatusOK, "GET", "/api/v1/rooms/"+room.ID+"/messages?thread="+q.ID, nil, &thread)
-	if len(thread) != 4 {
-		t.Fatalf("thread holds %d messages, want 4: %+v", len(thread), thread)
+	if len(thread) != 3 {
+		t.Fatalf("thread holds %d messages, want 3: %+v", len(thread), thread)
 	}
 
 	// the asker's own answer, a note in the thread and an answer to a
@@ -103,18 +99,6 @@ func age(t *testing.T, r *replica, msgID string, d time.Duration) {
 	}
 }
 
-func reasons(in api.Inbox) map[string]string {
-	out := map[string]string{}
-	for _, it := range in.Items {
-		out[it.ID] = it.Reason
-	}
-	return out
-}
-
-// TestInboxScope checks whose questions reach a person's inbox: those that
-// ask the person at once, those that ask one of their sessions only after
-// going unanswered for ten minutes, all of them in the inbox of the asked
-// session, and that an answer by anyone but the asker settles a question.
 func TestInboxScope(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
 	alice := r.client(t, "dev:alice:acme-devs").enrol("laptop")
@@ -125,86 +109,52 @@ func TestInboxScope(t *testing.T) {
 	a2 := alice.registerWorkingOn("a2", "acme/api", "Docs").Session.ID
 	room := roomOf(t, aRes, api.RoomRepo)
 	a, b := aRes.Session.ID, bRes.Session.ID
-	st, _, _ := alice.stream("")
-
 	toSession := bob.post(api.PostMessageRequest{SessionID: b, ToSessionID: a, Kind: api.KindQuestion, Body: "per key?"})
 	mentionsSession := bob.post(api.PostMessageRequest{SessionID: b, RoomID: room.ID, Kind: api.KindQuestion,
 		Body: "who owns refill?", Mentions: []string{a}})
-	mentionsAlice := bob.post(api.PostMessageRequest{SessionID: b, RoomID: room.ID, Kind: api.KindQuestion,
-		Body: "alice, rate or burst?", Mentions: []string{"alice"}})
-	personToSession := erin.post(api.PostMessageRequest{ToSessionID: a, Kind: api.KindQuestion, Body: "erin asks the agent"})
-	// bob's session asks alice in the direct room alice opened with it
-	aliceWeb := r.client(t, "dev:alice:acme-devs")
-	opened := aliceWeb.post(api.PostMessageRequest{ToSessionID: b, Kind: api.KindNote, Body: "hi"})
-	inPersonRoom := bob.post(api.PostMessageRequest{SessionID: b, RoomID: opened.RoomID, Kind: api.KindQuestion, Body: "for you, alice?"})
-
+	e := erin.registerWorkingOn("e", "acme/api", "test").Session.ID
+	bob.must(400, "POST", "/api/v1/messages", api.PostMessageRequest{SessionID: b, RoomID: room.ID, Kind: api.KindQuestion, Body: "hi", Mentions: []string{"alice"}}, nil)
 	var in api.Inbox
-	alice.must(http.StatusOK, "GET", "/api/v1/me/inbox", nil, &in)
-	want := map[string]string{mentionsAlice.ID: api.ReasonAskedYou, inPersonRoom.ID: api.ReasonAskedYou}
-	if got := reasons(in); !maps.Equal(got, want) || in.Count != 2 {
-		t.Fatalf("fresh inbox %v, want %v", got, want)
+	check := func(session string, n int) {
+		t.Helper()
+		alice.must(200, "GET", "/api/v1/me/inbox?session="+session, nil, &in)
+		if in.Count != n {
+			t.Fatalf("session %s got %+v", session, in)
+		}
+		for _, item := range in.Items {
+			if item.Reason != api.ReasonAskedSession {
+				t.Fatal(item)
+			}
+		}
 	}
-	// the asked session sees what asks it, however young; the other
-	// session of alice does not
-	alice.must(http.StatusOK, "GET", "/api/v1/me/inbox?session="+a, nil, &in)
-	want = map[string]string{mentionsAlice.ID: api.ReasonAskedYou, inPersonRoom.ID: api.ReasonAskedYou,
-		toSession.ID: api.ReasonAskedSession, mentionsSession.ID: api.ReasonAskedSession, personToSession.ID: api.ReasonAskedSession}
-	if got := reasons(in); !maps.Equal(got, want) {
-		t.Fatalf("session inbox %v, want %v", got, want)
-	}
-	alice.must(http.StatusOK, "GET", "/api/v1/me/inbox?session="+a2, nil, &in)
-	if got := reasons(in); len(got) != 2 {
-		t.Fatalf("other session's inbox %v", got)
-	}
+	check(a, 2)
+	check(a2, 0)
 	if code := bob.do("GET", "/api/v1/me/inbox?session="+a, nil, nil); code < 400 {
-		t.Fatalf("bob reads the inbox of alice's session: %d", code)
+		t.Fatal(code)
 	}
-
-	// ten minutes without an answer escalate a question to the person,
-	// and the escalation job tells alice's workstations
-	for _, m := range []api.Message{toSession, mentionsSession, personToSession} {
-		age(t, r, m.ID, 11*time.Minute)
-	}
-	drain(st)
-	if err := r.srv.escalate(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if ev := st.next(api.EventInboxChanged); ev.Event.Count == nil || *ev.Event.Count != 5 {
-		t.Fatalf("escalation event %+v", ev.Event)
-	}
-	if err := r.srv.escalate(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	st.none(api.EventInboxChanged, 200*time.Millisecond)
-	alice.must(http.StatusOK, "GET", "/api/v1/me/inbox", nil, &in)
-	want = map[string]string{mentionsAlice.ID: api.ReasonAskedYou, inPersonRoom.ID: api.ReasonAskedYou,
-		toSession.ID: api.ReasonUnanswered, mentionsSession.ID: api.ReasonUnanswered, personToSession.ID: api.ReasonUnanswered}
-	if got := reasons(in); !maps.Equal(got, want) {
-		t.Fatalf("escalated inbox %v, want %v", got, want)
-	}
-
-	// an answer by anyone but the asker settles the question for alice,
-	// and tells her
+	age(t, r, toSession.ID, 11*time.Minute)
+	check(a, 2)
+	check(a2, 0)
 	bob.post(api.PostMessageRequest{SessionID: b, RoomID: room.ID, ThreadID: mentionsSession.ID, Kind: api.KindAnswer, Body: "self"})
-	erin.post(api.PostMessageRequest{RoomID: room.ID, ThreadID: mentionsAlice.ID, Kind: api.KindAnswer, Body: "burst"})
-	if ev := st.next(api.EventInboxChanged); ev.Event.Count == nil {
-		t.Fatalf("answer event %+v", ev.Event)
+	check(a, 2)
+	erin.post(api.PostMessageRequest{SessionID: e, RoomID: room.ID, ThreadID: mentionsSession.ID, Kind: api.KindAnswer, Body: "burst"})
+	check(a, 1)
+	if _, err := r.srv.Store.EndSession(t.Context(), a); err != nil {
+		t.Fatal(err)
 	}
-	alice.must(http.StatusOK, "GET", "/api/v1/me/inbox", nil, &in)
-	if got := reasons(in); len(got) != 4 || got[mentionsAlice.ID] != "" || got[mentionsSession.ID] == "" {
-		t.Fatalf("after answers %v", got)
-	}
+	check("", 0)
 }
 
-// TestInboxDismissIsUndoable checks the list of dismissed questions and
+// TestInboxDismiss// TestInboxDismissIsUndoable checks the list of dismissed questions and
 // restoring one.
 func TestInboxDismissIsUndoable(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
 	alice := r.client(t, "dev:alice:acme-devs")
 	bob := r.client(t, "dev:bob:acme-devs")
-	room := roomOf(t, alice.registerWorkingOn("a1", "acme/api", "x"), api.RoomRepo)
-	q := bob.post(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindQuestion, Body: "alice?", Mentions: []string{"alice"}})
-	old := bob.post(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindQuestion, Body: "long ago?", Mentions: []string{"alice"}})
+	ar := alice.registerWorkingOn("a1", "acme/api", "x")
+	room := roomOf(t, ar, api.RoomRepo)
+	q := bob.fixturePost(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindQuestion, Body: "alice?", Mentions: []string{ar.Session.ID}})
+	old := bob.fixturePost(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindQuestion, Body: "long ago?", Mentions: []string{ar.Session.ID}})
 
 	alice.must(http.StatusNoContent, "POST", "/api/v1/me/inbox/"+q.ID+"/dismiss", nil, nil)
 	alice.must(http.StatusNoContent, "POST", "/api/v1/me/inbox/"+old.ID+"/dismiss", nil, nil)
@@ -218,7 +168,7 @@ func TestInboxDismissIsUndoable(t *testing.T) {
 		t.Fatalf("inbox after dismissal %+v", in)
 	}
 	alice.must(http.StatusOK, "GET", "/api/v1/me/inbox?dismissed=1", nil, &in)
-	if len(in.Items) != 1 || in.Items[0].ID != q.ID || in.Items[0].DismissedAt == nil || in.Items[0].Reason != api.ReasonAskedYou {
+	if len(in.Items) != 1 || in.Items[0].ID != q.ID || in.Items[0].DismissedAt == nil || in.Items[0].Reason != api.ReasonAskedSession {
 		t.Fatalf("dismissed list %+v", in)
 	}
 	alice.must(http.StatusNoContent, "POST", "/api/v1/me/inbox/"+q.ID+"/restore", nil, nil)
@@ -235,15 +185,4 @@ func TestInboxDismissIsUndoable(t *testing.T) {
 	alice.must(http.StatusBadRequest, "POST", "/api/v1/me/inbox/"+api.HeldTurnID(q.ID, 1)+"/restore", nil, nil)
 	alice.must(http.StatusNotFound, "POST", "/api/v1/me/inbox/00000000-0000-0000-0000-000000000000/restore", nil, nil)
 	alice.must(http.StatusBadRequest, "GET", "/api/v1/me/inbox?dismissed=maybe", nil, nil)
-}
-
-// drain empties what a stream received so far.
-func drain(s *stream) {
-	for {
-		select {
-		case <-s.events:
-		case <-time.After(100 * time.Millisecond):
-			return
-		}
-	}
 }

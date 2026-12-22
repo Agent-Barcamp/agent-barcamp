@@ -29,24 +29,25 @@ const (
 
 // historyRow is a message as history and threads show it.
 type historyRow struct {
-	ID       string    `json:"id"`
-	Seq      int64     `json:"seq"`
-	Kind     string    `json:"kind"`
-	Author   string    `json:"author"`
-	Person   string    `json:"person"`
-	Session  string    `json:"session,omitempty"`
-	Thread   string    `json:"thread,omitempty"`
-	Replies  int       `json:"replies,omitempty"`
-	Mentions []string  `json:"mentions,omitempty"`
-	At       time.Time `json:"at"`
-	Body     string    `json:"body"`
+	ID             string    `json:"id"`
+	Seq            int64     `json:"seq"`
+	Kind           string    `json:"kind"`
+	Author         string    `json:"author"`
+	Person         string    `json:"person"`
+	Session        string    `json:"session,omitempty"`
+	Thread         string    `json:"thread,omitempty"`
+	Replies        int       `json:"replies,omitempty"`
+	Mentions       []string  `json:"mentions,omitempty"`
+	MentionHandles []string  `json:"mention_handles,omitempty"`
+	At             time.Time `json:"at"`
+	Body           string    `json:"body"`
 	// CutBytes is how much of the body is not shown.
 	CutBytes int `json:"cut_bytes,omitempty"`
 }
 
 func rowOf(m api.Message, maxBody int) historyRow {
 	r := historyRow{ID: m.ID, Seq: m.Seq, Kind: string(m.Kind), Author: authorName(m.Author), Person: m.Author.Person,
-		Session: m.Author.SessionID, Thread: m.ThreadID, Replies: m.Replies, Mentions: m.Mentions, At: m.CreatedAt}
+		Session: m.Author.SessionID, Thread: m.ThreadID, Replies: m.Replies, Mentions: m.Mentions, MentionHandles: m.MentionHandles, At: m.CreatedAt}
 	r.Body, r.CutBytes = transcript.Cut(m.Body, maxBody)
 	if m.Truncated && r.CutBytes == 0 {
 		r.CutBytes = -1 // cut by the server, length unknown
@@ -258,7 +259,7 @@ func (s *server) message(ctx context.Context, _ *mcp.CallToolRequest, in Message
 	return jsonResult(untrusted, res, res)
 }
 
-// inboxRow is a question waiting for this session or its person, with
+// inboxRow is a question waiting for this session, with
 // the call that answers it, or a held turn.
 type inboxRow struct {
 	ID     string    `json:"id"`
@@ -298,10 +299,11 @@ type InboxOutput struct {
 }
 
 func (s *server) inbox(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, InboxOutput, error) {
-	path := "/v1/inbox"
-	if me, err := s.self(ctx); err == nil {
-		path += "?session=" + url.QueryEscape(me.SessionID)
+	me, err := s.self(ctx)
+	if err != nil {
+		return nil, InboxOutput{}, err
 	}
+	path := "/v1/inbox?session=" + url.QueryEscape(me.SessionID)
 	var in api.Inbox
 	if err := s.o.Helper.Do(ctx, http.MethodGet, path, nil, &in); err != nil {
 		return nil, InboxOutput{}, err
@@ -318,10 +320,9 @@ func (s *server) inbox(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) 
 		}
 		rows = append(rows, r)
 	}
-	prefix := "Nothing waits for this session or its person.\n"
+	prefix := "Nothing waits for this session.\n"
 	if len(rows) > 0 {
-		prefix = "Questions waiting for an answer from this session (reason asked_session) or its person (asked_you, " +
-			"unanswered), newest first; answer with the answer_with call. Held turns are reviewed by the person.\n"
+		prefix = "Questions waiting for this session, newest first. Use answer_with to reply. Held turns are reviewed by the person.\n"
 	}
 	text, n, err := fitting(prefix+untrusted, rows)
 	if err != nil {

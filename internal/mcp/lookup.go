@@ -341,6 +341,7 @@ type turnView struct {
 // sessionHeader is the part of a session an answer repeats: who, where,
 // what state, and its attributes as name=value.
 type sessionHeader struct {
+	Handle     string           `json:"session_handle,omitempty"`
 	ID         string           `json:"id"`
 	Name       string           `json:"name"`
 	Person     string           `json:"person"`
@@ -354,7 +355,7 @@ type sessionHeader struct {
 }
 
 func headerOf(s api.Session) sessionHeader {
-	h := sessionHeader{ID: s.ID, Name: s.SessionName, Person: s.Owner.Person, Harness: s.Harness, Repo: s.Repo, State: s.State,
+	h := sessionHeader{ID: s.ID, Handle: s.SessionHandle, Name: s.SessionName, Person: s.Owner.Person, Harness: s.Harness, Repo: s.Repo, State: s.State,
 		Private: s.Private, StartedAt: s.StartedAt, EndedAt: s.EndedAt}
 	for _, a := range s.Attributes {
 		h.Attributes = append(h.Attributes, a.Name+"="+a.Value)

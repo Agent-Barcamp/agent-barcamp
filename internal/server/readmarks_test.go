@@ -19,9 +19,9 @@ func TestReadByMessageID(t *testing.T) {
 	room := roomOf(t, alice.registerWorkingOn("a1", "acme/api", "x"), api.RoomRepo)
 	web := roomOf(t, alice.registerWorkingOn("a2", "acme/web", "y"), api.RoomRepo)
 	bob.registerWorkingOn("b1", "acme/api", "w")
-	bob.post(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "one"})
-	newest := bob.post(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "two"})
-	other := bob.post(api.PostMessageRequest{RoomID: web.ID, Kind: api.KindNote, Body: "elsewhere"})
+	bob.fixturePost(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "one"})
+	newest := bob.fixturePost(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "two"})
+	other := bob.fixturePost(api.PostMessageRequest{RoomID: web.ID, Kind: api.KindNote, Body: "elsewhere"})
 
 	alice.must(http.StatusNotFound, "POST", "/api/v1/rooms/"+room.ID+"/read", api.ReadRequest{MessageID: other.ID}, nil)
 	alice.must(http.StatusNoContent, "POST", "/api/v1/rooms/"+room.ID+"/read", api.ReadRequest{MessageID: newest.ID}, nil)
@@ -46,8 +46,8 @@ func TestHistoryReadAdvancesUnread(t *testing.T) {
 		t.Fatalf("stream %d", code)
 	}
 	defer st.close()
-	q := alice.post(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindQuestion, Body: "who owns the api?", Mentions: []string{b.ID}})
-	alice.post(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "context"})
+	q := alice.fixturePost(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindQuestion, Body: "who owns the api?", Mentions: []string{b.ID}})
+	alice.fixturePost(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "context"})
 	if n := unreadIn(t, bob, room.ID); n != 2 {
 		t.Fatalf("unread before %d", n)
 	}

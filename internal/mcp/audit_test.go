@@ -153,8 +153,8 @@ func TestPostSaysWhoSeesIt(t *testing.T) {
 		t.Fatalf("question to an ended session: %q", text)
 	}
 	text = must(t, callTool, "barcamp_post", map[string]any{"kind": "answer", "room": "platform", "thread": "[barcamp:msg:" + rootID + "]",
-		"body": "yes", "mentions": []string{otherID, "bob"}})
-	if !strings.Contains(text, "wakes the session that asked") || !strings.Contains(text, "bob as people") {
+		"body": "yes", "mentions": []string{otherID}})
+	if !strings.Contains(text, "wakes the session that asked") || !strings.Contains(text, otherID) {
 		t.Fatalf("answer: %q", text)
 	}
 	req, _ := h.bodies["POST /v1/messages"].(api.PostMessageRequest)

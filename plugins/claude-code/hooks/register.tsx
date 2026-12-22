@@ -8,13 +8,14 @@ import type { EngineInterface, Register } from 'claude-code'
 import type { Section } from '../types'
 import { enrol, flip, HELPER_DOWN, SWITCHED_OFF, join, openPane, PANE_ID, poll, refreshPane, setPrivate, statusText, waiting } from './actions'
 import { drawBand } from './band'
-import { drawNotice } from './notice'
+import { drawNotice, drawPost } from './notice'
 import { plain, statusSegments } from './format'
 import { drawPane, segmentsText } from './pane'
 import { getSnapshot } from './session'
 
 /** `/barcamp <word>`: the pane's section it scrolls to; `online` is the word of older versions. */
 const SECTIONS: Record<string, Section> = {
+  waiting: 'for-you', conversations: 'activity', sessions: 'fire',
   now: 'for-you',
   'for-you': 'for-you',
   happened: 'activity',
@@ -29,7 +30,7 @@ const SECTIONS: Record<string, Section> = {
 const PANE_REFRESH_TICKS = 3
 
 const USAGE = [
-  '/barcamp [now|for-you|happened|fire|rooms|memory|search]  open the pane (at that section)',
+  '/barcamp [waiting|conversations|sessions|rooms|memory|search]  open the pane (at that section)',
   '/barcamp status                        print the status line',
   '/barcamp private on|off                stop or resume this session\'s memory',
   '/barcamp private always|default        every new session starts private, or keeps memory again',
@@ -37,7 +38,7 @@ const USAGE = [
   '/barcamp join repo|task <key>          join another room',
   '/barcamp enrol [<server URL>] [replace]  sign this workstation in (the configured server without a URL)',
   '/barcamp help                          this list',
-  'In the band above the prompt and in the pane: ctrl+x tab, then a key (a answer, g let the agent answer, o open, x dismiss).',
+  'In the band above the prompt and in the pane: ctrl+x tab, then a key (g let the agent answer, o open, x dismiss).',
 ].join('\n')
 
 /** The keys of the pane, said when it opens with the keyboard. */
@@ -52,7 +53,7 @@ export const register: Register = on => {
     await $.command.register({
       name: 'barcamp',
       description: 'Agent Barcamp: what waits for you, who is around the fire, rooms, session memory',
-      argumentHint: '[now|fire|rooms|memory|search|status|private|join|enrol|off|on|help]',
+      argumentHint: '[waiting|conversations|sessions|rooms|memory|search|status|private|join|enrol|off|on|help]',
       immediate: true,
     })
     if (e.isInteractive) {
@@ -105,6 +106,7 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => (await drawBand($, e)) ?? next(e))
 
   // A wake notice's row shows the peer's message to the person; the model still reads the notice alone.
+  on('ui.render', { component: 'ToolUse' }, ($, e, next) => drawPost($, e, () => next(e)))
   on('ui.render', { component: 'UserMessage' }, ($, e, next) => drawNotice($, e, () => next(e)))
 
   on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {

@@ -71,11 +71,10 @@ test('room names shorten only to fit, from the left of the owner part', () => {
 })
 
 test('the sections and their order are the web\'s', () => {
-  assert.deepEqual([PHRASES.forYou, PHRASES.justHappened, PHRASES.aroundTheFire], ['For you', 'Just happened', 'Around the fire'])
-  assert.equal(PHRASES.counted(PHRASES.forYou, 3), 'For you · 3')
+  assert.deepEqual([PHRASES.forYou, PHRASES.justHappened, PHRASES.aroundTheFire], ['Waiting', 'Just happened', 'Sessions'])
+  assert.equal(PHRASES.counted(PHRASES.forYou, 3), 'Waiting · 3')
   assert.equal(PHRASES.putAside, 'Put aside')
   assert.equal(PHRASES.putAsideDone, 'Put aside. The question stays in its room.')
-  assert.equal(PHRASES.answerAs('Dana'), 'Answer Dana as yourself')
 })
 
 test('a session is named by what it works on, else its branch, else a short id', () => {

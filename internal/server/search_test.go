@@ -34,8 +34,8 @@ func TestSearchDiversifiesSessions(t *testing.T) {
 			te("a", "rename GetUserProfile to FetchUserProfile in handler "+strings.Repeat("FetchUserProfile ", 5))), nil)
 	}
 	room := roomOf(t, carol.register("c2", "acme/api", "main"), api.RoomRepo).ID
-	q := carol.post(api.PostMessageRequest{RoomID: room, Kind: api.KindQuestion, Body: "who renamed it?"})
-	warning := carol.post(api.PostMessageRequest{RoomID: room, ThreadID: q.ID, Kind: api.KindWarning,
+	q := carol.fixturePost(api.PostMessageRequest{RoomID: room, Kind: api.KindQuestion, Body: "who renamed it?"})
+	warning := carol.fixturePost(api.PostMessageRequest{RoomID: room, ThreadID: q.ID, Kind: api.KindWarning,
 		Body: "FetchUserProfile replaces GetUserProfile; the deprecated alias goes next week"})
 
 	bob := r.client(t, "dev:bob:acme-devs")
@@ -190,7 +190,7 @@ func TestSearchRanksPreciseItemsFirst(t *testing.T) {
 	carol.must(http.StatusNoContent, "PUT", turnPath(other.ID, 1), turnBody(1,
 		te("a", strings.Repeat("FetchUserProfile alias ", 50))), nil)
 	room := roomOf(t, carol.register("c2", "acme/api", "main"), api.RoomRepo).ID
-	warning := carol.post(api.PostMessageRequest{RoomID: room, Kind: api.KindWarning,
+	warning := carol.fixturePost(api.PostMessageRequest{RoomID: room, Kind: api.KindWarning,
 		Body: "Heads-up: GetUserProfile is renamed to FetchUserProfile. The old name stays as a deprecated alias until v3."})
 
 	bob := r.client(t, "dev:bob:acme-devs")
@@ -210,8 +210,8 @@ func TestSearchRanksPreciseItemsFirst(t *testing.T) {
 
 	// the exact phrase ranks above an item that holds the words apart,
 	// although that one is newer
-	phrase := carol.post(api.PostMessageRequest{RoomID: room, Kind: api.KindNote, Body: "we keep a deprecated alias for one release"})
-	apart := carol.post(api.PostMessageRequest{RoomID: room, Kind: api.KindNote, Body: "the alias is deprecated for one release"})
+	phrase := carol.fixturePost(api.PostMessageRequest{RoomID: room, Kind: api.KindNote, Body: "we keep a deprecated alias for one release"})
+	apart := carol.fixturePost(api.PostMessageRequest{RoomID: room, Kind: api.KindNote, Body: "the alias is deprecated for one release"})
 	bob.must(http.StatusOK, "GET", searchPath("deprecated alias", "room", room), nil, fresh(&hits))
 	pos := map[string]int{}
 	for i, h := range hits {
@@ -229,7 +229,7 @@ func TestSearchPages(t *testing.T) {
 	carol := r.client(t, "dev:carol:acme-devs").enrol("desk")
 	room := roomOf(t, carol.register("c1", "acme/api", "main"), api.RoomRepo).ID
 	for i := range 5 {
-		carol.post(api.PostMessageRequest{RoomID: room, Kind: api.KindNote, Body: fmt.Sprintf("pagination note %d", i)})
+		carol.fixturePost(api.PostMessageRequest{RoomID: room, Kind: api.KindNote, Body: fmt.Sprintf("pagination note %d", i)})
 	}
 	bob := r.client(t, "dev:bob:acme-devs")
 	seen := map[string]bool{}

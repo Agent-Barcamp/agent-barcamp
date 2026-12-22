@@ -5,7 +5,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, StateDollar } from 'claude-code'
 
-import type { DismissedItem, InboxState, MessageKind, PaneData, Snapshot, ThreadView } from '../types'
+import type { DismissedItem, InboxState, PaneData, Snapshot, ThreadView } from '../types'
 import { helper, socketPath } from './helper'
 import type { Helper } from './helper'
 
@@ -14,7 +14,7 @@ export function noHelper(): Snapshot {
 }
 
 function emptyPane(): PaneData {
-  return { messages: [], seats: [], activity: [], turns: [], hits: [], query: '', notice: '' }
+  return { messages: [], seats: [], exchanges: [], conversation: '', turns: [], hits: [], query: '', notice: '' }
 }
 
 export function emptyInbox(): InboxState {
@@ -30,13 +30,11 @@ const room = atom({ plugin: 'agent-barcamp', key: 'room' } as const, '')
 const thread = atom({ plugin: 'agent-barcamp', key: 'thread' } as const, null as ThreadView | null, {
   shape: 'thread-2',
 })
-const inbox = atom({ plugin: 'agent-barcamp', key: 'inbox' } as const, emptyInbox(), { shape: 'inbox-2' })
-const answering = atom({ plugin: 'agent-barcamp', key: 'answering' } as const, '')
+const inbox = atom({ plugin: 'agent-barcamp', key: 'inbox' } as const, emptyInbox(), { shape: 'inbox-3' })
 /** The question the band shows and the pane's keys act on; '' is the newest. */
 const selected = atom({ plugin: 'agent-barcamp', key: 'selected' } as const, '')
-const postKind = atom({ plugin: 'agent-barcamp', key: 'postKind' } as const, 'note')
 const pane = atom({ plugin: 'agent-barcamp', key: 'pane' } as const, emptyPane(), {
-  shape: 'pane-2',
+  shape: 'pane-3',
 })
 const toasted = atom({ plugin: 'agent-barcamp', key: 'toasted' } as const, '')
 const dismissed = atom({ plugin: 'agent-barcamp', key: 'dismissed' } as const, null as DismissedItem | null, {
@@ -62,12 +60,6 @@ export function getInbox($: StateDollar): Promise<InboxState> {
 export async function setInbox($: StateDollar, value: InboxState): Promise<void> {
   await update($, inbox, () => value)
 }
-export function getAnswering($: StateDollar): Promise<string> {
-  return read($, answering)
-}
-export async function setAnswering($: StateDollar, value: string): Promise<void> {
-  await update($, answering, () => value)
-}
 export function getSelected($: StateDollar): Promise<string> {
   return read($, selected)
 }
@@ -79,12 +71,6 @@ export function getRoom($: StateDollar): Promise<string> {
 }
 export async function setRoom($: StateDollar, value: string): Promise<void> {
   await update($, room, () => value)
-}
-export function getPostKind($: StateDollar): Promise<MessageKind> {
-  return read($, postKind)
-}
-export async function setPostKind($: StateDollar, value: MessageKind): Promise<void> {
-  await update($, postKind, () => value)
 }
 export function getPane($: StateDollar): Promise<PaneData> {
   return read($, pane)

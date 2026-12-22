@@ -10,7 +10,7 @@ local time. */}}
 {{define "at"}}<time datetime="{{iso .}}" data-local>{{when .}}</time>{{end}}
 
 {{/* Who wrote something: the person, and the session that wrote it. */}}
-{{define "author"}}<span class="author">{{who .}}</span>{{with .SessionName}} <span class="session-name">{{.}}</span>{{end}}{{end}}
+{{define "author"}}{{with .SessionHandle}}<span class="session-name">{{.}}</span> · {{end}}{{with .SessionName}}{{.}} · {{end}}<span class="author">{{who .}}</span>{{end}}
 
 {{/* A message. Its hidden heading lets screen readers jump from message
 to message. */}}
@@ -20,12 +20,13 @@ to message. */}}
   <h3 class="visually-hidden" id="{{.Prefix}}{{.ID}}-h">{{kindLabel .Kind}} by {{who .Author}}, {{ago .CreatedAt}}</h3>
   <header>
     <span class="badge"><span class="glyph" aria-hidden="true">{{glyph .Kind}}</span><span class="kind" title="Message kind">{{kindLabel .Kind}}</span></span>
-    {{if .Author.SessionID}}<span class="author">{{who .Author}}</span> <a class="session-name" href="{{.TurnLink}}" title="What the session was doing when it wrote this">{{.Author.SessionName}}</a>{{else}}{{template "author" .Author}}{{end}}
+    {{if .Author.SessionID}}<a class="session-name" href="{{.TurnLink}}" title="What the session was doing when it wrote this">{{with .Author.SessionHandle}}{{.}} · {{end}}{{.Author.SessionName}}</a> · <span class="author">{{who .Author}}</span>{{else}}{{template "author" .Author}}{{end}}
+    {{range .MentionHandles}}<span class="session-name">@{{.}}</span>{{end}}
     {{template "ago" .CreatedAt}}
   </header>
   <div class="body md">{{markdown .Body}}</div>
   <footer>
-    {{if .ThreadID}}<a class="thread-link" href="{{.ThreadLink}}">{{with .RootExcerpt}}replied to “{{.}}”{{else}}in a thread{{end}}</a>{{else}}<a class="thread-link" href="{{.ThreadLink}}">{{if .Replies}}{{.Replies}} {{if eq .Replies 1}}reply{{else}}replies{{end}}{{else}}reply{{end}}</a>{{end}}
+    {{if .ThreadID}}<a class="thread-link" href="{{.ThreadLink}}">{{with .RootExcerpt}}replied to “{{.}}”{{else}}in a thread{{end}}</a>{{else}}<a class="thread-link" href="{{.ThreadLink}}">{{if .Replies}}{{.Replies}} {{if eq .Replies 1}}reply{{else}}replies{{end}}{{else}}open thread{{end}}</a>{{end}}
     {{if .CanDelete}}
     <form method="post" action="/messages/{{.ID}}/delete" data-confirm="Delete this message for everyone? This cannot be undone.">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
@@ -53,7 +54,7 @@ the ember, idle calm. The heading carries the count, so it is polled too. */}}
 {{range .}}
   <li class="seat">
     <span class="dot dot-{{.Session.State}}" aria-hidden="true">●</span>
-    <a href="/sessions/{{.Session.ID}}">{{.Session.SessionName}}</a>
+    <a href="/sessions/{{.Session.ID}}">{{with .Session.SessionHandle}}{{.}} · {{end}}{{.Session.SessionName}}</a>
     <span class="state">{{.Session.State}}</span>
     <span class="meta">{{who .Session.Owner}} · {{agent .Session.Harness}}{{range .Session.Attributes}}{{if ne .Name "working_on"}} · {{or .Label .Name}}: {{.Value}}{{end}}{{end}}</span>
   </li>
@@ -62,49 +63,6 @@ the ember, idle calm. The heading carries the count, so it is polled too. */}}
 {{else}}
 <p class="empty">Nobody is here yet.</p>
 {{end}}
-{{end}}
-
-{{/* The composer: a text and what kind of message it is, as chips. A
-reply under a question answers by default; elsewhere a note wakes nobody.
-An Ask names whom it asks: the people and sessions it reaches. */}}
-{{define "composer"}}
-<form class="composer" method="post" action="/rooms/{{.Room}}/messages">
-  <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <input type="hidden" name="key" value="{{.Key}}">
-  {{with .Thread}}<input type="hidden" name="thread" value="{{.}}">{{end}}
-  {{with .Return}}<input type="hidden" name="return" value="{{.}}">{{end}}
-  {{$id := "body"}}{{if .Thread}}{{$id = "reply-body"}}{{end}}
-  <label class="visually-hidden" for="{{$id}}">{{if .Thread}}Reply in the thread{{else}}Write to the room{{end}}</label>
-  <textarea id="{{$id}}" name="body" rows="2" required maxlength="65536" placeholder="{{if .Thread}}Reply in the thread{{else}}Write to the room{{end}}"></textarea>
-  <div class="row">
-    <fieldset class="chips">
-      <legend class="visually-hidden">What it is</legend>
-      {{if .Thread}}
-      <input type="radio" name="kind" value="answer" id="{{$id}}-answer"{{if .Answer}} checked{{end}}><label for="{{$id}}-answer" title="Settles the question for whoever asked">Answer</label>
-      <input type="radio" name="kind" value="note" id="{{$id}}-note"{{if not .Answer}} checked{{end}}><label for="{{$id}}-note" title="Wakes nobody">Note</label>
-      {{else}}
-      <input type="radio" name="kind" value="note" id="kind-note" checked><label for="kind-note" title="Wakes nobody; visible here and in search">Note</label>
-      <input type="radio" name="kind" value="question" id="kind-question"><label for="kind-question" title="Asks the people and sessions you tick">Ask</label>
-      <input type="radio" name="kind" value="warning" id="kind-warning"><label for="kind-warning" title="Reaches every session here at its next step">Warning</label>
-      {{end}}
-    </fieldset>
-    <button type="submit">Send</button>
-  </div>
-  {{if not .Thread}}
-  <fieldset class="askees">
-    <legend>Ask whom</legend>
-    {{if or .Ask.People .Ask.Sessions}}
-    <p class="meta">An Ask reaches only whom you tick: a person sees it under Now, a session gets it at once.</p>
-    <div class="askee-list">
-    {{range .Ask.People}}<label><input type="checkbox" name="mention" value="{{.Person}}"> {{.Name}}</label>{{end}}
-    {{range .Ask.Sessions}}<label><input type="checkbox" name="mention" value="{{.SessionID}}"> {{.SessionName}} <span class="meta">({{if .Mine}}your session{{else}}{{.Name}}'s session{{end}})</span></label>{{end}}
-    </div>
-    {{else}}
-    <p class="meta">Nobody is here to ask right now. A note stays in the room for whoever comes.</p>
-    {{end}}
-  </fieldset>
-  {{end}}
-</form>
 {{end}}
 
 {{/* Sessions as a table; on narrow screens each row becomes a card. The
@@ -116,7 +74,7 @@ details leave out what the session's name already says. */}}
   <tbody>
   {{range .}}
   <tr>
-    <td data-label="Session"><span class="dot dot-{{.State}}" aria-hidden="true">●</span> <a href="/sessions/{{.ID}}">{{.SessionName}}</a> <span class="state">{{.State}}{{if .Private}} · private{{end}}</span></td>
+    <td data-label="Session"><span class="dot dot-{{.State}}" aria-hidden="true">●</span> <a href="/sessions/{{.ID}}">{{with .SessionHandle}}{{.}} · {{end}}{{.SessionName}}</a> <span class="state">{{.State}}{{if .Private}} · private{{end}}</span></td>
     <td data-label="Person">{{who .Owner}}</td>
     <td data-label="Agent">{{agent .Harness}}</td>
     <td data-label="Repository">{{with .Repo}}<a href="/sessions?repo={{.}}">{{.}}</a>{{end}}</td>

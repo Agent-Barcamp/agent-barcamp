@@ -35,6 +35,13 @@ func (a *app) register(devToken, harnessID, repo, workingOn string) (api.Session
 
 func (a *app) postAs(devToken string, req api.PostMessageRequest) api.Message {
 	a.t.Helper()
+	if req.SessionID == "" {
+		var res api.RegisterSessionResponse
+		if a.apiAs(devToken, "POST", "/api/v1/sessions", api.RegisterSessionRequest{Harness: api.HarnessCodex, HarnessSessionID: "fixture", Attributes: []api.Attribute{}}, &res) != 200 {
+			a.t.Fatal("fixture session")
+		}
+		req.SessionID = res.Session.ID
+	}
 	var m api.Message
 	if s := a.apiAs(devToken, "POST", "/api/v1/messages", req, &m); s != http.StatusOK {
 		a.t.Fatalf("post %+v: %d", req, s)
@@ -70,12 +77,11 @@ func TestHomeNow(t *testing.T) {
 	aSess, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
 	bSess, _ := a.register(bobDev, "b1", "acme/api", "Metrics for rejected requests")
 	_, web := a.register(bobDev, "b2", "acme/web", "Web front end")
-	// a question to alice's session alone stays with the session for ten
-	// minutes; this one also asks alice
+
 	direct := a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, ToSessionID: aSess.ID, Kind: api.KindQuestion,
-		Body: "Is the limiter **per key**?", Mentions: []string{"alice"}})
+		Body: "Is the limiter **per key**?", Mentions: []string{aSess.ID}})
 	mention := a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, RoomID: room.ID, Kind: api.KindQuestion,
-		Body: "Who owns refill?", Mentions: []string{"alice"}})
+		Body: "Who owns refill?", Mentions: []string{aSess.ID}})
 	a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, RoomID: room.ID, Kind: api.KindNote, Body: "Load test is green"})
 	// alice's turn is held for review
 	a.uploadTurn(aliceDev, aSess.ID, 1, "deploy with FAKE-KEY")
@@ -99,8 +105,8 @@ func TestHomeNow(t *testing.T) {
 	forYou := section(t, body, "for-you-h")
 	for _, want := range []string{
 		"Is the limiter <strong>per key</strong>?", "Who owns refill?", "Metrics for rejected requests",
-		`action="/rooms/` + room.ID + `/messages"`, `name="thread" value="` + mention.ID + `"`,
-		`name="kind" value="answer"`, `name="return" value="/"`,
+		"Ask your session to reply.",
+
 		`action="/inbox/` + direct.ID + `/dismiss"`, ">Put aside<",
 		"held for review", `href="/sessions/` + aSess.ID + `?turn=1#turn-1"`, ">Review<",
 	} {
@@ -128,13 +134,12 @@ func TestHomeNow(t *testing.T) {
 		t.Errorf("fire in acme/web: %s", fire)
 	}
 
-	// Answering from the home page posts into the thread and comes back.
 	token := alice.csrf()
-	s, loc, _ := alice.post("/rooms/"+room.ID+"/messages", url.Values{"csrf": {token}, "kind": {"answer"}, "thread": {mention.ID},
-		"body": {"I do"}, "return": {"/"}})
-	if s != http.StatusSeeOther || loc != "/" {
-		t.Fatalf("answer: %d %s", s, loc)
+	if strings.Contains(forYou, "<textarea") {
+		t.Fatal("personal reply form")
 	}
+	a.postAs(aliceDev, api.PostMessageRequest{SessionID: aSess.ID, RoomID: room.ID, ThreadID: mention.ID, Kind: api.KindAnswer, Body: "I do"})
+
 	// "Put aside" takes a question out.
 	if s, loc, _ := alice.post("/inbox/"+direct.ID+"/dismiss", url.Values{"csrf": {token}}); s != http.StatusSeeOther || loc != "/?aside="+direct.ID {
 		t.Fatalf("later: %d %s", s, loc)
@@ -170,12 +175,11 @@ func TestRoomConversation(t *testing.T) {
 	_, body, _ := alice.get("/rooms/" + room.ID)
 	i, j := strings.Index(body, "first question"), strings.Index(body, "second warning")
 	composer := strings.Index(body, `class="composer"`)
-	if i < 0 || j < i || composer < j {
+	if i < 0 || j < i || composer != -1 {
 		t.Fatalf("not oldest first with the composer at the foot (%d %d %d)", i, j, composer)
 	}
+
 	for _, want := range []string{
-		`<input type="radio" name="kind" value="note" id="kind-note" checked>`, ">Note<",
-		`value="question"`, ">Ask<", `value="warning"`, ">Warning<",
 		"Metrics for rejected requests", `href="/rooms/` + room.ID + `?thread=` + first.ID, "1 reply",
 		"Messages here are kept for 90 days",
 	} {
@@ -199,17 +203,13 @@ func TestRoomConversation(t *testing.T) {
 	_, body, _ = alice.get("/rooms/" + room.ID + "?thread=" + first.ID)
 	panel := section(t, body, "thread-h")
 	if !strings.Contains(panel, "first question") || !strings.Contains(panel, "a reply") ||
-		!strings.Contains(panel, `name="thread" value="`+first.ID+`"`) || !strings.Contains(body, "second warning") {
+		strings.Contains(panel, "<textarea") || !strings.Contains(body, "second warning") {
 		t.Fatalf("thread panel: %s", panel)
 	}
 	if !strings.Contains(panel, `href="/rooms/`+room.ID+`"`) {
 		t.Error("the thread panel cannot be closed")
 	}
-	token := alice.csrf()
-	s, loc, _ := alice.post("/rooms/"+room.ID+"/messages", url.Values{"csrf": {token}, "kind": {"answer"}, "thread": {first.ID}, "body": {"thanks"}})
-	if s != http.StatusSeeOther || loc != "/rooms/"+room.ID+"?thread="+first.ID {
-		t.Fatalf("reply: %d %s", s, loc)
-	}
+
 	if s, _, _ := alice.get("/rooms/" + room.ID + "?thread=not-an-id"); s != http.StatusNotFound {
 		t.Fatalf("unknown thread: %d", s)
 	}
@@ -284,7 +284,7 @@ func TestSessionStory(t *testing.T) {
 	bob := a.login("bob", "acme-devs")
 	_, body, _ := bob.get("/sessions/" + sess.ID)
 	for _, want := range []string{
-		"<h1>Rate limiter", "alice · Claude Code", "acme/api",
+		"<h1>" + sess.SessionHandle + " · Rate limiter", "alice · Claude Code", "acme/api",
 		`aria-labelledby="timeline-h"`, "Add a retry budget to client.go",
 		"1 tool call", "<summary>Show the full transcript</summary>", "The transcript is kept for 90 days",
 	} {
@@ -295,46 +295,5 @@ func TestSessionStory(t *testing.T) {
 	timeline := section(t, body, "timeline-h")
 	if strings.Contains(timeline, "**") || strings.Contains(timeline, "`") {
 		t.Errorf("timeline shows raw Markdown: %s", timeline)
-	}
-}
-
-// A question says whom it asks in the terminal's words: the person, or
-// one of their sessions, directly or in a room; the answer is the
-// person's own, and "Put aside" names the same act on every side.
-func TestAskWording(t *testing.T) {
-	sessions := false
-	a := newApp(t, options{api: func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !sessions || r.Method != "GET" || r.URL.Path != "/api/v1/me/inbox" {
-				next.ServeHTTP(w, r)
-				return
-			}
-			rewrite(next, func(_ *http.Request, v any) any {
-				for _, it := range v.(map[string]any)["items"].([]any) {
-					it.(map[string]any)["reason"] = api.ReasonUnanswered
-				}
-				return v
-			})(w, r)
-		})
-	}})
-	aSess, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
-	bSess, _ := a.register(bobDev, "b1", "acme/api", "Metrics")
-	a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, ToSessionID: aSess.ID, Kind: api.KindQuestion, Body: "per key?", Mentions: []string{"alice"}})
-	a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, RoomID: room.ID, Kind: api.KindQuestion, Body: "refill?", Mentions: []string{"alice"}})
-	alice := a.login("alice", "acme-devs")
-	_, body, _ := alice.get("/")
-	forYou := section(t, body, "for-you-h")
-	for _, want := range []string{"For you · <span", ">asks you directly</a>", "asks you in <a", `placeholder="Answer bob as yourself"`, ">Put aside</button>"} {
-		if !strings.Contains(forYou, want) {
-			t.Errorf("For you lacks %q: %s", want, forYou)
-		}
-	}
-	sessions = true
-	_, body, _ = alice.get("/")
-	forYou = section(t, body, "for-you-h")
-	for _, want := range []string{">asks your session directly</a>", "asks your session in <a"} {
-		if !strings.Contains(forYou, want) {
-			t.Errorf("For you lacks %q: %s", want, forYou)
-		}
 	}
 }

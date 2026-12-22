@@ -25,11 +25,7 @@ func (s *Store) inboxChanged(ctx context.Context, tx pgx.Tx, room Room, msg Mess
 		if err != nil {
 			return err
 		}
-		for _, p := range asked {
-			if p != msg.Author.Person {
-				people = append(people, p)
-			}
-		}
+		people = asked
 	case msg.Kind == api.KindAnswer && msg.ThreadID != "":
 		people = []string{msg.Author.Person}
 		questions, err := collectMessages(tx.Query(ctx, `SELECT `+messageColumns+` FROM messages
@@ -44,7 +40,7 @@ func (s *Store) inboxChanged(ctx context.Context, tx pgx.Tx, room Room, msg Mess
 				return err
 			}
 			for _, p := range asked {
-				if p != q.Author.Person && !slices.Contains(people, p) {
+				if !slices.Contains(people, p) {
 					people = append(people, p)
 				}
 			}
@@ -61,16 +57,14 @@ func (s *Store) inboxChanged(ctx context.Context, tx pgx.Tx, room Room, msg Mess
 	return nil
 }
 
-// askedPeople returns the people a question asks: the other participants
-// of a direct room, the owner of the session it is addressed to, the
-// people and the owners of the sessions it mentions.
+// askedPeople returns the owners monitoring the addressed sessions.
+// Two sessions of the same owner can ask each other questions.
 func askedPeople(ctx context.Context, tx pgx.Tx, room Room, msg Message) ([]string, error) {
-	rows, err := tx.Query(ctx, `SELECT s.person FROM memberships m JOIN sessions s ON s.id = m.session_id
-			WHERE $1 AND m.room_id = $2
-		UNION SELECT direct_person FROM rooms WHERE $1 AND id = $2 AND direct_person <> ''
-		UNION SELECT person FROM sessions WHERE id::text = ANY($3)
-		UNION SELECT x FROM unnest($3::text[]) x WHERE x <> '' AND NOT EXISTS (SELECT 1 FROM sessions WHERE id::text = x)`,
-		room.Kind == api.RoomDirect, room.ID, append(nonNil(msg.Mentions), msg.ToSessionID))
+	rows, err := tx.Query(ctx, `SELECT DISTINCT s.person FROM sessions s
+ WHERE s.state <> 'ended' AND s.id::text <> $4
+ AND (s.id::text = ANY($3) OR ($1 AND EXISTS (
+ SELECT FROM memberships m WHERE m.room_id=$2 AND m.session_id=s.id)))`,
+		room.Kind == api.RoomDirect, room.ID, append(nonNil(msg.Mentions), msg.ToSessionID), msg.Author.SessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -88,10 +82,6 @@ func (s *Store) inboxEvent(ctx context.Context, tx pgx.Tx, person string) error 
 type InboxQuestion struct {
 	Message
 	Room Room
-	// AsksPerson is set when the question asks the person themselves: in
-	// a direct room they take part in as a person, or by mentioning them.
-	// Otherwise it asks one of their sessions.
-	AsksPerson bool
 	// DismissedAt is when the person dismissed the question, for
 	// dismissed questions.
 	DismissedAt *time.Time
@@ -99,13 +89,7 @@ type InboxQuestion struct {
 
 // InboxFilter selects the questions of an inbox.
 type InboxFilter struct {
-	Person string
-	// EscalateBefore lets in the questions that ask one of the person's
-	// sessions and were asked before it; younger ones stay with the
-	// sessions.
-	EscalateBefore time.Time
-	// Session, if set, lets in every question that asks this session of
-	// the person, however young.
+	Person  string
 	Session string
 	// Dismissed selects the questions the person dismissed since
 	// DismissedSince instead of the open ones.
@@ -114,44 +98,23 @@ type InboxFilter struct {
 	Limit          int
 }
 
-// InboxQuestions returns, newest first, up to f.Limit questions that ask
-// f.Person (InboxQuestion.AsksPerson), or one of their sessions: in a direct
-// room the session takes part in, addressed to it or mentioning it. Those
-// that ask only a session are left out while younger than
-// f.EscalateBefore, unless they ask f.Session. Left out as well are
-// questions the person wrote, questions with an answer in their thread
-// after them by someone other than the asker, and (unless f.Dismissed
-// selects them) questions the person dismissed. The caller checks that the
-// person may read each room.
+const unansweredSQL = `NOT EXISTS (SELECT FROM messages a
+ WHERE a.thread_id=COALESCE(messages.thread_id,messages.id) AND a.seq>messages.seq
+ AND a.kind='answer' AND a.author_session IS DISTINCT FROM messages.author_session AND a.retracted_at IS NULL)`
+
+// InboxQuestions selects unanswered questions addressed to one owned session.
 func (s *Store) InboxQuestions(ctx context.Context, f InboxFilter) ([]InboxQuestion, error) {
-	var session *string
-	if f.Session != "" {
-		session = &f.Session
-	}
-	rows, err := s.pool.Query(ctx, `WITH mine AS (SELECT id FROM sessions WHERE person = $1)
-		SELECT `+messageColumns+`, `+roomColumns+`,
-			(r.kind = 'direct' AND r.direct_person = $1) OR messages.mentions && ARRAY[$1::text],
-			d.dismissed_at
-		FROM messages
-		JOIN rooms r ON r.id = messages.room_id
-		LEFT JOIN inbox_dismissals d ON d.person = $1 AND d.message_id = messages.id
-		WHERE messages.kind = 'question' AND messages.retracted_at IS NULL AND messages.author_person <> $1
-			AND ((r.kind = 'direct' AND r.direct_person = $1) OR messages.mentions && ARRAY[$1::text]
-				OR (
-					((r.kind = 'direct' AND EXISTS (SELECT 1 FROM memberships mb
-							WHERE mb.room_id = r.id AND mb.session_id IN (SELECT id FROM mine)))
-						OR messages.to_session_id IN (SELECT id FROM mine)
-						OR messages.mentions && ARRAY(SELECT id::text FROM mine))
-					AND (messages.created_at < $3
-						OR ($4::uuid IS NOT NULL AND (messages.to_session_id = $4 OR messages.mentions && ARRAY[$4::text]
-							OR (r.kind = 'direct' AND EXISTS (SELECT 1 FROM memberships mb
-								WHERE mb.room_id = r.id AND mb.session_id = $4)))))))
-			AND NOT EXISTS (SELECT 1 FROM messages a
-				WHERE a.thread_id = COALESCE(messages.thread_id, messages.id) AND a.seq > messages.seq
-					AND a.kind = 'answer' AND a.author_person <> messages.author_person AND a.retracted_at IS NULL)
-			AND CASE WHEN $5 THEN d.dismissed_at >= $6 ELSE d.dismissed_at IS NULL END
-		ORDER BY messages.created_at DESC LIMIT $2`,
-		f.Person, f.Limit, f.EscalateBefore, session, f.Dismissed, f.DismissedSince)
+	rows, err := s.pool.Query(ctx, `SELECT `+messageColumns+`, `+roomColumns+`, d.dismissed_at
+ FROM messages JOIN rooms r ON r.id=messages.room_id
+ LEFT JOIN inbox_dismissals d ON d.person=$1 AND d.message_id=messages.id
+ WHERE messages.kind='question' AND messages.retracted_at IS NULL
+ AND EXISTS (SELECT FROM sessions mine WHERE mine.person=$1 AND mine.state<>'ended' AND ($3='' OR mine.id::text=$3)
+ AND messages.author_session IS DISTINCT FROM mine.id
+ AND (messages.to_session_id=mine.id OR mine.id::text=ANY(messages.mentions)
+ OR (r.kind='direct' AND EXISTS (SELECT FROM memberships mb WHERE mb.room_id=r.id AND mb.session_id=mine.id))))
+ AND `+unansweredSQL+`
+ AND CASE WHEN $4 THEN d.dismissed_at >= $5 ELSE d.dismissed_at IS NULL END
+ ORDER BY messages.created_at DESC LIMIT $2`, f.Person, f.Limit, f.Session, f.Dismissed, f.DismissedSince)
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +123,7 @@ func (s *Store) InboxQuestions(ctx context.Context, f InboxFilter) ([]InboxQuest
 			m messageRow
 			q InboxQuestion
 		)
-		err := row.Scan(append(append(m.fields(), roomFields(&q.Room)...), &q.AsksPerson, &q.DismissedAt)...)
+		err := row.Scan(append(append(m.fields(), roomFields(&q.Room)...), &q.DismissedAt)...)
 		q.Message = m.message()
 		return q, err
 	})
@@ -207,41 +170,6 @@ func (s *Store) Dismiss(ctx context.Context, person, messageID string) error {
 		}
 		return s.inboxEvent(ctx, tx, person)
 	})
-}
-
-// EscalateQuestions marks the questions asked before before, and not yet
-// marked, as escalated: they now reach the inboxes of the people whose
-// sessions they ask, who get inbox.changed. It returns how many people it
-// told.
-func (s *Store) EscalateQuestions(ctx context.Context, before time.Time) (int, error) {
-	var people []string
-	err := s.tx(ctx, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `WITH escalated AS (
-				UPDATE messages SET escalated_at = now()
-				WHERE kind = 'question' AND escalated_at IS NULL AND retracted_at IS NULL AND created_at < $1
-				RETURNING id, room_id, author_person, to_session_id, mentions)
-			SELECT DISTINCT p.person FROM escalated e
-			JOIN rooms r ON r.id = e.room_id
-			CROSS JOIN LATERAL (
-				SELECT s.person FROM sessions s WHERE s.id = e.to_session_id
-				UNION SELECT s.person FROM sessions s WHERE s.id::text = ANY(e.mentions)
-				UNION SELECT s.person FROM memberships m JOIN sessions s ON s.id = m.session_id
-					WHERE r.kind = 'direct' AND m.room_id = r.id) p
-			WHERE p.person <> e.author_person`, before)
-		if err != nil {
-			return err
-		}
-		if people, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
-			return err
-		}
-		for _, p := range people {
-			if err := s.inboxEvent(ctx, tx, p); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	return len(people), err
 }
 
 // Restore puts a question the person dismissed back into their inbox.
@@ -374,4 +302,40 @@ func (s *Store) EndedSessions(ctx context.Context, since time.Time, limit int, r
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Session, error) { return scanSession(r) })
+}
+
+// ExchangeRow includes the room for the server's current permission check.
+type ExchangeRow struct {
+	Item api.Exchange
+	Room Room
+}
+
+// Exchanges returns recent sends and deliveries. Keep open questions first
+// so ordinary chat cannot immediately push them out of the waiting list.
+func (s *Store) Exchanges(ctx context.Context, id string) ([]ExchangeRow, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+messageColumns+`, `+roomColumns+`,
+ COALESCE(peer.session_id::text,''), COALESCE(peer.handle,''),
+ (messages.kind='question' AND `+unansweredSQL+` AND
+ (messages.author_session=$1 OR NOT EXISTS (SELECT FROM inbox_dismissals d JOIN sessions me ON me.person=d.person WHERE me.id=$1 AND d.message_id=messages.id))) AS waiting
+ FROM (
+   SELECT id FROM messages WHERE author_session=$1
+   UNION SELECT message_id FROM deliveries WHERE session_id=$1
+ ) sent_or_received JOIN messages ON messages.id=sent_or_received.id
+ JOIN rooms r ON r.id=messages.room_id
+ LEFT JOIN session_handles peer ON peer.session_id=CASE
+ WHEN messages.author_session=$1 THEN COALESCE(messages.to_session_id,
+ (SELECT mb.session_id FROM memberships mb WHERE r.kind='direct' AND mb.room_id=r.id AND mb.session_id<>$1 LIMIT 1))
+ ELSE messages.author_session END
+ WHERE messages.retracted_at IS NULL
+ ORDER BY waiting DESC,messages.seq DESC LIMIT 200`, id)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (ExchangeRow, error) {
+		var m messageRow
+		var x ExchangeRow
+		err := row.Scan(append(append(m.fields(), roomFields(&x.Room)...), &x.Item.PeerID, &x.Item.PeerHandle, &x.Item.Waiting)...)
+		x.Item.Message = m.message().Message
+		return x, err
+	})
 }

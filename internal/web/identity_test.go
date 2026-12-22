@@ -3,7 +3,7 @@ package web_test
 import (
 	"io"
 	"net/http"
-	"net/url"
+
 	"regexp"
 	"strings"
 	"testing"
@@ -31,12 +31,12 @@ func TestMessageBadges(t *testing.T) {
 	a := newApp(t, options{})
 	_, room := a.repoRoom("dev:alice:acme-devs", "a1", "acme/api")
 	alice := a.login("alice", "acme-devs")
-	token := alice.csrf()
+
 	glyphs := map[api.MessageKind]string{api.KindQuestion: "?", api.KindAnswer: "=", api.KindWarning: "!", api.KindNote: "·"}
 	// The badges say what the composer says.
 	labels := map[api.MessageKind]string{api.KindQuestion: "Ask", api.KindAnswer: "Answer", api.KindWarning: "Warning", api.KindNote: "Note"}
 	for kind := range glyphs {
-		alice.post("/rooms/"+room.ID+"/messages", url.Values{"kind": {string(kind)}, "body": {"a " + string(kind)}, "mention": {"bob"}, "csrf": {token}})
+		a.postAs(aliceDev, api.PostMessageRequest{Kind: kind, RoomID: room.ID, Body: "a " + string(kind)})
 	}
 	_, body, _ := alice.get("/rooms/" + room.ID)
 	for kind, glyph := range glyphs {

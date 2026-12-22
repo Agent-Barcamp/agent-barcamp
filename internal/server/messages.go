@@ -113,30 +113,46 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request, id au
 	}
 
 	author := api.Principal{Person: id.Person, DisplayName: id.DisplayName}
-	if req.SessionID != "" {
-		sess, ok := s.ownSession(w, r, id, req.SessionID)
-		if !ok {
+	if req.SessionID == "" {
+		writeError(w, 400, "session_required", "only sessions may post")
+		return
+	}
+	for _, mention := range req.Mentions {
+		if !validID(mention) {
+			writeError(w, 400, "bad_request", "mentions must be session IDs")
 			return
 		}
-		author.SessionID = sess.ID
-		retry, err := s.Store.PostRetryAfter(r.Context(), sess.ID, s.postRate, time.Minute)
-		if err != nil {
-			s.fail(w, r, err)
-			return
-		}
-		if retry > 0 {
-			secs := int(math.Ceil(retry.Seconds()))
-			w.Header().Set("Retry-After", strconv.Itoa(secs))
-			writeError(w, http.StatusTooManyRequests, "rate_limited", fmt.Sprintf(
-				"this session posted %d messages in the last minute, the most it may: retry in %d seconds", s.postRate, secs))
-			return
-		}
+	}
+	sess, ok := s.ownSession(w, r, id, req.SessionID)
+	if !ok {
+		return
+	}
+	if sess.State == api.StateEnded {
+		writeError(w, 409, "session_ended", "session has ended")
+		return
+	}
+	author.SessionID = sess.ID
+	retry, err := s.Store.PostRetryAfter(r.Context(), sess.ID, s.postRate, time.Minute)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if retry > 0 {
+		secs := int(math.Ceil(retry.Seconds()))
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		writeError(w, http.StatusTooManyRequests, "rate_limited", fmt.Sprintf(
+			"this session posted %d messages in the last minute, the most it may: retry in %d seconds", s.postRate, secs))
+		return
 	}
 
 	var room store.Room
 	if req.RoomID != "" {
 		var ok bool
 		if room, ok = s.readableRoom(w, r, id, req.RoomID); !ok {
+			return
+		}
+		if room.Kind == api.RoomDirect && (room.DirectPerson != "" || !slices.Contains(strings.Split(room.Key, "|"), "session:"+author.SessionID)) {
+			writeError(w, 403, "forbidden", "only participating sessions may post here")
 			return
 		}
 	} else {
@@ -214,8 +230,7 @@ func (s *Server) threadRoot(w http.ResponseWriter, r *http.Request, room store.R
 	return root, true
 }
 
-// directRoom returns the direct room between the author (their session, or
-// themselves as a person) and a target session the author may read.
+// directRoom returns the direct room between the author session and a target session the author may read.
 func (s *Server) directRoom(w http.ResponseWriter, r *http.Request, id auth.Identity, author api.Principal, target string) (store.Room, bool) {
 	if !validID(target) {
 		writeError(w, http.StatusNotFound, "not_found", "no such session")
@@ -247,14 +262,7 @@ func (s *Server) directRoom(w http.ResponseWriter, r *http.Request, id auth.Iden
 		}
 		return store.Room{}, false
 	}
-	var room store.Room
-	if author.SessionID != "" {
-		room, err = s.Store.EnsureDirectRoom(r.Context(), directKey("session:"+author.SessionID, "session:"+sess.ID), "",
-			author.SessionID, sess.ID)
-	} else {
-		room, err = s.Store.EnsureDirectRoom(r.Context(), directKey("person:"+author.Person, "session:"+sess.ID), author.Person,
-			sess.ID)
-	}
+	room, err := s.Store.EnsureDirectRoom(r.Context(), directKey("session:"+author.SessionID, "session:"+sess.ID), "", author.SessionID, sess.ID)
 	if err != nil {
 		s.fail(w, r, err)
 		return store.Room{}, false

@@ -115,7 +115,7 @@ func NewServer(o Options) *mcp.Server {
 	}, s.message)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "barcamp_inbox",
-		Description: "List the questions that wait for an answer from this session or its person, with the exact barcamp_post call " +
+		Description: "List the questions that wait for an answer from this session, with the exact barcamp_post call " +
 			"that answers each, and turns of the person's sessions held for review.",
 		Annotations: readOnly(),
 	}, s.inbox)
@@ -361,7 +361,7 @@ type PostInput struct {
 	Session  string          `json:"session,omitempty" jsonschema:"session id to message directly; set room or session"`
 	Body     string          `json:"body" jsonschema:"the message, at most 16 KiB"`
 	Thread   string          `json:"thread,omitempty" jsonschema:"message id this replies to; it must be in the room posted to (for a question asked in a room, post to that room and mention the asker's session)"`
-	Mentions []string        `json:"mentions,omitempty" jsonschema:"session ids to wake, or people's subjects to ask"`
+	Mentions []string        `json:"mentions,omitempty" jsonschema:"session ids to wake"`
 }
 
 // PostOutput is barcamp_post's structured result.
@@ -440,25 +440,13 @@ func (s *server) deliveryFacts(ctx context.Context, in PostInput, room api.Room)
 		var sess api.Session
 		switch err := s.o.Helper.Do(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(in.Session), nil, &sess); {
 		case err == nil && sess.State == api.StateEnded:
-			facts = append(facts, fmt.Sprintf("Session %s has ended and will not answer; a question reaches its person's inbox after %d minutes.",
-				in.Session, int(api.EscalateAfter.Minutes())))
+			facts = append(facts, fmt.Sprintf("Session %s has ended and will not answer. Ask your user whether to retry with another session.", in.Session))
 		case err == nil:
 			facts = append(facts, fmt.Sprintf("It wakes session %s (%s).", in.Session, sess.State))
 		}
 	}
-	var sessions, people []string
-	for _, m := range in.Mentions {
-		if looksLikeID(m) {
-			sessions = append(sessions, m)
-		} else {
-			people = append(people, m)
-		}
-	}
-	if len(sessions) > 0 {
-		facts = append(facts, "It wakes the mentioned sessions that are connected: "+strings.Join(sessions, ", ")+".")
-	}
-	if len(people) > 0 {
-		facts = append(facts, "It asks "+strings.Join(people, ", ")+" as people: it waits in their inboxes.")
+	if len(in.Mentions) > 0 {
+		facts = append(facts, "It wakes the mentioned sessions that are connected: "+strings.Join(in.Mentions, ", ")+".")
 	}
 	switch {
 	case in.Kind == api.KindWarning && in.Room != "":
@@ -470,11 +458,6 @@ func (s *server) deliveryFacts(ctx context.Context, in PostInput, room api.Room)
 			"(barcamp_presence lists the sessions) to ask someone, and do not wait for an answer otherwise.")
 	}
 	return strings.Join(facts, " ")
-}
-
-// looksLikeID reports whether s has the form of a server id.
-func looksLikeID(s string) bool {
-	return len(s) == 36 && strings.Count(s, "-") == 4
 }
 
 // JoinInput is barcamp_join's input.
@@ -535,6 +518,9 @@ func authorName(p api.Principal) string {
 	name := p.DisplayName
 	if name == "" {
 		name = p.Person
+	}
+	if p.SessionHandle != "" {
+		return p.SessionHandle + " · " + p.SessionName + " · " + name
 	}
 	if p.SessionName != "" {
 		return fmt.Sprintf("%s (%s)", p.SessionName, name)
