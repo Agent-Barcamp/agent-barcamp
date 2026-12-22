@@ -238,6 +238,9 @@ func Segments(s Snapshot, now time.Time, o Options) []Segment {
 // line is a connected line with the rooms named names.
 func line(names []string, st *api.Status, memory []Segment) []Segment {
 	line := []Segment{{Text: fireLit + " barcamp", Color: Brand, Bold: true}, {Text: " "}}
+	if st.SessionHandle != "" {
+		line = append(line, Segment{Text: " " + st.SessionHandle + " "})
+	}
 	if len(names) == 0 {
 		line = append(line, Segment{Text: " no rooms", Color: Muted})
 	}
@@ -248,6 +251,13 @@ func line(names []string, st *api.Status, memory []Segment) []Segment {
 	// what waits for the person takes the place of who is around the fire:
 	// questions apart from held turns
 	held := min(max(st.HeldTurns, 0), st.ForYou)
+	if st.SessionHandle != "" {
+		line = append(line, Segment{Text: fmt.Sprintf("⇄ %d talking · %d waiting", st.Talking, st.Waiting)})
+		if held > 0 {
+			line = append(line, Segment{Text: fmt.Sprintf("  ⚠ %d to review", held), Color: Attention})
+		}
+		return append(line, memory...)
+	}
 	if questions := st.ForYou - held; questions > 0 {
 		line = append(line, Segment{Text: fmt.Sprintf("? %d for you", questions), Color: Question})
 		if held > 0 {

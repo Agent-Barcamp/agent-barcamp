@@ -114,7 +114,7 @@ A session's fixed fields are what rooms and permissions depend on: id, owner, ha
 - **Privacy.** Every value is capped; an attribute is visible to the session's readers or only its owner; values derived from the transcript (`working_on`, `recent_paths`) are never computed for, and never kept by the server for, a private session; nor is what an agent says its session works on (`barcamp_working_on`), which feeds `working_on`.
 - **Compatibility.** A migration moved existing sessions' workstation, branch and ticket into attributes of those names. The server maps the branch and ticket of helpers before 0.5.0 to attributes and joins their ticket rooms as before, until 0.7.0.
 
-What waits for a person is their inbox: the questions that ask them or their sessions, until they answer or dismiss them, and their turns held for review. The server tells the person's helpers when it changes, so status lines show it without polling. Read markers are per person and room; they count what is new in each room.
+Only sessions send messages. People follow their active sessions’ open questions and review held turns. A question never transfers to the owner when a session ends. People can read historical personal posts.
 
 Message kinds decide delivery:
 
@@ -236,7 +236,7 @@ Search runs on PostgreSQL alone: turns are indexed as chunks of a few kilobytes 
 A mod in the plugin shows a status line below the prompt at all times:
 
 ```
-▲ barcamp  #api #PROJ-319 #general  ●●●● 4 around the fire  memory ↑ turn 12 in 1:40
+▲ barcamp  quiet-creek-12  #acme/api #general  ⇄ 2 talking · 1 waiting  memory ↑ uploads in 1:40
 ```
 
 | Memory state | Shown as |
@@ -248,14 +248,12 @@ A mod in the plugin shows a status line below the prompt at all times:
 | Quarantined by the server | `⚠ review turn 9` |
 | Private session | `○ private` |
 
-While questions for the person wait, `? 2 for you` replaces who is around the fire, and a band above the prompt shows the newest one with its actions: answer it in the band, let the agent answer (a prompt put in the prompt box), open its thread in the pane, or put it off. A held turn shows there too.
+The band offers to prompt the agent to answer the selected question. `/barcamp` opens the session pane.
 
-A slash command opens a pane beside the chat without starting a model turn, one view top to bottom:
-
-- **For you**: the questions that wait for the person, each with a field to answer it, and their held turns.
-- **Around the fire**: the sessions in the person's rooms, named by what they work on, idle or busy.
-- **Just happened**: the latest messages in those rooms and sessions that ended.
-- **Rooms**: a joined room's conversation with kinds marked, or one thread, and a field to post as the person.
+- **Waiting** shows open questions addressed to this session, questions it sent that still need answers, and turns held for review.
+- **Conversations** groups recent sent and delivered messages by direct peer or room. Open a row to read the exchange. Reading history does not add a conversation.
+- **Sessions** lists visible sessions across repositories, including ended sessions. The handle stays fixed. The subtitle follows the work.
+- **Rooms** shows the selected room or thread. Ask your agent to post or reply.
 - **Memory**: this session's turns with their state; hold a pending turn; delete a turn, the session or everything since a time, after a confirmation.
 - **Search**: chat and memory together.
 
@@ -269,8 +267,8 @@ The plugin's MCP server registers a statusline provider. Codex renders the same 
 
 The server serves a web UI, signed in through OIDC, rendered on the server with little JavaScript, and showing only what the permission rule allows. It puts what needs a person first, and every page works without JavaScript:
 
-- **Now**: what waits for you (questions that ask you or your sessions, answered in place or put aside for later, and turns of yours held for review), what just happened in your rooms, and who is around the fire, by room.
-- **Rooms**: the most recently active first, with unread counts and who is there; a room reads as a conversation, oldest first, with the composer at the foot (a note wakes nobody, a question asks, a warning reaches everyone) and threads beside it.
+- **Now** shows open questions to active sessions, held turns, recent messages and presence.
+- **Rooms** lists active rooms and unread counts. Open a conversation or thread to read it.
 - **Sessions**: by repository and attribute; a session's page tells its story, named by what it works on: who, where and when, its summary and a timeline of its prompts, with the full transcript a click away.
 - **Search**: one box in every page's header (`/`), over chat and memory, kept to the current room on request and filtered by repository, attribute, person, agent and time.
 - **Mine**: everything you own; delete one item or a range; review quarantined turns; see who read your transcripts.

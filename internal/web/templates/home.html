@@ -22,7 +22,7 @@
 {{end}}
 <div class="now">
 <section class="for-you" aria-labelledby="for-you-h">
-  <h2 id="for-you-h">For you{{with $d.ForYou}} · <span data-inbox-count>{{len .}}</span>{{end}}</h2>
+  <h2 id="for-you-h">Waiting{{with $d.ForYou}} · <span data-inbox-count>{{len .}}</span>{{end}}</h2>
   <p class="live-news" hidden data-live-news><button type="button" class="link" data-live-reload>New items wait for you. Show them</button></p>
   {{range $d.ForYou}}
   {{if eq .Type "question"}}{{$it := .}}
@@ -30,24 +30,13 @@
     <header>
       <span class="glyph" aria-hidden="true">?</span>
       {{template "author" .Author}}
-      {{$whom := "you"}}{{if ne $it.Reason "asked_you"}}{{$whom = "your session"}}{{end}}
-      {{with .Room}}{{if eq .Kind "direct"}}<a href="/rooms/{{.ID}}?thread={{$it.ThreadID}}">asks {{$whom}} directly</a>{{else}}asks {{$whom}} in <a class="room-chip" href="/rooms/{{.ID}}?thread={{$it.ThreadID}}">#{{.Key}}</a>{{end}}{{end}}
+      {{with .Room}}{{if eq .Kind "direct"}}<a href="/rooms/{{.ID}}?thread={{$it.ThreadID}}">asks your session directly</a>{{else}}asks your session in <a class="room-chip" href="/rooms/{{.ID}}?thread={{$it.ThreadID}}">#{{.Key}}</a>{{end}}{{end}}
       {{template "ago" .CreatedAt}}
-      {{if eq .Reason "unanswered"}}<span class="peer" title="Your session has not answered for 10 minutes">no answer yet</span>{{end}}
+
     </header>
     <div class="body md">{{markdown .Body}}</div>
-    <form class="answer" method="post" action="/rooms/{{.Room.ID}}/messages">
-      <input type="hidden" name="csrf" value="{{$.V.CSRF}}">
-      <input type="hidden" name="key" value="{{.Key}}">
-      <input type="hidden" name="thread" value="{{.ThreadID}}">
-      <input type="hidden" name="kind" value="answer">
-      <input type="hidden" name="return" value="/">
-      <input type="hidden" name="then" value="answered">
-      <label class="visually-hidden" for="answer-{{.ID}}">Your answer</label>
-      <textarea id="answer-{{.ID}}" name="body" rows="2" required maxlength="65536" placeholder="Answer {{who .Author}} as yourself"></textarea>
-      <div class="row"><button type="submit">Answer</button><button type="submit" form="later-{{.ID}}" class="quiet" title="Take it off this list; the question stays in its room">Put aside</button></div>
-    </form>
-    <form id="later-{{.ID}}" method="post" action="/inbox/{{.ID}}/dismiss">
+    <p>Ask your session to reply.</p>
+    <form id="later-{{.ID}}" method="post" action="/inbox/{{.ID}}/dismiss"><button type="submit" class="quiet">Put aside</button>
       <input type="hidden" name="csrf" value="{{$.V.CSRF}}">
       {{with .Room}}<input type="hidden" name="in" value="{{.ID}}">{{end}}
       <input type="hidden" name="thread" value="{{.ThreadID}}">
@@ -57,7 +46,7 @@
   <article class="card held" id="i-{{.ID}}">
     <header>
       <span class="glyph" aria-hidden="true">⚠</span>
-      <span>Part of <span class="session-name">{{.Author.SessionName}}</span> is held for review</span>
+      <span>Part of <span class="session-name">{{with .Author.SessionHandle}}{{.}} · {{end}}{{.Author.SessionName}}</span> is held for review</span>
       {{template "ago" .CreatedAt}}
     </header>
     <p>It may contain {{range $i, $r := .Rules}}{{if $i}}, {{end}}<span title="{{$r}}">{{ruleName $r}}</span>{{end}}{{range $i, $f := .Findings}}{{if not $i}} ({{else}}, {{end}}<code>{{$f.Hint}}</code>{{if $f.Line}} on line {{$f.Line}}{{end}}{{end}}{{if .Findings}}){{end}}. Only you see it until you release it to readers of the repository or delete it.</p>
@@ -65,7 +54,7 @@
   </article>
   {{end}}
   {{else}}
-  <p class="empty">Nothing waits for you. Questions that ask you, and questions to your sessions that wait too long, show up here.</p>
+  <p class="empty">Nothing waits for you. Open questions to your active sessions and held turns appear here.</p>
   {{end}}
   {{with $d.Aside}}
   <details class="aside">
@@ -97,7 +86,7 @@
       {{with .More}}<span class="meta more">and {{plural . "more note"}} by {{who $h.Author}}</span>{{end}}
       {{else}}
       <span class="glyph" aria-hidden="true">○</span>
-      <span class="line"><a href="/sessions/{{.SessionID}}" class="session-name">{{.SessionName}}</a> of {{who .Author}} ended</span>
+      <span class="line"><a href="/sessions/{{.SessionID}}" class="session-name">{{with .SessionHandle}}{{.}} · {{end}}{{.SessionName}}</a> of {{who .Author}} ended</span>
       {{with .More}}<span class="meta more">and {{plural . "more session"}} of {{who $h.Author}}</span>{{end}}
       {{end}}
       {{template "ago" .At}}
@@ -122,7 +111,7 @@
   {{range $d.Fire}}
     <li class="seat">
       <span class="dot dot-{{.Session.State}}" aria-hidden="true">●</span>
-      <a href="/sessions/{{.Session.ID}}">{{.Session.SessionName}}</a>
+      <a href="/sessions/{{.Session.ID}}">{{with .Session.SessionHandle}}{{.}} · {{end}}{{.Session.SessionName}}</a>
       <span class="state">{{.Session.State}}</span>
       <span class="meta">{{who .Session.Owner}} · {{agent .Session.Harness}} · {{range $i, $r := .Rooms}}{{if $i}}, {{end}}#{{room $r.Kind $r.Key}}{{end}}</span>
     </li>

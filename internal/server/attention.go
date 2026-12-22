@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -27,9 +28,6 @@ const (
 	// dismissedWindow is how far back the list of dismissed questions
 	// goes.
 	dismissedWindow = 30 * 24 * time.Hour
-	// escalatePoll is how often unanswered questions to sessions are
-	// looked for, to tell their people.
-	escalatePoll = 30 * time.Second
 	// excerptRunes is the longest excerpt of an activity item, the first
 	// line of its message.
 	excerptRunes = 200
@@ -40,6 +38,7 @@ func (s *Server) registerAttentionRoutes(authed func(string, func(http.ResponseW
 	authed("POST /api/v1/me/inbox/{id}/dismiss", s.handleDismiss)
 	authed("POST /api/v1/me/inbox/{id}/restore", s.handleRestore)
 	authed("GET /api/v1/me/activity", s.handleActivity)
+	authed("GET /api/v1/sessions/{id}/exchanges", s.handleExchanges)
 	authed("POST /api/v1/rooms/{id}/read", s.handleRead)
 }
 
@@ -47,20 +46,17 @@ func roomLink(r store.Room) *api.RoomLink {
 	return &api.RoomLink{ID: r.ID, Kind: r.Kind, Key: r.Key}
 }
 
-// inboxScope selects an inbox: the person's open items, those that ask
-// one of their sessions however young, or the questions they dismissed.
+// An empty session selects the overview of all active sessions.
 type inboxScope struct {
 	session   string
 	dismissed bool
 }
 
-// inbox returns the caller's inbox, newest first: questions that ask them
-// in rooms they may read, questions that ask one of their sessions and
-// went unanswered for s.escalateAfter, and their held turns.
+// inbox returns open questions for the selected session and held turns for its owner.
 func (s *Server) inbox(ctx context.Context, id auth.Identity, scope inboxScope) ([]api.InboxItem, error) {
 	now := time.Now()
 	questions, err := s.Store.InboxQuestions(ctx, store.InboxFilter{
-		Person: id.Person, EscalateBefore: now.Add(-s.escalateAfter), Session: scope.session,
+		Person: id.Person, Session: scope.session,
 		Dismissed: scope.dismissed, DismissedSince: now.Add(-dismissedWindow), Limit: inboxCandidates,
 	})
 	if err != nil {
@@ -90,21 +86,13 @@ func (s *Server) inbox(ctx context.Context, id auth.Identity, scope inboxScope) 
 		if thread == "" {
 			thread = q.ID
 		}
-		reason := api.ReasonAskedYou
-		switch {
-		case q.AsksPerson:
-		case q.CreatedAt.Before(now.Add(-s.escalateAfter)):
-			reason = api.ReasonUnanswered
-		default:
-			reason = api.ReasonAskedSession
-		}
-		items = append(items, api.InboxItem{ID: q.ID, Type: api.InboxQuestion, CreatedAt: q.CreatedAt, Reason: reason,
+		items = append(items, api.InboxItem{ID: q.ID, Type: api.InboxQuestion, CreatedAt: q.CreatedAt, Reason: api.ReasonAskedSession,
 			DismissedAt: q.DismissedAt, Room: roomLink(q.Room), ThreadID: thread, Author: q.Author, Body: q.Body,
 			ToSessionID: q.ToSessionID})
 	}
 	for _, h := range held {
 		author := api.Principal{Person: h.Session.Owner.Person, DisplayName: h.Session.Owner.DisplayName,
-			SessionID: h.SessionID, SessionName: h.Session.SessionName}
+			SessionID: h.SessionID, SessionHandle: h.Session.SessionHandle, SessionName: h.Session.SessionName}
 		items = append(items, api.InboxItem{ID: api.HeldTurnID(h.SessionID, h.TurnSeq), Type: api.InboxHeldTurn,
 			CreatedAt: h.HeldAt, Reason: api.ReasonHeld, Author: author, SessionID: h.SessionID, TurnSeq: h.TurnSeq,
 			Rules: h.Rules, Findings: h.Findings})
@@ -113,9 +101,7 @@ func (s *Server) inbox(ctx context.Context, id auth.Identity, scope inboxScope) 
 	return items[:min(len(items), api.MaxInbox)], nil
 }
 
-// handleInbox answers the caller's inbox; ?dismissed=1 lists the questions
-// they dismissed in the last 30 days instead, and ?session=<id> lets in
-// the questions that ask that session of theirs however young.
+// handleInbox optionally limits questions to one owned session.
 func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request, id auth.Identity) {
 	q := r.URL.Query()
 	var scope inboxScope
@@ -201,30 +187,6 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request, id auth.I
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// escalate tells the people whose sessions were asked questions that went
-// unanswered for s.escalateAfter that those questions are now in their
-// inboxes.
-func (s *Server) escalate(ctx context.Context) error {
-	_, err := s.Store.EscalateQuestions(ctx, time.Now().Add(-s.escalateAfter))
-	return err
-}
-
-// escalateLoop runs escalate every escalatePoll until ctx ends.
-func (s *Server) escalateLoop(ctx context.Context) {
-	ticker := time.NewTicker(escalatePoll)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-		if err := s.escalate(ctx); err != nil && ctx.Err() == nil {
-			s.Log.Warn("question escalation failed", "err", err)
-		}
-	}
 }
 
 // handleRead moves the caller's read marker of a room they may read.
@@ -327,7 +289,7 @@ func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request, id auth.
 	for _, m := range msgs {
 		items = append(items, api.ActivityItem{Type: api.ActivityMessage, At: m.CreatedAt, Room: roomLink(byID[m.RoomID]),
 			ID: m.ID, ThreadID: m.ThreadID, Kind: m.Kind, Author: m.Author, Excerpt: transcript.FirstLine(m.Body, excerptRunes),
-			Replies: m.Replies, SessionID: m.Author.SessionID, SessionName: m.Author.SessionName})
+			Replies: m.Replies, SessionID: m.Author.SessionID, SessionHandle: m.Author.SessionHandle, SessionName: m.Author.SessionName})
 	}
 	// the joined feed shows sessions that ended in the caller's rooms
 	var endedIn []string
@@ -351,8 +313,8 @@ func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request, id auth.
 		}
 		v := visibleSession(id, sess)
 		items = append(items, api.ActivityItem{Type: api.ActivitySessionEnded, At: *v.EndedAt,
-			Author:    api.Principal{Person: v.Owner.Person, DisplayName: v.Owner.DisplayName, SessionID: v.ID, SessionName: v.SessionName},
-			SessionID: v.ID, SessionName: v.SessionName})
+			Author:    api.Principal{Person: v.Owner.Person, DisplayName: v.Owner.DisplayName, SessionID: v.ID, SessionHandle: v.SessionHandle, SessionName: v.SessionName},
+			SessionID: v.ID, SessionHandle: v.SessionHandle, SessionName: v.SessionName})
 	}
 	slices.SortStableFunc(items, func(a, b api.ActivityItem) int { return b.At.Compare(a.At) })
 	writeJSON(w, http.StatusOK, api.Activity{Items: items[:min(len(items), limit)]})
@@ -408,6 +370,7 @@ func (s *Server) labelHits(ctx context.Context, hits []api.SearchHit) error {
 	}
 	threads, err := s.Store.MessageThreads(ctx, messages)
 	for i, h := range hits {
+		hits[i].Owner.SessionHandle = labels[h.SessionID].Handle
 		hits[i].Owner.SessionName, hits[i].SessionState = labels[h.SessionID].Name, labels[h.SessionID].State
 		if h.Type == "message" {
 			hits[i].ThreadID = threads[h.ID]
@@ -420,4 +383,50 @@ func (s *Server) labelHits(ctx context.Context, hits []api.SearchHit) error {
 func (s *Server) inboxCount(ctx context.Context, id auth.Identity) (int, error) {
 	items, err := s.inbox(ctx, id, inboxScope{})
 	return len(items), err
+}
+
+func (s *Server) handleExchanges(w http.ResponseWriter, r *http.Request, id auth.Identity) {
+	sess, ok := s.ownSession(w, r, id, r.PathValue("id"))
+	if !ok {
+		return
+	}
+	rows, err := s.Store.Exchanges(r.Context(), sess.ID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	rd := s.reader(r.Context(), id)
+	var out api.Exchanges
+	seen := map[string]bool{}
+	readable := map[string]bool{}
+	for _, row := range rows {
+		allowed, checked := readable[row.Room.ID]
+		if !checked {
+			allowed, err = rd.room(row.Room)
+			if err != nil {
+				s.fail(w, r, err)
+				return
+			}
+			readable[row.Room.ID] = allowed
+		}
+		if !allowed {
+			continue
+		}
+		x := row.Item
+		x.Room = *roomLink(row.Room)
+		key := x.RoomID
+		if x.Room.Kind == api.RoomDirect && x.PeerID != "" {
+			key = x.PeerID
+		}
+		seen[key] = true
+		if x.Waiting {
+			out.Waiting++
+		}
+		if r.URL.Query().Get("summary") != "1" {
+			out.Items = append(out.Items, x)
+		}
+	}
+	slices.SortFunc(out.Items, func(a, b api.Exchange) int { return cmp.Compare(a.Seq, b.Seq) })
+	out.Talking = len(seen)
+	writeJSON(w, 200, out)
 }

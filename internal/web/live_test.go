@@ -114,7 +114,7 @@ func TestLiveUpdates(t *testing.T) {
 		t.Fatalf("new messages: %d %s", status, frag)
 	}
 
-	a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, ToSessionID: aSess.ID, Kind: api.KindQuestion, Body: "LIVE question", Mentions: []string{"alice"}})
+	a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, ToSessionID: aSess.ID, Kind: api.KindQuestion, Body: "LIVE question", Mentions: []string{aSess.ID}})
 	if n := s.next("inbox")["count"]; n != 1.0 {
 		t.Fatalf("inbox count after a question %v", n)
 	}
@@ -241,13 +241,13 @@ func TestLaterCanBeUndone(t *testing.T) {
 			}
 		})
 	}})
-	_, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
+	aSess, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
 	bSess, _ := a.register(bobDev, "b1", "acme/api", "Metrics")
-	q := a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, RoomID: room.ID, Kind: api.KindQuestion, Body: "Who owns refill?", Mentions: []string{"alice"}})
+	q := a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, RoomID: room.ID, Kind: api.KindQuestion, Body: "Who owns refill?", Mentions: []string{aSess.ID}})
 	alice := a.login("alice", "acme-devs")
 	_, body, _ := alice.get("/")
 	forYou := section(t, body, "for-you-h")
-	if !strings.Contains(forYou, `name="in" value="`+room.ID+`"`) || !strings.Contains(forYou, `name="then" value="answered"`) {
+	if !strings.Contains(forYou, `name="in" value="`+room.ID+`"`) || strings.Contains(forYou, `name="then" value="answered"`) {
 		t.Fatalf("For you forms: %s", forYou)
 	}
 	token := alice.csrf()
@@ -274,13 +274,6 @@ func TestLaterCanBeUndone(t *testing.T) {
 		t.Errorf("no put-aside list: %s", section(t, body, "for-you-h"))
 	}
 
-	// Answering says where the answer went.
-	s, loc, _ = alice.post("/rooms/"+room.ID+"/messages", url.Values{"csrf": {token}, "kind": {"answer"}, "thread": {q.ID},
-		"body": {"yes"}, "return": {"/"}, "then": {"answered"}})
-	if s != http.StatusSeeOther || !strings.Contains(loc, "answered=") {
-		t.Fatalf("answer: %d %s", s, loc)
-	}
-	if _, body, _ := alice.get(loc); !strings.Contains(body, "Your answer is posted") {
-		t.Errorf("after answering: %s", body)
-	}
+	a.postAs(aliceDev, api.PostMessageRequest{SessionID: aSess.ID, RoomID: room.ID, Kind: api.KindAnswer, ThreadID: q.ID, Body: "yes"})
+
 }

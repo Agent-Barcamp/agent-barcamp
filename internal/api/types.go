@@ -74,8 +74,9 @@ type Principal struct {
 	DisplayName string `json:"display_name,omitempty"`
 	// SessionID is set when an agent session wrote the item.
 	SessionID string `json:"session_id,omitempty"`
-	// SessionName names that session for people (see SessionName).
-	SessionName string `json:"session_name,omitempty"`
+	// SessionHandle is stable. SessionName describes the current work.
+	SessionHandle string `json:"session_handle,omitempty"`
+	SessionName   string `json:"session_name,omitempty"`
 }
 
 // Room is a chat room.
@@ -121,10 +122,11 @@ const JoinedWindow = 14 * 24 * time.Hour
 // Participant is an open session in a room, as an addressee
 // (GET /api/v1/rooms/{id}/participants).
 type Participant struct {
-	SessionID   string `json:"session_id"`
-	SessionName string `json:"session_name"`
-	Person      string `json:"person"`
-	DisplayName string `json:"display_name,omitempty"`
+	SessionID     string `json:"session_id"`
+	SessionHandle string `json:"session_handle,omitempty"`
+	SessionName   string `json:"session_name"`
+	Person        string `json:"person"`
+	DisplayName   string `json:"display_name,omitempty"`
 	// Online is set when the session was seen in the last 3 minutes.
 	Online bool         `json:"online"`
 	State  SessionState `json:"state"`
@@ -168,14 +170,15 @@ type RoomLink struct {
 
 // Message is one chat message.
 type Message struct {
-	ID       string      `json:"id"`
-	Seq      int64       `json:"seq"`
-	RoomID   string      `json:"room_id"`
-	Author   Principal   `json:"author"`
-	Kind     MessageKind `json:"kind"`
-	Body     string      `json:"body"`
-	ThreadID string      `json:"thread_id,omitempty"`
-	Mentions []string    `json:"mentions,omitempty"`
+	ID             string      `json:"id"`
+	Seq            int64       `json:"seq"`
+	RoomID         string      `json:"room_id"`
+	Author         Principal   `json:"author"`
+	Kind           MessageKind `json:"kind"`
+	Body           string      `json:"body"`
+	ThreadID       string      `json:"thread_id,omitempty"`
+	Mentions       []string    `json:"mentions,omitempty"`
+	MentionHandles []string    `json:"mention_handles,omitempty"`
 	// Replies counts the messages in the message's thread.
 	Replies   int       `json:"replies,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
@@ -204,8 +207,9 @@ type Session struct {
 	Owner            Principal `json:"owner"`
 	Harness          Harness   `json:"harness"`
 	HarnessSessionID string    `json:"harness_session_id"`
-	// SessionName names the session for people: see SessionName.
-	SessionName string `json:"session_name"`
+	// SessionHandle is stable. SessionName describes the current work.
+	SessionHandle string `json:"session_handle,omitempty"`
+	SessionName   string `json:"session_name"`
 	// Repo is the repository the session works in now.
 	Repo string `json:"repo,omitempty"`
 	// Repos are every repository the session worked in, sorted: those it
@@ -682,23 +686,11 @@ const (
 
 // Why an inbox item waits for the caller (InboxItem.Reason).
 const (
-	// ReasonAskedYou: the question asks the caller themselves, in a direct
-	// room with them or by mentioning them.
-	ReasonAskedYou = "asked_you"
-	// ReasonUnanswered: the question asks one of the caller's sessions and
-	// has had no answer for EscalateAfter.
-	ReasonUnanswered = "unanswered"
-	// ReasonAskedSession: the question asks the session that the inbox was
-	// read for (?session=) and is younger than EscalateAfter.
 	ReasonAskedSession = "asked_session"
 	// ReasonHeld: a turn of one of the caller's sessions is held for
 	// review.
 	ReasonHeld = "held"
 )
-
-// EscalateAfter is how long a question that asks one of a person's
-// sessions stays with the sessions before it reaches the person's inbox.
-const EscalateAfter = 10 * time.Minute
 
 // MaxInbox caps the items of an inbox.
 const MaxInbox = 50
@@ -711,8 +703,7 @@ type InboxItem struct {
 	ID        string    `json:"id"`
 	Type      string    `json:"type"`
 	CreatedAt time.Time `json:"created_at"`
-	// Reason says why the item waits: ReasonAskedYou, ReasonUnanswered,
-	// ReasonAskedSession or ReasonHeld.
+	// Reason says why the item waits: ReasonAskedSession or ReasonHeld.
 	Reason string `json:"reason,omitempty"`
 	// DismissedAt is set in the list of dismissed questions.
 	DismissedAt *time.Time `json:"dismissed_at,omitempty"`
@@ -766,8 +757,9 @@ type ActivityItem struct {
 	Replies int    `json:"replies,omitempty"`
 	// SessionID and SessionName name the session that wrote the message
 	// or ended.
-	SessionID   string `json:"session_id,omitempty"`
-	SessionName string `json:"session_name,omitempty"`
+	SessionID     string `json:"session_id,omitempty"`
+	SessionHandle string `json:"session_handle,omitempty"`
+	SessionName   string `json:"session_name,omitempty"`
 }
 
 // Activity is the answer of GET /api/v1/me/activity.
@@ -780,4 +772,19 @@ type Activity struct {
 type ReadRequest struct {
 	Seq       int64  `json:"seq,omitempty"`
 	MessageID string `json:"message_id,omitempty"`
+}
+
+// Exchange is a sent or delivered message, never a history read.
+type Exchange struct {
+	Message
+	Room       RoomLink `json:"room"`
+	PeerID     string   `json:"peer_id,omitempty"`
+	PeerHandle string   `json:"peer_handle,omitempty"`
+	Waiting    bool     `json:"waiting,omitempty"`
+}
+
+type Exchanges struct {
+	Items   []Exchange `json:"items,omitempty"`
+	Talking int        `json:"talking"`
+	Waiting int        `json:"waiting"`
 }

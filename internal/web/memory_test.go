@@ -133,7 +133,7 @@ func TestAdminPurge(t *testing.T) {
 	sess, room := a.repoRoom("dev:alice:acme-devs", "a1", "acme/api")
 	a.uploadTurn("dev:alice:acme-devs", sess.ID, 1, "something")
 	alice := a.login("alice", "acme-devs")
-	alice.post("/rooms/"+room.ID+"/messages", url.Values{"kind": {"note"}, "body": {"hi"}, "csrf": {alice.csrf()}})
+	a.postAs(aliceDev, api.PostMessageRequest{SessionID: sess.ID, RoomID: room.ID, Kind: api.KindNote, Body: "hi"})
 
 	if s, _, _ := alice.post("/admin/purge", url.Values{"csrf": {alice.csrf()}, "person": {"alice"}}); s != http.StatusForbidden {
 		t.Fatalf("non-admin purge: %d", s)

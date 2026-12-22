@@ -4,21 +4,20 @@ import type { EngineInterface } from 'claude-code'
 
 import type {
   OptOut,
-  ActivityItem,
+  Exchange,
   EnrolStatus,
   HelperStatus,
   Inbox,
   InboxItem,
   Message,
-  MessageKind,
-  Presence,
+  Session,
   SearchHit,
   Seat,
   Section,
   Snapshot,
   Turn,
 } from '../types'
-import { agentPrompt, namedRooms, personName, plain, questionAt, ruleNames, statusSegments } from './format'
+import { agentMayAnswer, agentPrompt, namedRooms, plain, questionAt, ruleNames, statusSegments } from './format'
 import { enc, settingsPath } from './helper'
 import type { FormatOptions } from './format'
 import type { Reply } from './helper'
@@ -33,10 +32,8 @@ import {
   getThread,
   getToasted,
   noHelper,
-  setAnswering,
   setDismissed,
   setInbox,
-  setPostKind,
   setRoom,
   setSelected,
   setSnapshot,
@@ -49,9 +46,6 @@ export const PANE_ID = 'barcamp'
 
 /** Milliseconds after which the band reads the inbox again although its size stayed. */
 const INBOX_MAX_AGE = 30_000
-
-/** How many entries "Just happened" shows. */
-const ACTIVITY_SHOWN = 5
 
 /** Milliseconds the band offers to bring a dismissed question back. */
 const UNDO_FOR = 15_000
@@ -182,14 +176,15 @@ async function syncInbox($: EngineInterface, status: HelperStatus | null): Promi
 /** Reads the inbox; `count` is the status's `for_you` it stands for. */
 async function refreshInbox($: EngineInterface, count?: number): Promise<void> {
   const { helper } = await bind($)
-  const reply = await helper.call<Inbox>('GET', '/v1/inbox')
+  const id = (await getSnapshot($)).status?.session_id
+  const reply = await helper.call<Inbox>('GET', id ? '/v1/inbox?session=' + enc(id) : '/v1/inbox')
   const at = await $.clock.now()
   if (reply.kind !== 'ok') {
     // an older helper has no inbox: nothing to show, nothing to retry soon
     await setInbox($, { items: [], count: count ?? 0, at })
     return
   }
-  const items = reply.data?.items ?? []
+  const items = (reply.data?.items ?? []).filter(item => item.type === 'held_turn' || (!!id && agentMayAnswer(item, id)))
   await setInbox($, { items, count: count ?? reply.data?.count ?? items.length, at })
 }
 
@@ -257,7 +252,6 @@ export async function refreshPane($: EngineInterface): Promise<void> {
   if (status === null) return
   await refreshInbox($, status.for_you)
   await refreshSeats($, status)
-  await refreshActivity($)
   await refreshRoom($, status)
   if ((status.memory?.state ?? 'off') !== 'off') await refreshTurns($)
 }
@@ -282,33 +276,23 @@ async function refreshRoom($: EngineInterface, status: HelperStatus): Promise<vo
   await updatePane($, { messages })
 }
 
-/** Who is around the fire: every session in the joined rooms, with the rooms it sits in. */
 async function refreshSeats($: EngineInterface, status: HelperStatus): Promise<void> {
   const { helper } = await bind($)
-  const rooms = namedRooms(status)
-  const bySession = new Map<string, Seat>()
-  for (const one of rooms) {
-    const reply = await helper.call<Presence[]>('GET', `/v1/rooms/${enc(one.id)}/presence`)
-    if (reply.kind !== 'ok') return notice($, failure('Presence', reply))
-    for (const { session } of reply.data ?? []) {
-      const seat = bySession.get(session.id) ?? { session, rooms: [] }
-      seat.rooms.push(`#${one.key}`)
-      bySession.set(session.id, seat)
-    }
+  const seats: Seat[] = []
+  let before = ''
+  while (true) {
+    const page = await helper.call<Session[]>('GET', '/v1/sessions?limit=200' + before)
+    if (page.kind !== 'ok') return updatePane($, { seats: [], exchanges: [], notice: failure('Sessions', page) })
+    const sessions = page.data ?? []
+    for (const session of sessions) seats.push({ session, rooms: [] })
+    const last = sessions.at(-1)?.started_at
+    if (sessions.length < 200 || !last || before === '&before=' + enc(last)) break
+    before = '&before=' + enc(last)
   }
-  await updatePane($, { seats: [...bySession.values()] })
-}
-
-/** What just happened in the person's rooms; nothing from a helper or server without it. */
-async function refreshActivity($: EngineInterface): Promise<void> {
-  const { helper } = await bind($)
-  const reply = await helper.call<{ items?: ActivityItem[] } | ActivityItem[]>(
-    'GET',
-    `/v1/activity?limit=${ACTIVITY_SHOWN}`,
-  )
-  if (reply.kind !== 'ok') return updatePane($, { activity: [] })
-  const items = Array.isArray(reply.data) ? reply.data : (reply.data?.items ?? [])
-  await updatePane($, { activity: items.slice(0, ACTIVITY_SHOWN) })
+  const id = status.session_id
+  if (!id) return updatePane($, { seats, exchanges: [] })
+  const reply = await helper.call<{items?: Exchange[]}>('GET', '/v1/sessions/' + enc(id) + '/exchanges')
+  await updatePane($, { seats, exchanges: reply.kind === 'ok' ? reply.data.items ?? [] : [] })
 }
 
 async function refreshTurns($: EngineInterface): Promise<void> {
@@ -337,18 +321,6 @@ export async function scrollTo($: EngineInterface, section: Section): Promise<vo
   }
 }
 
-/**
- * Moves a site's focus ring onto one of the mod's elements; a site without
- * the keys refuses, and the element is still there to click.
- */
-export async function focus($: EngineInterface, requestId: string, key: string): Promise<void> {
-  try {
-    await $.ui.focus({ requestId, key })
-  } catch {
-    // as refused
-  }
-}
-
 export async function pickRoom($: EngineInterface, id: string): Promise<void> {
   await setRoom($, id)
   await setThread($, null)
@@ -357,57 +329,18 @@ export async function pickRoom($: EngineInterface, id: string): Promise<void> {
 
 /**
  * The pane shows the question's thread in place of its room's conversation,
- * with the composer set to answer it.
+ * keeping the conversation read-only.
  */
 export async function openThread($: EngineInterface, item: InboxItem): Promise<void> {
   if (item.room === undefined) return
   const isQuestion = item.type === 'question'
   await setThread($, { id: item.thread_id ?? item.id, room: item.room, isQuestion })
-  if (isQuestion) await setPostKind($, 'answer')
   await openPane($, 'rooms', true)
 }
 
 export async function closeThread($: EngineInterface): Promise<void> {
   await setThread($, null)
-  await setPostKind($, 'note')
   await refreshPane($)
-}
-
-/** Posts into the room or thread shown, as the person (no session id). */
-export async function post($: EngineInterface, kind: MessageKind, body: string): Promise<void> {
-  const text = body.trim()
-  if (text === '') return
-  const thread = await getThread($)
-  const id = thread?.room.id ?? (await currentRoom($, (await getSnapshot($)).status))
-  if (id === '') return notice($, 'Join a room first.')
-  const { helper } = await bind($)
-  const reply = await helper.call<Message>(
-    'POST',
-    '/v1/messages',
-    thread ? { room_id: id, kind, body: text, thread_id: thread.id } : { room_id: id, kind, body: text },
-  )
-  await notice($, reply.kind === 'ok' ? '' : failure('Post', reply))
-  await refreshPane($)
-}
-
-/** Answers a question for the person, as the person, in its thread. */
-export async function answer($: EngineInterface, item: InboxItem, body: string): Promise<void> {
-  const text = body.trim()
-  if (text === '' || item.room === undefined) return
-  const { helper } = await bind($)
-  const reply = await helper.call<Message>('POST', '/v1/messages', {
-    room_id: item.room.id,
-    kind: 'answer',
-    body: text,
-    thread_id: item.thread_id ?? item.id,
-  })
-  if (reply.kind !== 'ok') {
-    $.ui.toast(failure('Answer', reply), { timeoutMs: 8000 })
-    return
-  }
-  await setAnswering($, '')
-  $.ui.toast(`Answer sent to ${personName(item.author)}.`)
-  await refreshInbox($)
 }
 
 /**
@@ -434,7 +367,6 @@ export async function letAgentAnswer($: EngineInterface, item: InboxItem): Promi
  */
 export async function stepQuestion($: EngineInterface, step: number): Promise<void> {
   const { item } = questionAt((await getInbox($)).items, await getSelected($), step)
-  await setAnswering($, '')
   await setSelected($, item?.id ?? '')
 }
 
@@ -445,7 +377,6 @@ export async function stepQuestion($: EngineInterface, step: number): Promise<vo
 export async function dismiss($: EngineInterface, item: InboxItem): Promise<void> {
   const { helper } = await bind($)
   const reply = await helper.call('POST', `/v1/inbox/${enc(item.id)}/dismiss`)
-  await setAnswering($, '')
   if (reply.kind !== 'ok') {
     $.ui.toast(failure('Dismiss', reply), { timeoutMs: 8000 })
   } else {
@@ -469,7 +400,7 @@ export async function restore($: EngineInterface, item: InboxItem): Promise<void
 
 /** A held turn as the person reads it: `part 9 of "orders migration"`. */
 export function heldTurnName(item: InboxItem, mySession: string): string {
-  const name = item.author?.session_name
+  const name = [item.author?.session_handle, item.author?.session_name].filter(Boolean).join(" · ")
   const of = item.session_id === mySession ? 'of this session' : name ? `of "${name}"` : 'of another session of yours'
   return `part ${item.turn_seq ?? '?'} ${of}`
 }

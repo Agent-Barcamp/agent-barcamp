@@ -30,7 +30,7 @@ func TestExpiredSignInKeepsTheText(t *testing.T) {
 	token := alice.csrf()
 	alice.expire()
 
-	s, loc, body := alice.post("/rooms/"+room.ID+"/messages",
+	s, loc, body := alice.post("/rooms/"+room.ID+"/read",
 		url.Values{"csrf": {token}, "kind": {"note"}, "body": {"my <long> answer"}, "return": {"/rooms/" + room.ID + "?thread=x"}})
 	if s != http.StatusUnauthorized || loc != "" {
 		t.Fatalf("post after expiry: %d %q", s, loc)

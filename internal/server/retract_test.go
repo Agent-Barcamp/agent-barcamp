@@ -293,7 +293,7 @@ func TestRetractionWithoutDeliveries(t *testing.T) {
 	ctx := context.Background()
 	alice := r.client(t, "dev:alice:acme-devs")
 	sa := alice.register("ha", "acme/api", "")
-	msg := alice.post(api.PostMessageRequest{RoomID: sa.Rooms[0].ID, Kind: api.KindNote, Body: "nobody gets this note"})
+	msg := alice.fixturePost(api.PostMessageRequest{RoomID: sa.Rooms[0].ID, Kind: api.KindNote, Body: "nobody gets this note"})
 	alice.must(http.StatusNoContent, "DELETE", "/api/v1/messages/"+msg.ID, nil, nil)
 	var n int
 	if err := r.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM messages) + (SELECT count(*) FROM retractions)`).Scan(&n); err != nil {

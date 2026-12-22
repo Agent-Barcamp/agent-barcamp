@@ -16,48 +16,20 @@ import (
 // An Ask names whom it asks: the composer offers the people and sessions
 // in the room, and an Ask that names nobody is refused with its text kept,
 // because it would reach nobody.
-func TestAskNamesWhom(t *testing.T) {
+func TestNoComposer(t *testing.T) {
 	a := newApp(t, options{})
 	_, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
-	bSess, _ := a.register(bobDev, "b1", "acme/api", "Metrics for rejected requests")
 	alice := a.login("alice", "acme-devs")
 	_, body, _ := alice.get("/rooms/" + room.ID)
-	for _, want := range []string{`class="askees"`, "Ask whom", `name="mention" value="bob"`, `name="mention" value="` + bSess.ID + `"`,
-		"Metrics for rejected requests"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("composer lacks %q", want)
-		}
-	}
-	if strings.Contains(body, `name="mention" value="alice"`) {
-		t.Error("the composer offers to ask oneself")
-	}
-	token := alice.csrf()
-	s, _, page := alice.post("/rooms/"+room.ID+"/messages", url.Values{"csrf": {token}, "kind": {"question"}, "body": {"Who owns refill?"}})
-	if s != http.StatusBadRequest || !strings.Contains(page, "Choose whom to ask") || !strings.Contains(page, "Who owns refill?") || !strings.Contains(page, "data-keep-draft") {
-		t.Fatalf("an Ask without addressees: %d %s", s, page)
-	}
-	s, _, _ = alice.post("/rooms/"+room.ID+"/messages", url.Values{"csrf": {token}, "kind": {"question"}, "body": {"Who owns refill?"},
-		"mention": {"bob", bSess.ID}})
-	if s != http.StatusSeeOther {
-		t.Fatalf("an Ask to bob: %d", s)
-	}
-	var in api.Inbox
-	a.apiAs(bobDev, "GET", "/api/v1/me/inbox", nil, &in)
-	if len(in.Items) != 1 || in.Items[0].Body != "Who owns refill?" {
-		t.Fatalf("bob's inbox %+v", in)
-	}
-	var deliveries int
-	if err := a.pool.QueryRow(context.Background(), "SELECT count(*) FROM deliveries WHERE session_id = $1", bSess.ID).Scan(&deliveries); err != nil || deliveries != 1 {
-		t.Fatalf("deliveries to bob's session: %d %v", deliveries, err)
+	if strings.Contains(body, "<textarea") || strings.Contains(body, "class=\"composer\"") {
+		t.Fatal("personal composer")
 	}
 }
 
-// A link to a reply, such as a search hit, opens the reply's whole thread
-// at the reply; replying there continues that thread.
 func TestReplyLinksOpenTheirThread(t *testing.T) {
 	a := newApp(t, options{})
 	_, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
-	q := a.postAs(bobDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindQuestion, Body: "Which retry budget?", Mentions: []string{"alice"}})
+	q := a.postAs(bobDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindQuestion, Body: "Which retry budget?"})
 	reply := a.postAs(aliceDev, api.PostMessageRequest{RoomID: room.ID, ThreadID: q.ID, Kind: api.KindAnswer, Body: "The zebra budget"})
 	alice := a.login("alice", "acme-devs")
 	_, body, _ := alice.get("/search?q=zebra")
@@ -77,7 +49,7 @@ func TestReplyLinksOpenTheirThread(t *testing.T) {
 	_, body, _ = alice.get(link)
 	panel := section(t, body, "thread-h")
 	if !strings.Contains(panel, "Which retry budget?") || !strings.Contains(panel, "The zebra budget") || !strings.Contains(panel, `id="t-`+reply.ID+`"`) ||
-		!strings.Contains(panel, `name="thread" value="`+q.ID+`"`) {
+		strings.Contains(panel, `name="thread" value="`+q.ID+`"`) {
 		t.Fatalf("thread of the reply: %s", panel)
 	}
 	// The conversation and the thread do not share element ids.
@@ -92,16 +64,16 @@ func TestRepliesSayWhatTheyReplyTo(t *testing.T) {
 	a := newApp(t, options{})
 	_, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
 	note := a.postAs(bobDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "Deployed the **new** limiter to staging today, all green"})
-	q := a.postAs(bobDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindQuestion, Body: "Anyone on refill?", Mentions: []string{"alice"}})
+	q := a.postAs(bobDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindQuestion, Body: "Anyone on refill?"})
 	a.postAs(aliceDev, api.PostMessageRequest{RoomID: room.ID, ThreadID: note.ID, Kind: api.KindNote, Body: "Following up"})
 	alice := a.login("alice", "acme-devs")
 	_, body, _ := alice.get("/rooms/" + room.ID + "?thread=" + note.ID)
 	panel := section(t, body, "thread-h")
-	if !strings.Contains(panel, `value="note" id="reply-body-note" checked`) || strings.Contains(panel, `value="answer" id="reply-body-answer" checked`) {
+	if !strings.Contains(panel, "Following up") || strings.Contains(panel, "<textarea") {
 		t.Errorf("reply under a note: %s", panel)
 	}
 	_, body, _ = alice.get("/rooms/" + room.ID + "?thread=" + q.ID)
-	if panel = section(t, body, "thread-h"); !strings.Contains(panel, `value="answer" id="reply-body-answer" checked`) {
+	if panel = section(t, body, "thread-h"); strings.Contains(panel, "<textarea") {
 		t.Errorf("reply under a question: %s", panel)
 	}
 	conversation := section(t, body, "conversation-h")
@@ -458,7 +430,8 @@ func TestSearchMatchAndPaging(t *testing.T) {
 		t.Errorf("session page from a search: %s", page)
 	}
 	for i := 0; i < 55; i++ {
-		a.postAs(aliceDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: fmt.Sprintf("wombat %d", i)})
+		writer, _ := a.register(aliceDev, fmt.Sprintf("writer-%d", i/20), "acme/api", "test")
+		a.postAs(aliceDev, api.PostMessageRequest{SessionID: writer.ID, RoomID: room.ID, Kind: api.KindNote, Body: fmt.Sprintf("wombat %d", i)})
 	}
 	_, body, _ = alice.get("/search?q=wombat")
 	if !strings.Contains(body, `<a href="/search?offset=50&amp;q=wombat">More results</a>`) {

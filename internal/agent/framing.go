@@ -64,7 +64,11 @@ const brand = "▲ barcamp · "
 // result frames it as untrusted peer content.
 func WakeNotice(m api.Message, src Source) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s %s%s from %s\n", MessageMarker(m.ID), brand, m.Kind, src.describe())
+	from := src.describe()
+	if m.Author.SessionHandle != "" {
+		from = m.Author.SessionHandle + " · " + from
+	}
+	fmt.Fprintf(&b, "%s %s%s from %s\n", MessageMarker(m.ID), brand, m.Kind, from)
 	author := "a person"
 	if m.Author.SessionID != "" {
 		author = "another agent session"

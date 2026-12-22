@@ -358,31 +358,26 @@ func TestCSRFRejected(t *testing.T) {
 	a := newApp(t, options{})
 	_, room := a.repoRoom("dev:alice:acme-devs", "a1", "acme/api")
 	b := a.login("alice", "acme-devs")
-	form := url.Values{"kind": {"note"}, "body": {"hello"}}
-	if s, _, _ := b.post("/rooms/"+room.ID+"/messages", form); s != http.StatusForbidden {
+	form := url.Values{"seq": {"1"}, "body": {"hello"}}
+	if s, _, _ := b.post("/rooms/"+room.ID+"/read", form); s != http.StatusForbidden {
 		t.Fatalf("no token: %d", s)
 	}
 	form.Set("csrf", "wrong")
-	if s, _, _ := b.post("/rooms/"+room.ID+"/messages", form); s != http.StatusForbidden {
+	if s, _, _ := b.post("/rooms/"+room.ID+"/read", form); s != http.StatusForbidden {
 		t.Fatalf("wrong token: %d", s)
 	}
 	form.Set("csrf", b.csrf())
-	if s, _, _ := b.post("/rooms/"+room.ID+"/messages", form, "Sec-Fetch-Site", "cross-site"); s != http.StatusForbidden {
+	if s, _, _ := b.post("/rooms/"+room.ID+"/read", form, "Sec-Fetch-Site", "cross-site"); s != http.StatusForbidden {
 		t.Fatalf("cross-site with token: %d", s)
 	}
 	// Another person's token does not work either.
 	other := a.login("bob", "acme-devs")
-	bad := url.Values{"kind": {"note"}, "body": {"x"}, "csrf": {other.csrf()}}
-	if s, _, _ := b.post("/rooms/"+room.ID+"/messages", bad); s != http.StatusForbidden {
+	bad := url.Values{"seq": {"1"}, "body": {"x"}, "csrf": {other.csrf()}}
+	if s, _, _ := b.post("/rooms/"+room.ID+"/read", bad); s != http.StatusForbidden {
 		t.Fatalf("someone else's token: %d", s)
 	}
-	if s, loc, _ := b.post("/rooms/"+room.ID+"/messages", form); s != http.StatusSeeOther || loc != "/rooms/"+room.ID {
-		t.Fatalf("with token: %d %s", s, loc)
-	}
-	var msgs []api.Message
-	a.apiAs("dev:alice:acme-devs", "GET", "/api/v1/rooms/"+room.ID+"/messages", nil, &msgs)
-	if len(msgs) != 1 || msgs[0].Author.Person != "alice" || msgs[0].Author.SessionID != "" {
-		t.Fatalf("posted %+v", msgs)
+	if s, _, _ := b.post("/rooms/"+room.ID+"/read", form); s != 204 {
+		t.Fatal(s)
 	}
 }
 
@@ -392,12 +387,8 @@ func TestPermissions(t *testing.T) {
 	alice := a.login("alice", "acme-devs")
 	bob := a.login("bob")
 
-	form := url.Values{"kind": {"warning"}, "body": {"<script>alert(1)</script> **bold**"}, "csrf": {alice.csrf()}, "key": {"k1"}}
-	for range 2 { // resubmitted: one message
-		if s, _, body := alice.post("/rooms/"+room.ID+"/messages", form); s != http.StatusSeeOther {
-			t.Fatalf("post: %d %s", s, body)
-		}
-	}
+	a.postAs(aliceDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindWarning, Body: "<script>alert(1)</script> **bold**"})
+
 	var msgs []api.Message
 	a.apiAs("dev:alice:acme-devs", "GET", "/api/v1/rooms/"+room.ID+"/messages", nil, &msgs)
 	if len(msgs) != 1 {
@@ -451,7 +442,7 @@ func TestPages(t *testing.T) {
 	sess, room := a.repoRoom("dev:alice:acme-devs", "a1", "acme/api")
 	alice := a.login("alice", "acme-devs")
 	token := alice.csrf()
-	alice.post("/rooms/"+room.ID+"/messages", url.Values{"kind": {"question"}, "body": {"why?"}, "mention": {sess.ID}, "csrf": {token}})
+	a.postAs(aliceDev, api.PostMessageRequest{SessionID: sess.ID, RoomID: room.ID, Kind: api.KindQuestion, Body: "why?"})
 	var msgs []api.Message
 	a.apiAs("dev:alice:acme-devs", "GET", "/api/v1/rooms/"+room.ID+"/messages", nil, &msgs)
 	root := msgs[0]
@@ -467,16 +458,15 @@ func TestPages(t *testing.T) {
 	if s != http.StatusOK || strings.Contains(frag, "<html") || !strings.Contains(frag, "/sessions/"+sess.ID) {
 		t.Fatalf("presence fragment: %d %s", s, frag)
 	}
-	s, loc, _ := alice.post("/rooms/"+room.ID+"/messages", url.Values{"kind": {"answer"}, "body": {"because"}, "thread": {root.ID}, "csrf": {token}})
-	if s != http.StatusSeeOther || loc != "/rooms/"+room.ID+"?thread="+root.ID {
-		t.Fatalf("reply: %d %s", s, loc)
-	}
+	a.postAs(aliceDev, api.PostMessageRequest{SessionID: sess.ID, RoomID: room.ID, Kind: api.KindAnswer, Body: "because", ThreadID: root.ID})
+	loc := "/rooms/" + room.ID + "?thread=" + root.ID
+
 	_, body, _ = alice.get(loc)
 	body = body[strings.Index(body, `id="thread-h"`):]
 	if i, j := strings.Index(body, "why?"), strings.Index(body, "because"); i < 0 || j < i {
 		t.Fatalf("thread page: %s", body)
 	}
-	if s, _, _ := alice.post("/rooms/"+room.ID+"/messages", url.Values{"kind": {"shout"}, "body": {"x"}, "csrf": {token}}); s != http.StatusBadRequest {
+	if s, _, _ := alice.post("/rooms/"+room.ID+"/messages", url.Values{"csrf": {token}}); s != 404 {
 		t.Fatalf("bad kind: %d", s)
 	}
 
@@ -540,7 +530,7 @@ func TestRoomMarkdown(t *testing.T) {
 	_, room := a.repoRoom("dev:alice:acme-devs", "a1", "acme/api")
 	alice := a.login("alice", "acme-devs")
 	body := "Use `make test`:\n\n1. **build**\n2. run\n\n<img src=x onerror=alert(1)> [x](javascript:alert(1)) https://example.org"
-	alice.post("/rooms/"+room.ID+"/messages", url.Values{"kind": {"note"}, "body": {body}, "csrf": {alice.csrf()}})
+	a.postAs(aliceDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: body})
 	var msgs []api.Message
 	a.apiAs("dev:alice:acme-devs", "GET", "/api/v1/rooms/"+room.ID+"/messages", nil, &msgs)
 	if len(msgs) == 0 {

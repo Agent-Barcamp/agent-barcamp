@@ -273,16 +273,6 @@ type messagesCtx struct {
 	CSRF, Return, Prefix string
 }
 
-// postCtx is what the composer partial needs: the room, the thread a reply
-// goes to and the page to go back to after posting; whom an Ask can ask,
-// and for a reply whether it answers by default.
-type postCtx struct {
-	Room, CSRF, Key, Thread, Return string
-	Ask                             addressees
-	Answer                          bool
-}
-
-// viewer is the signed-in person of a request.
 type viewer struct {
 	ID    auth.Identity
 	CSRF  string
@@ -326,7 +316,7 @@ func (w *Web) Handler() http.Handler {
 	page("POST /rooms/{id}/read", w.handleRead)
 	page("GET /events", w.handleEvents)
 	pages.HandleFunc("GET /auth/state", w.handleSignInState)
-	page("POST /rooms/{id}/messages", w.handlePost)
+
 	page("POST /messages/{id}/delete", w.handleDeleteMessage)
 	page("GET /sessions", w.handleSessions)
 	page("GET /sessions/{id}", w.handleSession)

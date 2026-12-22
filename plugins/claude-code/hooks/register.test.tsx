@@ -3,7 +3,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import type { ActivityItem, HelperStatus, InboxItem, Message, MessageLookup, Presence, Turn } from '../types'
+import type { HelperStatus, InboxItem, Message, MessageLookup, Presence, Turn } from '../types'
 
 const SOCKET = '/run/user/1000/agent-barcamp/agent.sock'
 
@@ -238,7 +238,7 @@ test('the band stays away while nothing waits for the person', async ($, on) => 
   await ui.unmount()
 })
 
-test('the band shows the newest question; a answers it in the band as the person', async ($, on) => {
+test('the band shows the newest question; only the session can answer', async ($, on) => {
   const routes = inboxRoutes([QUESTION, HELD])
   const { clock, requests, toasts } = world(on, routes)
 
@@ -249,32 +249,14 @@ test('the band shows the newest question; a answers it in the band as the person
     '? Dana · rate limiter · asks you in #acme/api · 4 min ago  Is anyone changing the rate limiter?',
   )
   expect((await ui.find({ type: 'Button', key: 'dismiss' }))?.props.label).toBe('put aside')
-  for (const [key, hotkey] of [['answer', 'a'], ['agent', 'g'], ['open', 'o'], ['dismiss', 'x'], ['more', 'f']]) {
+  for (const [key, hotkey] of [['agent', 'g'], ['open', 'o'], ['dismiss', 'x'], ['more', 'f']]) {
     expect((await ui.find({ type: 'Button', key }))?.props).toMatchObject({ hotkey, plain: true })
   }
   expect((await ui.find({ type: 'Button', key: 'more' }))?.props.label).toBe('+1 more')
   expect(await ui.find({ type: 'Text', text: 'ctrl+x tab to act' })).toBeDefined()
 
-  await ui.press({ key: 'answer' })
   expect(await ui.find({ type: 'Button', key: 'answer' })).toBeUndefined()
-  expect(await ui.find({ type: 'Input', key: 'answer-text' })).toBeDefined()
-  routes[0] = { method: 'GET', path: '/v1/status', body: status({ state: 'ok' }, 1) }
-  routes[1] = { method: 'GET', path: '/v1/inbox', body: { items: [HELD], count: 1 } }
-  await ui.input({ key: 'answer-text', text: 'Not me, ask Kim.' })
-  const posted = requests.filter(one => one.method === 'POST' && one.path === '/v1/messages')
-  expect(JSON.parse(posted[0]?.body ?? '{}')).toEqual({
-    room_id: 'r',
-    kind: 'answer',
-    body: 'Not me, ask Kim.',
-    thread_id: 'm7',
-  })
-  expect(toasts.at(-1)).toBe('Answer sent to Dana.')
-  // the answered question left; the held turn takes the band
-  expect((await ui.find({ type: 'Text', text: /held for review/ }))?.text).toBe(
-    '⚠ Part 9 of this session is held for review: possible-secret. Only you see it.',
-  )
-  expect((await ui.find({ type: 'Button', key: 'release' }))?.props).toMatchObject({ hotkey: 'r' })
-  expect((await ui.find({ type: 'Button', key: 'delete' }))?.props).toMatchObject({ hotkey: 'd' })
+
   await ui.unmount()
 })
 
@@ -364,17 +346,14 @@ test('o opens the pane on the question’s thread', async ($, on) => {
 
   const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect((await pane.find({ type: 'Text', text: /^Thread in/ }))?.text).toBe('Thread in #acme/api')
-  // a reply in a question's thread answers it, which takes it off the list
-  expect((await pane.find({ type: 'Select', key: 'post-kind' }))?.props.value).toBe('answer')
-  await pane.input({ key: 'post', text: 'Kim is, see #PROJ-319.' })
-  const reply = requests.filter(one => one.method === 'POST' && one.path === '/v1/messages').at(-1)
-  expect(JSON.parse(reply?.body ?? '{}')).toEqual({ room_id: 'r', kind: 'answer', body: 'Kim is, see #PROJ-319.', thread_id: 'm7' })
+  expect(await pane.find({ type: 'Input', key: 'post' })).toBeUndefined()
+
   await pane.press({ key: 'thread-back' })
   expect(await pane.find({ type: 'Text', text: /^Thread in/ })).toBeUndefined()
   await pane.unmount()
 })
 
-test('the pane is one Now view: for you, just happened, around the fire, rooms, memory, search', async ($, on) => {
+test('the pane groups exchanges and lists visible sessions before rooms, memory and search', async ($, on) => {
   const presence: Presence[] = [
     {
       session: { id: 's1', owner: { person: 'p1', display_name: 'Kim' }, harness: 'codex', repo: 'acme/api', state: 'busy', session_name: 'orders migration' },
@@ -385,18 +364,7 @@ test('the pane is one Now view: for you, just happened, around the fire, rooms, 
       last_seen: '2026-12-10T13:59:00Z',
     },
   ]
-  const activity: ActivityItem[] = [
-    {
-      type: 'message',
-      at: '2026-12-10T13:58:00Z',
-      room: { id: 'r', kind: 'repo', key: 'acme/api' },
-      author: { person: 'p1', display_name: 'Kim', session_id: 's1', session_name: 'orders migration' },
-      kind: 'warning',
-      excerpt: 'renaming the orders table',
-      replies: 2,
-    },
-    { type: 'session_ended', at: '2026-12-10T13:30:00Z', session_name: 'login fix' },
-  ]
+
   const messages: Message[] = [
     {
       id: 'm2',
@@ -411,10 +379,9 @@ test('the pane is one Now view: for you, just happened, around the fire, rooms, 
   const turns: Turn[] = [{ turn_seq: 9, state: 'quarantined', at: '2026-12-10T13:50:00Z' }]
   const routes: Route[] = [
     ...inboxRoutes([QUESTION, HELD], { state: 'quarantined', quarantined_turns: [9] }),
-    { method: 'GET', path: '/v1/rooms/r/presence', body: presence },
-    { method: 'GET', path: '/v1/rooms/t/presence', body: [] },
-    { method: 'GET', path: '/v1/rooms/g/presence', body: [presence[0]] },
-    { method: 'GET', path: '/v1/activity', body: { items: activity } },
+    { method: 'GET', path: '/v1/sessions', body: presence.map(p => p.session) },
+    { method: 'GET', path: '/v1/sessions/srv-1/exchanges', body: {items: [{...messages[0], peer_id:'s1', room: {id:'r',kind:'repo',key:'acme/api'}}]} },
+
     { method: 'GET', path: '/v1/rooms/r/messages', body: messages },
     { method: 'GET', path: '/v1/turns/harness-1', body: turns },
   ]
@@ -424,20 +391,22 @@ test('the pane is one Now view: for you, just happened, around the fire, rooms, 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   const text = async (pattern: RegExp) => (await ui.find({ type: 'Text', text: pattern }))?.text
 
-  expect(await text(/^For you/)).toBe('For you · 2')
-  expect(await text(/^Around the fire/)).toBe('Around the fire · 2')
+  expect(await text(/^Waiting/)).toBe('Waiting · 2')
+  expect(await text(/^Sessions/)).toBe('Sessions · 2')
   expect(await text(/Dana/)).toBe('? Dana · rate limiter · asks you in #acme/api · 4 min ago  Is anyone changing the rate limiter?')
   // a rule the web has no words for keeps its id
   expect(await text(/^⚠ part 9/)).toBe('⚠ part 9 of this session is held for review: possible-secret. Only you see it.')
-  expect(await text(/orders migration Kim/)).toBe('● busy orders migration Kim · #acme/api · #general · Codex')
-  expect(await text(/feat\/limits/)).toBe('● idle feat/limits this session · #acme/api · Claude Code')
-  expect(await text(/^2 min ago !/)).toBe('2 min ago ! Kim · orders migration in #acme/api  renaming the orders table · 2 replies')
-  expect(await text(/login fix/)).toBe('30 min ago login fix ended')
-  expect(await text(/^! 2 min/)).toBe('! 2 min ago Kim · orders migration: renaming the orders table')
+  expect(await text(/orders migration Kim/)).toContain('acme/api · talked')
+  expect(await text(/feat\/limits/)).toContain('this session')
+  expect(await text(/^Conversations/)).toBe('Conversations · 1')
+  await ui.press({key:'exchange-r'})
+  expect(await text(/renaming the orders table/)).toContain('orders migration · Kim')
+  await ui.press({key:'close-exchange'})
+
   expect(await text(/^part 9/)).toBe('part 9 held for review: possible-secret')
   expect((await ui.find({ type: 'Button', key: 'release-9' }))?.props.label).toBe('release')
-  expect(await text(/^a answer/)).toBe(
-    'a answer · g let the agent answer · o open · x put aside · f for you · r rooms · m memory · s search',
+  expect(await text(/^g let/)).toBe(
+    'g let the agent answer · o open · x put aside · w waiting · c conversations · s sessions · r rooms · m memory · / search',
   )
   // the web's order
   const order = ['for-you', 'activity', 'fire', 'rooms', 'memory', 'search']
@@ -445,14 +414,11 @@ test('the pane is one Now view: for you, just happened, around the fire, rooms, 
   expect(order.map(section => drawn.indexOf(`"section-${section}"`))).toEqual(
     [...order.map(section => drawn.indexOf(`"section-${section}"`))].sort((a, b) => a - b),
   )
-  for (const [key, hotkey] of [['answer', 'a'], ['agent-m7', 'g'], ['open-m7', 'o'], ['dismiss-m7', 'x'], ['jump-rooms', 'r'], ['jump-memory', 'm'], ['jump-search', 's']]) {
+  for (const [key, hotkey] of [['agent-m7', 'g'], ['open-m7', 'o'], ['dismiss-m7', 'x'], ['jump-rooms', 'r'], ['jump-memory', 'm'], ['jump-search', '/']]) {
     expect((await ui.find({ type: 'Button', key }))?.props).toMatchObject({ hotkey })
   }
 
-  await ui.press({ key: 'answer' })
-  await ui.input({ key: 'answer-m7', text: 'Kim is.' })
-  const posted = requests.filter(one => one.method === 'POST' && one.path === '/v1/messages')
-  expect(JSON.parse(posted[0]?.body ?? '{}')).toEqual({ room_id: 'r', kind: 'answer', body: 'Kim is.', thread_id: 'm7' })
+  expect(await ui.find({ type: 'Button', key: 'answer' })).toBeUndefined()
 
   for (const section of ['for-you', 'fire', 'activity', 'rooms', 'memory', 'search']) {
     expect(await ui.find({ type: 'Box', key: `section-${section}` })).toBeDefined()
@@ -461,7 +427,7 @@ test('the pane is one Now view: for you, just happened, around the fire, rooms, 
   await ui.unmount()
 })
 
-test('the pane shows room history and posts as the person, on every surface', async ($, on) => {
+test('the pane shows room history without a composer, on every surface', async ($, on) => {
   const messages: Message[] = [
     {
       id: 'm2',
@@ -483,17 +449,17 @@ test('the pane shows room history and posts as the person, on every surface', as
   await $.command.run({ ...TYPED, args: '' })
   for (const surface of ['terminal', 'desktop', 'vscode'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect((await ui.find({ type: 'Text', text: /renaming/ }))?.text).toContain('Kim · agent')
+    expect((await ui.find({ type: 'Text', text: /renaming/ }))?.text).toContain('Kim')
     expect((await ui.find({ type: 'Text', text: /Agent Barcamp/ }))?.text).toBe('▲ Agent Barcamp  #acme/api · 4 around the fire')
     expect(await ui.find({ type: 'Button', text: '#PROJ-319 · 2 here' })).toBeDefined()
     expect((await ui.find({ type: 'Text', text: /^Nothing waits/ }))?.text).toBe('Nothing waits for you.')
-    await ui.select({ key: 'post-kind', value: 'question' })
-    await ui.input({ key: 'post', text: 'which migration?' })
+    expect(await ui.find({ type: 'Input', key: 'post' })).toBeUndefined()
+
     await ui.unmount()
   }
   const posted = requests.filter(one => one.method === 'POST' && one.path === '/v1/messages')
-  expect(posted.length).toBe(3)
-  expect(JSON.parse(posted[0]?.body ?? '{}')).toEqual({ room_id: 'r', kind: 'question', body: 'which migration?' })
+  expect(posted.length).toBe(0)
+
 })
 
 test('in the desktop app’s widget the pane is a one-line glance', async ($, on) => {
@@ -618,9 +584,8 @@ test('around the fire, busy sessions burn in the ember and idle ones are calm', 
   ]
   world(on, [
     { method: 'GET', path: '/v1/status', body: status({ state: 'ok' }) },
-    { method: 'GET', path: '/v1/rooms/r/presence', body: presence },
-    { method: 'GET', path: '/v1/rooms/t/presence', body: [] },
-    { method: 'GET', path: '/v1/rooms/g/presence', body: [] },
+    { method: 'GET', path: '/v1/sessions', body: presence.map(p => p.session) },
+
   ])
 
   await $.command.run({ ...TYPED, args: 'online' })
@@ -628,7 +593,7 @@ test('around the fire, busy sessions burn in the ember and idle ones are calm', 
   const drawn = JSON.stringify(await ui.drawn())
   expect(drawn).toContain('{"type":"Text","props":{"color":"#D06B28"},"children":["● busy"]}')
   expect(drawn).toContain('{"type":"Text","props":{"color":"success"},"children":["● idle"]}')
-  expect(await ui.find({ type: 'Text', text: 'f for you · r rooms · m memory · s search' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'w waiting · c conversations · s sessions · r rooms · m memory · / search' })).toBeDefined()
   await ui.unmount()
 })
 
@@ -767,19 +732,16 @@ test('every question in the pane is reached by keyboard: n and p move the keys t
   expect(await keys('m7')).toEqual(['g', 'o', 'x'])
   expect(await keys('m8')).toEqual([undefined, undefined, undefined])
   expect((await ui.find({ type: 'Button', key: 'next' }))?.props).toMatchObject({ hotkey: 'n' })
-  expect((await ui.find({ type: 'Text', text: /^a answer/ }))?.text).toBe(
-    'a answer · g let the agent answer · o open · x put aside · n next question · p previous · f for you · r rooms · m memory · s search',
+  expect((await ui.find({ type: 'Text', text: /^g let/ }))?.text).toBe(
+    'g let the agent answer · o open · x put aside · n next question · p previous · w waiting · c conversations · s sessions · r rooms · m memory · / search',
   )
 
   await ui.press({ key: 'next' })
   expect(await keys('m7')).toEqual([undefined, undefined, undefined])
   expect(await keys('m8')).toEqual(['g', 'o', 'x'])
   expect(await ui.find({ type: 'Text', text: /^› \? Kim/ })).toBeDefined()
-  // a answers the question the keys are on
-  await ui.press({ key: 'answer' })
-  await ui.input({ key: 'answer-m8', text: 'The orders team.' })
-  const posted = requests.filter(one => one.method === 'POST' && one.path === '/v1/messages')
-  expect(JSON.parse(posted.at(-1)?.body ?? '{}')).toMatchObject({ thread_id: 'm8', body: 'The orders team.' })
+  expect(await ui.find({type:'Button',key:'answer'})).toBeUndefined()
+
   await ui.unmount()
 })
 
@@ -802,9 +764,8 @@ test('a question to another session of the person offers no g here, and says who
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
   await clock.advance(1000)
   const ui = await $.ui.mount(BAND)
-  expect((await ui.find({ type: 'Text', text: /Dana/ }))?.text).toContain('asks your session in #acme/api · 4 min ago · no answer yet')
-  expect(await ui.find({ type: 'Button', key: 'agent' })).toBeUndefined()
-  expect(await ui.find({ type: 'Button', key: 'answer' })).toBeDefined()
+  expect(await ui.find({type:'Text',text:/Dana/})).toBeUndefined()
+
   await ui.unmount()
 })
 
@@ -843,26 +804,12 @@ test('a narrow pane puts a question’s buttons under its answer field', async (
   await ui.unmount()
 })
 
-test('a failed answer gives the reason without a status code', async ($, on) => {
-  const routes = inboxRoutes([QUESTION])
-  routes[2] = { method: 'POST', path: '/v1/messages', status: 403, body: { code: 'forbidden', message: 'you may not post in this room' } }
-  const { clock, toasts } = world(on, routes)
-
-  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
-  await clock.advance(1000)
-  const ui = await $.ui.mount(BAND)
-  await ui.press({ key: 'answer' })
-  await ui.input({ key: 'answer-text', text: 'yes' })
-  expect(toasts.at(-1)).toBe('Answer: you may not post in this room.')
-  await ui.unmount()
-})
-
 test('/barcamp says what it did not understand, and private takes only on or off', async ($, on) => {
   const { requests } = world(on, [
     { method: 'GET', path: '/v1/status', body: status({ state: 'ok' }) },
     { method: 'POST', path: '/v1/sessions/harness-1/private' },
   ])
-  expect((await $.command.run({ ...TYPED, args: 'stauts' })).text).toMatch(/^Not understood: stauts\.\n\/barcamp \[now/)
+  expect((await $.command.run({ ...TYPED, args: 'stauts' })).text).toMatch(/^Not understood: stauts\.\n\/barcamp \[waiting/)
   expect((await $.command.run({ ...TYPED, args: 'private of' })).text).toBe(
     'Not understood: private of. Use /barcamp private on, off, always or default.',
   )
@@ -1113,4 +1060,19 @@ test('a retraction notice is one line without the agent’s instruction', async 
   )
   expect(requests.length).toBe(0)
   await ui.unmount()
+})
+
+test('successful outgoing questions show text, interrupted calls retain the native row', async ($, on) => {
+  world(on, [])
+  const row = {
+    plugin: 'agent-barcamp', surface: 'terminal', component: 'ToolUse', requestId: 'call-1',
+    props: {tool_use_id:'call-1',tool:'mcp__agent-barcamp__barcamp_post', input:{kind:'question',room:'#general',body:'Is the trail open?'},isRunning:false,isErrored:false,isInterrupted:false},
+  } as const
+  const ui = await $.ui.mount(row)
+  expect((await ui.find({type:'Text',text:/you asked/}))?.text).toContain('#general')
+  expect(await ui.find({type:'Text',text:/Is the trail open/})).toBeDefined()
+  await ui.unmount()
+  const interrupted = await $.ui.mount({...row,props:{...row.props,isInterrupted:true}})
+  expect(await interrupted.keepsBeneath()).toBe(true)
+  await interrupted.unmount()
 })

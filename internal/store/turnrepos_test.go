@@ -56,6 +56,11 @@ func TestMigrationGivesOldTurnsTheirSessionRepo(t *testing.T) {
 		t.Fatal(err)
 	}
 	for repo, id := range sessions {
+		sess, err := s.GetSession(ctx, id)
+		if err != nil || sess.SessionHandle == "" {
+			t.Fatalf("missing handle after migration: %v %v", sess, err)
+		}
+
 		want := []string{}
 		if repo != "" {
 			want = []string{repo}

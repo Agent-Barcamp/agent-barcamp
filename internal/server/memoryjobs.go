@@ -44,7 +44,6 @@ func (s *Server) StartJobs(ctx context.Context) {
 	}
 	go s.refreshLoop(ctx)
 	go s.indexLoop(ctx)
-	go s.escalateLoop(ctx)
 }
 
 // scanLoop re-scans uploaded turns until ctx ends, woken by uploads and

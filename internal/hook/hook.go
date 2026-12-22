@@ -285,6 +285,9 @@ func warningAuthor(p api.Principal) string {
 	if who == "" {
 		who = p.Person
 	}
+	if p.SessionHandle != "" {
+		who = p.SessionHandle + " · " + who
+	}
 	if p.SessionName != "" {
 		who += " (" + p.SessionName + ")"
 	}

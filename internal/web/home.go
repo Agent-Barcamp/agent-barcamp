@@ -63,9 +63,6 @@ type finding struct {
 	Hint     string `json:"hint"`
 }
 
-// inboxEntry is an item of the API's inbox. Reason says why it is there:
-// "asked_you", "unanswered" (a question to one of the viewer's sessions
-// that waited too long) or "held"; empty from servers that do not tell.
 type inboxEntry struct {
 	api.InboxItem
 	Reason   string    `json:"reason,omitempty"`
@@ -78,10 +75,9 @@ type inbox struct {
 	Count int          `json:"count"`
 }
 
-// inboxView is an inbox item with the key of its answer form.
+// inboxView adds links to the API item.
 type inboxView struct {
 	inboxEntry
-	Key string
 }
 
 // ReviewLink opens a held turn on its session's page.
@@ -166,7 +162,7 @@ func (w *Web) handleHome(rw http.ResponseWriter, r *http.Request, v *viewer) {
 	active := map[string]bool{}
 	for _, it := range in.Items {
 		active[it.ID] = true
-		p.ForYou = append(p.ForYou, inboxView{inboxEntry: it, Key: randomToken()})
+		p.ForYou = append(p.ForYou, inboxView{inboxEntry: it})
 	}
 	// Servers before dismissed lists answer with the inbox itself; what is
 	// still on the list is not put aside.
@@ -247,9 +243,6 @@ func (w *Web) handleHome(rw http.ResponseWriter, r *http.Request, v *viewer) {
 func (w *Web) homeStatus(r *http.Request, v *viewer, q url.Values) *homeStatus {
 	var st homeStatus
 	switch {
-	case q.Get("answered") != "":
-		st.Text = "Your answer is posted."
-		st.Link = threadLink(q.Get("in"), q.Get("answered"))
 	case q.Get("aside") != "":
 		st.Text = "Put aside. The question stays in its room."
 		st.Undo = q.Get("aside")

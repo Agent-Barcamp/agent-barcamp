@@ -237,20 +237,14 @@ func TestFakeThreadsAndInbox(t *testing.T) {
 		break
 	}
 
-	srv.SetEscalateAfter(time.Hour)
 	ask := srv.Post(bob.Owner, api.PostMessageRequest{SessionID: bob.ID, RoomID: room, Kind: api.KindQuestion, Body: "limits?", Mentions: []string{a}})
 	var in api.Inbox
-	if err := c.Do(ctx, http.MethodGet, "/api/v1/me/inbox", nil, &in, nil); err != nil || len(in.Items) != 0 {
-		t.Fatalf("young question to a session: %+v %v", in, err)
+	if err := c.Do(ctx, http.MethodGet, "/api/v1/me/inbox", nil, &in, nil); err != nil || len(in.Items) != 1 {
+		t.Fatalf("open question to a session: %+v %v", in, err)
 	}
 	if err := c.Do(ctx, http.MethodGet, "/api/v1/me/inbox?session="+a, nil, &in, nil); err != nil || len(in.Items) != 1 ||
 		in.Items[0].Reason != api.ReasonAskedSession {
 		t.Fatalf("session inbox: %+v %v", in, err)
-	}
-	srv.SetEscalateAfter(0)
-	if err := c.Do(ctx, http.MethodGet, "/api/v1/me/inbox", nil, &in, nil); err != nil || len(in.Items) != 1 ||
-		in.Items[0].Reason != api.ReasonUnanswered {
-		t.Fatalf("escalated: %+v %v", in, err)
 	}
 	if err := c.Do(ctx, http.MethodPost, "/api/v1/me/inbox/"+ask.ID+"/dismiss", nil, nil, nil); err != nil {
 		t.Fatal(err)

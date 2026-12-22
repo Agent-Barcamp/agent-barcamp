@@ -97,8 +97,11 @@ type Config struct {
 
 // Session is one harness session the helper serves.
 type Session struct {
+	exchanges        api.Exchanges
+	checkedAt        time.Time
 	Harness          api.Harness `json:"harness"`
 	HarnessSessionID string      `json:"harness_session_id"`
+	SessionHandle    string      `json:"session_handle,omitempty"`
 	ServerID         string      `json:"server_id,omitempty"`
 	TranscriptPath   string      `json:"transcript_path,omitempty"`
 	Cwd              string      `json:"cwd,omitempty"`
@@ -456,7 +459,7 @@ func (a *Agent) idleWatch(ctx context.Context, stop context.CancelFunc) {
 func registerResponseLocked(s *Session) api.RegisterSessionResponse {
 	return api.RegisterSessionResponse{
 		Session: api.Session{
-			ID: s.ServerID, Harness: s.Harness, HarnessSessionID: s.HarnessSessionID,
+			ID: s.ServerID, SessionHandle: s.SessionHandle, SessionName: api.SessionName(s.Attributes, s.ServerID), Harness: s.Harness, HarnessSessionID: s.HarnessSessionID,
 			Repo: s.Repo, Attributes: append([]api.Attribute{}, s.Attributes...), State: s.State, Private: s.Private, StartedAt: s.StartedAt,
 		},
 		Rooms: append([]api.Room(nil), s.Rooms...),
@@ -574,6 +577,7 @@ func (a *Agent) registerWithServer(ctx context.Context, hsid, cwd string) (api.R
 		return resp, nil
 	}
 	s.ServerID = resp.Session.ID
+	s.SessionHandle = resp.Session.SessionHandle
 	s.Rooms = resp.Rooms
 	for _, r := range resp.Rooms {
 		a.rooms[r.ID] = r
@@ -893,7 +897,7 @@ func (a *Agent) heartbeat(ctx context.Context) {
 			req.Repo, req.Attributes, req.AutoJoin = &repo, &attrs, rooms
 		}
 		rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		_, err := c.UpdateSession(rctx, b.serverID, req)
+		updated, err := c.UpdateSession(rctx, b.serverID, req)
 		cancel()
 		if err != nil {
 			a.log.Printf("heartbeat %s: %v", b.serverID, err)
@@ -908,7 +912,8 @@ func (a *Agent) heartbeat(ctx context.Context) {
 			continue
 		}
 		a.mu.Lock()
-		if s, ok := a.st.Sessions[b.hsid]; ok && changed {
+		if s, ok := a.st.Sessions[b.hsid]; ok && s.ServerID == b.serverID && (changed || s.SessionHandle != updated.SessionHandle) {
+			s.SessionHandle = updated.SessionHandle
 			s.Repo, s.Attributes, s.AutoJoin = repo, attrs, rooms
 			a.persistLocked()
 		}
@@ -1463,6 +1468,12 @@ func (a *Agent) status(hsid string) api.Status {
 		return st
 	}
 	st.SessionID = s.ServerID
+	st.SessionHandle = s.SessionHandle
+	st.Talking, st.Waiting = s.exchanges.Talking, s.exchanges.Waiting
+	if st.Connected && s.SessionHandle != "" && time.Since(s.checkedAt) > 10*time.Second {
+		s.checkedAt = time.Now()
+		go a.refreshExchanges(hsid, s.ServerID)
+	}
 	rooms := append([]api.Room(nil), s.Rooms...)
 	order := func(r api.Room) int { return roomOrder(s.AutoJoin, r) }
 	sort.SliceStable(rooms, func(i, j int) bool { return order(rooms[i]) < order(rooms[j]) })
@@ -1562,7 +1573,7 @@ func (a *Agent) ResolveDir(dir string) (api.HelperSession, bool) {
 // helper returns the helper API's view of the session.
 func (s *Session) helper(ambiguous bool) api.HelperSession {
 	return api.HelperSession{
-		Harness: s.Harness, HarnessSessionID: s.HarnessSessionID, SessionID: s.ServerID,
+		Harness: s.Harness, HarnessSessionID: s.HarnessSessionID, SessionID: s.ServerID, SessionHandle: s.SessionHandle,
 		Repo: s.Repo, Attributes: append([]api.Attribute{}, s.Attributes...), State: s.State, Private: s.Private,
 		Ambiguous: ambiguous,
 	}
@@ -1586,5 +1597,24 @@ func (a *Agent) noteLeft(serverID, roomID string) {
 	if s := a.sessionByServerIDLocked(serverID); s != nil {
 		s.Rooms = filterRooms(s.Rooms, roomID)
 		a.persistLocked()
+	}
+}
+
+// Keep status reads local even when the network is slow.
+func (a *Agent) refreshExchanges(hsid, id string) {
+	c := a.serverClient()
+	if c == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var out api.Exchanges
+	if c.Do(ctx, "GET", "/api/v1/sessions/"+id+"/exchanges?summary=1", nil, &out, nil) != nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if s := a.st.Sessions[hsid]; s != nil && s.ServerID == id {
+		s.exchanges = out
 	}
 }

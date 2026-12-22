@@ -36,6 +36,9 @@ export type EnrolStatus = {
 
 /** `GET /v1/status`. */
 export type HelperStatus = {
+  session_handle?: string
+  talking?: number
+  waiting?: number
   connected: boolean
   server?: string
   session_id?: string
@@ -80,13 +83,17 @@ export type Principal = {
   display_name?: string
   session_id?: string
   /** What the session works on, else its branch, else a short id; absent from older servers. */
+  session_handle?: string
   session_name?: string
 }
+
+export type Exchange = Message & { room: InboxRoom; peer_id?: string; peer_handle?: string; waiting?: boolean; mentions?: string[] }
 
 export type Message = {
   id: string
   seq: number
   room_id: string
+  mention_handles?: string[]
   author: Principal
   kind: MessageKind
   body: string
@@ -101,6 +108,7 @@ export type Message = {
 export type MessageLookup = Message & { room?: InboxRoom; thread_root?: Message }
 
 export type Session = {
+  started_at?: string
   id: string
   owner: Principal
   harness: string
@@ -109,6 +117,7 @@ export type Session = {
   attributes?: Attribute[]
   state: 'idle' | 'busy' | 'ended'
   /** As `Principal.session_name`. */
+  session_handle?: string
   session_name?: string
 }
 
@@ -185,6 +194,7 @@ export type ActivityItem = {
   excerpt?: string
   body?: string
   replies?: number
+  session_handle?: string
   session_name?: string
 }
 
@@ -216,7 +226,8 @@ export type Seat = { session: Session; rooms: string[] }
 export type PaneData = {
   messages: Message[]
   seats: Seat[]
-  activity: ActivityItem[]
+  exchanges: Exchange[]
+  conversation: string
   turns: Turn[]
   hits: SearchHit[]
   /** The last search, so the field keeps it. */
@@ -234,11 +245,9 @@ declare module 'claude-code' {
       thread: Shaped<ThreadView | null>
       inbox: Shaped<InboxState>
       /** The inbox item the band's answer field is open for, '' for none. */
-      answering: string
       /** The question the band shows and the pane's keys act on, '' for the newest. */
       selected: string
       /** The kind a post from the pane goes out as. */
-      postKind: MessageKind
       pane: Shaped<PaneData>
       /** The memory state the last toast was raised for, so a failure toasts once. */
       toasted: string

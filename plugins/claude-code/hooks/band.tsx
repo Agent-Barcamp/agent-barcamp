@@ -7,10 +7,8 @@ import type { EngineInterface, RenderInput } from 'claude-code'
 
 import type { DismissedItem, InboxItem } from '../types'
 import {
-  answer,
   deleteHeld,
   dismiss,
-  focus,
   heldTurnName,
   letAgentAnswer,
   openPane,
@@ -20,11 +18,8 @@ import {
   stepQuestion,
 } from './actions'
 import type { Segment } from './format'
-import { agentMayAnswer, personName, PHRASES, questionAt, questionSegments, ruleNames, THEME } from './format'
-import { getAnswering, getDismissed, getInbox, getSelected, getSnapshot, setAnswering } from './session'
-
-/** The band's own answer field. */
-const ANSWER_FIELD = 'answer-text'
+import { agentMayAnswer, PHRASES, questionAt, questionSegments, ruleNames, THEME } from './format'
+import { getDismissed, getInbox, getSelected, getSnapshot } from './session'
 
 /** How to reach the band's keys from the prompt. */
 const FOCUS_HINT = 'ctrl+x tab to act'
@@ -78,10 +73,9 @@ async function drawQuestion(
   others: number,
   mine: string,
 ) {
-  const { Box, Button, Input, Text } = $.ui.resolve(e)
+  const { Box, Button, Text } = $.ui.resolve(e)
   const now = await $.clock.now()
   const line: Segment[] = questionSegments(item, now, mine)
-  const isAnswering = (await getAnswering($)) === item.id
   return (
     <Box flexDirection="column">
       <Text maxLines={2}>
@@ -91,29 +85,7 @@ async function drawQuestion(
           </Text>
         ))}
       </Text>
-      {isAnswering ? (
-        <Box flexDirection="row" gap={1}>
-          <Input
-            key={ANSWER_FIELD}
-            placeholder={PHRASES.answerAs(personName(item.author))}
-            submitLabel="send"
-            autoFocus
-            onSubmit={body => answer($, item, body)}
-          />
-          <Button key="cancel" plain label="cancel" onPress={() => setAnswering($, '')} />
-        </Box>
-      ) : (
-        <Box flexDirection="row" gap={2} flexWrap="wrap">
-          <Button
-            key="answer"
-            plain
-            hotkey="a"
-            label="answer"
-            onPress={async () => {
-              await setAnswering($, item.id)
-              await focus($, e.requestId, ANSWER_FIELD)
-            }}
-          />
+      <Box flexDirection="row" gap={2} flexWrap="wrap">
           {agentMayAnswer(item, mine) && (
             <Button key="agent" plain hotkey="g" label="let the agent answer" onPress={() => letAgentAnswer($, item)} />
           )}
@@ -122,8 +94,7 @@ async function drawQuestion(
           {stepper($, e, index, count)}
           {more($, e, others)}
           <Text color={THEME.muted}>{FOCUS_HINT}</Text>
-        </Box>
-      )}
+      </Box>
     </Box>
   )
 }

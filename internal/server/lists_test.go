@@ -66,9 +66,9 @@ func TestListEndpoints(t *testing.T) {
 	alice.must(http.StatusBadRequest, "GET", "/api/v1/sessions?before=yesterday", nil, nil)
 
 	// Threads.
-	root := alice.post(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindQuestion, Body: "why?"})
-	reply := alice.post(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindAnswer, Body: "because", ThreadID: root.ID})
-	alice.post(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "unrelated"})
+	root := alice.fixturePost(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindQuestion, Body: "why?"})
+	reply := alice.fixturePost(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindAnswer, Body: "because", ThreadID: root.ID})
+	alice.fixturePost(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "unrelated"})
 	var thread []api.Message
 	alice.must(http.StatusOK, "GET", "/api/v1/rooms/"+room.ID+"/messages?thread="+root.ID, nil, &thread)
 	if len(thread) != 2 || thread[0].ID != reply.ID || thread[1].ID != root.ID {
@@ -79,7 +79,7 @@ func TestListEndpoints(t *testing.T) {
 
 	// Mine.
 	carolRooms := carolReg.Rooms
-	carol.post(api.PostMessageRequest{RoomID: carolRooms[0].ID, Kind: api.KindNote, Body: "mine"})
+	carol.fixturePost(api.PostMessageRequest{RoomID: carolRooms[0].ID, Kind: api.KindNote, Body: "mine"})
 	var mine []api.Message
 	alice.must(http.StatusOK, "GET", "/api/v1/me/messages", nil, &mine)
 	if len(mine) != 3 {

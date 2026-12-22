@@ -211,7 +211,7 @@ func TestMessagesDeletionAndIdempotency(t *testing.T) {
 
 	eve := r.client(t, "dev:eve")
 	eve.must(http.StatusForbidden, "GET", "/api/v1/rooms/"+room.ID+"/messages", nil, nil)
-	eve.must(http.StatusForbidden, "POST", "/api/v1/messages", api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "x"}, nil)
+	eve.must(http.StatusForbidden, "POST", "/api/v1/messages", api.PostMessageRequest{SessionID: eve.registerWorkingOn("e", "", "test").Session.ID, RoomID: room.ID, Kind: api.KindNote, Body: "x"}, nil)
 	alice.must(http.StatusBadRequest, "POST", "/api/v1/messages", api.PostMessageRequest{RoomID: room.ID, Kind: "shout", Body: "x"}, nil)
 	alice.must(http.StatusBadRequest, "POST", "/api/v1/messages", api.PostMessageRequest{RoomID: room.ID, ToSessionID: sb.Session.ID, Kind: api.KindNote, Body: "x"}, nil)
 	alice.must(http.StatusBadRequest, "POST", "/api/v1/messages", api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: " "}, nil)
@@ -230,7 +230,7 @@ func TestMessagesDeletionAndIdempotency(t *testing.T) {
 	}
 
 	// Direct messages need read access to the target session.
-	eve.must(http.StatusNotFound, "POST", "/api/v1/messages", api.PostMessageRequest{ToSessionID: sb.Session.ID, Kind: api.KindNote, Body: "x"}, nil)
+	eve.must(http.StatusNotFound, "POST", "/api/v1/messages", api.PostMessageRequest{SessionID: eve.registerWorkingOn("e", "", "test").Session.ID, ToSessionID: sb.Session.ID, Kind: api.KindNote, Body: "x"}, nil)
 	dm := alice.post(api.PostMessageRequest{SessionID: sa.Session.ID, ToSessionID: sb.Session.ID, Kind: api.KindNote, Body: "psst"})
 	dm2 := bob.post(api.PostMessageRequest{SessionID: sb.Session.ID, ToSessionID: sa.Session.ID, Kind: api.KindNote, Body: "ok"})
 	if dm.RoomID != dm2.RoomID || dm.RoomID == room.ID {
@@ -357,7 +357,7 @@ func TestCursorExpired(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
 	alice := r.client(t, "dev:alice:acme-devs")
 	sa := alice.register("ha", "acme/api", "")
-	alice.post(api.PostMessageRequest{RoomID: sa.Rooms[0].ID, Kind: api.KindNote, Body: "x"})
+	alice.fixturePost(api.PostMessageRequest{RoomID: sa.Rooms[0].ID, Kind: api.KindNote, Body: "x"})
 	if _, err := r.pool.Exec(context.Background(), `UPDATE events SET at = now() - interval '25 hours'`); err != nil {
 		t.Fatal(err)
 	}
@@ -390,7 +390,7 @@ func TestMaintenanceClosesIdleTaskRooms(t *testing.T) {
 		t.Fatalf("closed %+v", ev)
 	}
 	var e api.Error
-	if code := alice.do("POST", "/api/v1/messages", api.PostMessageRequest{RoomID: task.ID, Kind: api.KindNote, Body: "x"}, &e); code != http.StatusConflict || e.Code != "room_closed" {
+	if code := alice.do("POST", "/api/v1/messages", api.PostMessageRequest{SessionID: sa.Session.ID, RoomID: task.ID, Kind: api.KindNote, Body: "x"}, &e); code != http.StatusConflict || e.Code != "room_closed" {
 		t.Fatalf("post to closed room: %d %+v", code, e)
 	}
 	// Joining again reopens it while the ticket is not done.
@@ -424,7 +424,7 @@ func TestHealthMetricsAndRouting(t *testing.T) {
 	}
 	alice := r.client(t, "dev:alice:acme-devs")
 	sa := alice.register("ha", "acme/api", "")
-	alice.post(api.PostMessageRequest{RoomID: sa.Rooms[0].ID, Kind: api.KindNote, Body: "x"})
+	alice.fixturePost(api.PostMessageRequest{RoomID: sa.Rooms[0].ID, Kind: api.KindNote, Body: "x"})
 
 	rec := httptest.NewRecorder()
 	r.srv.Metrics.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))

@@ -1,7 +1,7 @@
 {{define "content"}}
 {{$d := .Data}}{{$s := $d.Session}}{{$csrf := $.V.CSRF}}
 <header class="story-head">
-  <h1>{{$s.SessionName}} <span class="state-badge state-{{$s.State}}"><span class="dot dot-{{$s.State}}" aria-hidden="true">●</span> {{$s.State}}{{if $s.Private}} · private, not recorded{{end}}</span></h1>
+  <h1>{{with $s.SessionHandle}}{{.}} · {{end}}{{$s.SessionName}} <span class="state-badge state-{{$s.State}}"><span class="dot dot-{{$s.State}}" aria-hidden="true">●</span> {{$s.State}}{{if $s.Private}} · private, not recorded{{end}}</span></h1>
   <p class="byline">{{who $s.Owner}} · {{agent $s.Harness}}{{with $s.Repo}} · <a href="/sessions?repo={{.}}">{{.}}</a>{{end}} · started {{template "ago" $s.StartedAt}}{{with $s.EndedAt}} · ended {{template "ago" .}}{{end}}</p>
   {{with $s.Attributes}}<p class="details">{{range .}}{{if ne .Name "working_on"}}<span class="detail">{{or .Label .Name}}: <a href="/sessions?attribute={{.Name}}={{.Value}}">{{.Value}}</a>{{if eq .Visibility "owner"}} <span class="meta">(only you see this)</span>{{end}}</span> {{end}}{{end}}</p>{{end}}
   {{with $d.Done}}<p class="notice ok" role="status">{{.}}</p>{{end}}

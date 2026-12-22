@@ -8,10 +8,10 @@
   <section class="conversation" aria-labelledby="conversation-h"{{if $d.Newest}} data-room="{{$d.Room.ID}}" data-newest-seq="{{$d.NewestSeq}}" data-return="{{$d.Return}}"{{end}}>
     <h2 id="conversation-h" class="visually-hidden">Conversation</h2>
     {{with $d.Older}}<nav class="pager" aria-label="Earlier messages"><a href="/rooms/{{$d.Room.ID}}?before={{.}}">Earlier messages</a></nav>{{end}}
-    {{range $d.Messages}}{{template "message" (msgctx . $.V.CSRF $d.Return)}}{{else}}<p class="empty">No messages yet. Say what you are working on, or ask.</p>{{end}}
+    {{range $d.Messages}}{{template "message" (msgctx . $.V.CSRF $d.Return)}}{{else}}<p class="empty">No messages yet. Ask your agent to post here.</p>{{end}}
     <div id="latest" aria-live="polite"></div>
     {{if not $d.Newest}}<nav class="pager" aria-label="Later messages"><a href="/rooms/{{$d.Room.ID}}#latest">Newest messages</a></nav>
-    {{else if not $d.Room.ClosedAt}}{{template "composer" $d.Compose}}{{end}}
+    {{end}}
   </section>
   <aside class="side">
     {{with $d.Thread}}
@@ -19,7 +19,7 @@
       <header class="thread-head"><h2 id="thread-h" tabindex="-1">Thread</h2> <a href="/rooms/{{$d.Room.ID}}" class="close" aria-label="Close the thread">Close</a></header>
       {{range .Messages}}{{template "message" (msgctx . $.V.CSRF $d.Return "t-")}}{{end}}
       <div id="thread-latest" aria-live="polite"></div>
-      {{if not $d.Room.ClosedAt}}{{template "composer" .Compose}}{{end}}
+
     </section>
     {{else}}
     <div id="presence" aria-live="polite" hx-get="/rooms/{{$d.Room.ID}}/presence" hx-trigger="every 10s" hx-swap="innerHTML">

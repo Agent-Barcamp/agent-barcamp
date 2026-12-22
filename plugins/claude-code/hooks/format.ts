@@ -52,9 +52,9 @@ const ON_COMMAND = '/barcamp on'
  * which only the terminal knows.
  */
 export const PHRASES = {
-  forYou: 'For you',
+  forYou: 'Waiting',
   justHappened: 'Just happened',
-  aroundTheFire: 'Around the fire',
+  aroundTheFire: 'Sessions',
   nothingForYou: 'Nothing waits for you.',
   directMessages: 'direct messages',
   asksYouDirectly: 'asks you directly',
@@ -65,7 +65,6 @@ export const PHRASES = {
   noAnswerYet: 'no answer yet',
   putAside: 'Put aside',
   putAsideDone: 'Put aside. The question stays in its room.',
-  answerAs: (who: string) => `Answer ${who} as yourself`,
   /** A heading with its count: `For you · 3`. */
   counted: (heading: string, n: number) => `${heading} · ${n}`,
   justNow: 'just now',
@@ -181,6 +180,7 @@ export function personName(who: Principal | undefined): string {
 
 /** A session by what it works on, else its branch, else the start of its id. */
 export function sessionName(session: Session): string {
+  if (session.session_handle) return [session.session_handle, session.session_name].filter(Boolean).join(" · ")
   if (session.session_name) return session.session_name
   for (const name of ['working_on', 'branch']) {
     const value = session.attributes?.find(a => a.name === name)?.value
@@ -221,7 +221,7 @@ export function agentMayAnswer(item: InboxItem, mySession: string): boolean {
  * `? Dana · rate limiter · asks this session in #acme/api · 4 min ago · no answer yet  Is anyone changing the rate limiter?`.
  */
 export function questionSegments(item: InboxItem, now: number, mySession = ''): Segment[] {
-  const who = [personName(item.author), ...(item.author?.session_name ? [item.author.session_name] : [])]
+  const who = item.author?.session_handle ? [item.author.session_handle, item.author.session_name ?? "", personName(item.author)].filter(Boolean) : [personName(item.author), ...(item.author?.session_name ? [item.author.session_name] : [])]
   return [
     { text: '? ', color: 'question', bold: true },
     { text: who[0] ?? '', bold: true },
@@ -265,7 +265,7 @@ export function agentPrompt(item: InboxItem): string {
   const thread = item.thread_id ?? item.id
   const where = item.room?.kind === 'direct' ? ', asked directly,' : ` in ${roomLabel(item.room)}`
   const mention = item.author?.session_id ? `, mentions ["${item.author.session_id}"]` : ''
-  const asker = personName(item.author)
+  const asker = item.author?.session_handle ?? personName(item.author)
   const body = (item.body ?? '').split(QUOTE_CLOSE).join('peer question> >>')
   return [
     `Answer ${asker}'s question${where} with barcamp_post (kind answer, room ${item.room?.id ?? ''}, thread ${thread}${mention}). ` +
@@ -382,10 +382,14 @@ export function statusSegments(
   const line = (names: string[]): Segment[] => [
     { text: `${FIRE_LIT} barcamp`, color: 'brand', bold: true },
     { text: ' ' },
+    ...(status.session_handle ? [{text: ' ' + status.session_handle + ' '}] : []),
     ...(names.length === 0 ? [{ text: ' no rooms', color: 'muted' } as Segment] : []),
     ...names.flatMap((name): Segment[] => [{ text: ' ' }, { text: '#', color: 'muted' }, { text: name }]),
     { text: '  ' },
-    ...middle,
+    ...(status.session_handle ? [
+      { text: `⇄ ${status.talking ?? 0} talking · ${status.waiting ?? 0} waiting` },
+      ...(held ? [{text: `  ⚠ ${held} to review`, color: 'attention'} as Segment] : []),
+    ] : middle),
     ...memoryPart,
   ]
   const full = line(fitRoomNames(rooms, 0))
@@ -409,6 +413,7 @@ export function paneHeader(snapshot: Snapshot, roomId: string): Segment[] {
   const index = Math.max(0, rooms.findIndex(room => room.id === roomId))
   const room = rooms[index]
   const head: Segment = { text: `${FIRE_LIT} Agent Barcamp`, color: 'brand', bold: true }
+  if (snapshot.status.session_handle) return [head, {text: "  " + snapshot.status.session_handle}]
   if (room === undefined) return [head, { text: '  no rooms yet', color: 'muted' }]
   return [
     head,

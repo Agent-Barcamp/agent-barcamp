@@ -103,13 +103,6 @@ func sessionName(sess *api.Session) string {
 	return sess.ID[:min(len(sess.ID), 8)]
 }
 
-// SetEscalateAfter sets how long a question that asks only one of a
-// person's sessions stays out of the person's inbox, as the real server's
-// ten minutes (api.EscalateAfter) do. The fake's default is 0: such
-// questions reach the inbox at once.
-func (s *Server) SetEscalateAfter(d time.Duration) { s.mu.Lock(); s.escalateAfter = d; s.mu.Unlock() }
-
-// inboxScope selects an inbox as the real server's query parameters do.
 type inboxScope struct {
 	// session lets in every question that asks this session.
 	session string
@@ -125,7 +118,7 @@ func (s *Server) answeredLocked(q *api.Message) bool {
 		thread = q.ID
 	}
 	for _, m := range s.messages {
-		if m.Kind == api.KindAnswer && m.ThreadID == thread && m.Seq > q.Seq && m.Author.Person != q.Author.Person {
+		if m.Kind == api.KindAnswer && m.ThreadID == thread && m.Seq > q.Seq && m.Author.SessionID != q.Author.SessionID {
 			return true
 		}
 	}
@@ -136,11 +129,10 @@ func (s *Server) answeredLocked(q *api.Message) bool {
 func (s *Server) inboxLocked(person string, scope inboxScope) []InboxItem {
 	mine := map[string]bool{}
 	for id, sess := range s.sessions {
-		if sess.Owner.Person == person {
+		if sess.Owner.Person == person && sess.State != api.StateEnded && (scope.session == "" || scope.session == id) {
 			mine[id] = true
 		}
 	}
-	now := time.Now()
 	items := []InboxItem{}
 	for _, m := range s.messages {
 		thread := m.ThreadID
@@ -148,7 +140,7 @@ func (s *Server) inboxLocked(person string, scope inboxScope) []InboxItem {
 			thread = m.ID
 		}
 		dismissedAt, dismissed := s.dismissed[person][m.ID]
-		if m.Kind != api.KindQuestion || m.Author.Person == person || s.answeredLocked(m) || dismissed != scope.dismissed {
+		if m.Kind != api.KindQuestion || s.answeredLocked(m) || dismissed != scope.dismissed {
 			continue
 		}
 		room := s.rooms[m.RoomID]
@@ -157,22 +149,14 @@ func (s *Server) inboxLocked(person string, scope inboxScope) []InboxItem {
 		}
 		to := ""
 		for id := range mine {
-			if asks(id) {
+			if id != m.Author.SessionID && asks(id) {
 				to = id
 			}
 		}
-		reason := api.ReasonAskedYou
-		switch {
-		case slices.Contains(m.Mentions, person):
-		case to == "":
-			continue
-		case now.Sub(m.CreatedAt) >= s.escalateAfter:
-			reason = api.ReasonUnanswered
-		case scope.session != "" && mine[scope.session] && asks(scope.session):
-			reason = api.ReasonAskedSession
-		default:
+		if to == "" {
 			continue
 		}
+		reason := api.ReasonAskedSession
 		author := &InboxAuthor{Person: m.Author.Person, DisplayName: m.Author.DisplayName, SessionID: m.Author.SessionID}
 		if sess, ok := s.sessions[m.Author.SessionID]; ok {
 			author.SessionName = sessionName(sess)

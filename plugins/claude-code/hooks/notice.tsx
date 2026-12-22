@@ -6,12 +6,12 @@
 
 import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
 
-import type { MessageLookup } from '../types'
+import type { MessageLookup, Session } from '../types'
 import type { Segment } from './format'
 import { displayLine, displayLines, headLines, noticeTag, personName, roomLabel, THEME } from './format'
 import { enc } from './helper'
 import { segmentsText } from './pane'
-import { bind } from './session'
+import { bind, getPane } from './session'
 
 /** The most of a message the compact row shows. */
 const COMPACT_LINES = 6
@@ -111,6 +111,7 @@ function messageHeader(message: MessageLookup): string {
   } else if (message.thread_id) {
     thread = ' · in a thread'
   }
+  if (message.author.session_handle) return `${message.kind} from ${message.author.session_handle}${where}${session} · ${displayLine(personName(message.author),60)}${thread}`
   return `${displayLine(message.kind, 20)} from ${displayLine(personName(message.author), 60)}${session}${where}${thread}`
 }
 
@@ -155,4 +156,46 @@ async function fetchMessage($: EngineInterface, id: string): Promise<Found> {
     // a failure draws the engine's notice
   }
   return { kind: 'failed', at: await $.clock.now() }
+}
+
+// Resolve a direct target even if the session list has never been opened.
+// Cache only immutable public handles, never a peer's work description.
+const targets = new Map<string, string>()
+async function targetLabel($: EngineInterface, id: string): Promise<string> {
+  const cached = targets.get(id)
+  if (cached !== undefined) return cached
+  const known = (await getPane($)).seats.find(s => s.session.id === id)?.session.session_handle
+  if (known) return known
+  if (/^[0-9a-f-]{36}$/.test(id)) {
+    targets.set(id, id)
+    if (targets.size > MAX_KEPT) targets.delete(targets.keys().next().value ?? id)
+    const { helper } = await bind($)
+    void helper.call<Session>('GET', '/v1/sessions/' + enc(id)).then(reply => {
+      if (reply.kind === 'ok' && reply.data?.session_handle && targets.has(id)) {
+        targets.set(id, reply.data.session_handle)
+        $.ui.invalidate('ui.render')
+      }
+    })
+  }
+  return id
+}
+
+// Leave expanded, pending, refused and interrupted calls to the harness.
+export async function drawPost($: EngineInterface, e: RenderInput<'ToolUse'>, next: () => Promise<RenderElement>): Promise<RenderElement> {
+  const p = e.props
+  if (!/(^|__)barcamp_post$/.test(p.tool) || p.isRunning || p.isErrored || p.isInterrupted || p.isExpanded) return next()
+  const input = p.input as Record<string, unknown> | undefined
+  if (typeof input?.body !== 'string') return next()
+  const { Box, Text } = $.ui.resolve(e)
+  const targetID = typeof input.session === 'string' ? input.session : undefined
+  const target = displayLine(targetID ? await targetLabel($, targetID) : String(input.room ?? ''), 80)
+  const verb = input.kind === 'question' ? 'asked' : input.kind === 'answer' ? 'answered' : 'posted to'
+  const shown = headLines(displayLines(input.body), COMPACT_LINES, COMPACT_CHARS)
+  return (
+    <Box flexDirection="column">
+      {segmentsText($,e,headerSegments(`you ${verb} ${target}`))}
+      {shown.lines.map(line => <Text>│ {line}</Text>)}
+      {(shown.isCut || shown.more > 0) && <Text dimColor>… ctrl+o shows all</Text>}
+    </Box>
+  )
 }

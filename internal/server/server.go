@@ -77,9 +77,6 @@ type Server struct {
 	// searchPage and searchScan bound how many candidates one search reads
 	// per query and in total; fields so tests can shorten them.
 	searchPage, searchScan int
-	// escalateAfter is how long a question to a session stays out of its
-	// person's inbox (api.EscalateAfter); a field so tests can change it.
-	escalateAfter time.Duration
 	// postRate is the session post limit per minute; a field so tests can
 	// change it.
 	postRate int
@@ -101,7 +98,7 @@ func New(cfg Config, d Deps) *Server {
 		d.Metrics = NewMetrics()
 	}
 	return &Server{Deps: d, cfg: cfg, keepAlive: keepAlive, searchPage: searchPage, searchScan: searchScan,
-		escalateAfter: api.EscalateAfter, postRate: postRate, scanWake: make(chan struct{}, 1),
+		postRate: postRate, scanWake: make(chan struct{}, 1),
 		retractWake: make(chan struct{}, 1)}
 }
 
