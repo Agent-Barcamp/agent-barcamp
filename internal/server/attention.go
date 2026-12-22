@@ -56,7 +56,7 @@ type inboxScope struct {
 func (s *Server) inbox(ctx context.Context, id auth.Identity, scope inboxScope) ([]api.InboxItem, error) {
 	now := time.Now()
 	questions, err := s.Store.InboxQuestions(ctx, store.InboxFilter{
-		Person: id.Person, Session: scope.session,
+		Person: id.Person, Session: scope.session, SeenSince: now.Add(-silentSession),
 		Dismissed: scope.dismissed, DismissedSince: now.Add(-dismissedWindow), Limit: inboxCandidates,
 	})
 	if err != nil {

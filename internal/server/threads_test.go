@@ -145,6 +145,35 @@ func TestInboxScope(t *testing.T) {
 	check("", 0)
 }
 
+// TestInboxSkipsSilentSessions checks that a question to a session that
+// went silent without ending, its process killed or its machine gone,
+// leaves the inbox, and comes back once the session is heard from again.
+func TestInboxSkipsSilentSessions(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	alice := r.client(t, "dev:alice:acme-devs").enrol("laptop")
+	bob := r.client(t, "dev:bob:acme-devs").enrol("desk")
+	a := alice.registerWorkingOn("a1", "acme/api", "Rate limiter").Session.ID
+	b := bob.registerWorkingOn("b1", "acme/api", "Metrics").Session.ID
+	q := bob.post(api.PostMessageRequest{SessionID: b, ToSessionID: a, Kind: api.KindQuestion, Body: "per key?"})
+	var in api.Inbox
+	check := func(want []string) {
+		t.Helper()
+		alice.must(200, "GET", "/api/v1/me/inbox", nil, &in)
+		if got := inboxIDs(in); !slices.Equal(got, want) || in.Count != len(want) {
+			t.Fatalf("inbox %v (count %d), want %v", got, in.Count, want)
+		}
+	}
+	check([]string{q.ID})
+	if _, err := r.pool.Exec(context.Background(), `UPDATE sessions SET last_seen_at = now() - interval '11 days'
+		WHERE id = $1`, a); err != nil {
+		t.Fatal(err)
+	}
+	check(nil)
+	st := api.StateIdle
+	alice.must(200, "PATCH", "/api/v1/sessions/"+a, api.UpdateSessionRequest{State: &st}, nil)
+	check([]string{q.ID})
+}
+
 // TestInboxDismiss// TestInboxDismissIsUndoable checks the list of dismissed questions and
 // restoring one.
 func TestInboxDismissIsUndoable(t *testing.T) {

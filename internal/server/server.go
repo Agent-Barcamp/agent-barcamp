@@ -27,6 +27,11 @@ import (
 const (
 	// offlineAfter is how long a silent session still counts as online.
 	offlineAfter = 3 * time.Minute
+	// silentSession is how long a session that never ended (its process was
+	// killed, its workstation crashed or slept) must be silent before it is
+	// summarized and before the questions it was asked leave its owner's
+	// inbox. They come back once the session is heard from again.
+	silentSession = time.Hour
 	// eventReplay is how long events can be replayed with Last-Event-ID.
 	eventReplay = 24 * time.Hour
 	// keepAlive is the interval of comment lines on the event stream.
