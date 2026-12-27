@@ -388,15 +388,21 @@ func (a *Agent) forwardTo(w http.ResponseWriter, r *http.Request, path string) {
 		return
 	}
 	defer resp.Body.Close()
-	answer, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	answer := io.Reader(resp.Body)
 	if resp.StatusCode/100 == 2 {
 		switch {
 		case r.URL.Path == "/v1/rooms/join":
+			data, err := io.ReadAll(resp.Body)
+			if err != nil {
+				writeError(w, 502, "server_unreachable", err.Error())
+				return
+			}
 			var jr api.JoinRoomRequest
 			var room api.Room
-			if json.Unmarshal(body, &jr) == nil && json.Unmarshal(answer, &room) == nil && room.ID != "" {
+			if json.Unmarshal(body, &jr) == nil && json.Unmarshal(data, &room) == nil && room.ID != "" {
 				a.noteJoined(jr.SessionID, room)
 			}
+			answer = bytes.NewReader(data)
 		case strings.HasSuffix(r.URL.Path, "/leave"):
 			var lr api.LeaveRoomRequest
 			if json.Unmarshal(body, &lr) == nil {
@@ -408,5 +414,9 @@ func (a *Agent) forwardTo(w http.ResponseWriter, r *http.Request, path string) {
 		w.Header().Set("Content-Type", ct)
 	}
 	w.WriteHeader(resp.StatusCode)
-	_, _ = w.Write(answer)
+	// passed on as it arrives: the turns of a long session are large
+	if _, err := io.Copy(w, answer); err != nil && r.Context().Err() == nil {
+		a.log.Printf("passing on the answer to %s %s: %v", r.Method, r.URL.Path, err)
+		panic(http.ErrAbortHandler) // the caller must not take a cut answer for a whole one
+	}
 }

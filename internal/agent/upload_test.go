@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -142,5 +143,25 @@ func TestAckOfUnknownDeliveryIsFinal(t *testing.T) {
 	time.Sleep(200 * time.Millisecond) // 20 ticks
 	if n := acked(srv, m.ID, reg.Session.ID); n != 1 {
 		t.Fatalf("acknowledged %d times, want once", n)
+	}
+}
+
+// Reading a session's turns passes the server's answer on whole, however
+// large the turns are.
+func TestReadLargeTurns(t *testing.T) {
+	srv := fake.New(t)
+	h := startMemHelper(t, srv, time.Hour, nil)
+	path := "/sessions/" + h.reg.Session.ID + "/turns"
+	const size = 17 << 20
+	if err := h.agent.serverClient().Do(context.Background(), "PUT", "/api/v1"+path+"/1", api.UploadTurnRequest{TurnSeq: 1,
+		Entries: []api.TranscriptEntry{{Key: "k", Role: "tool", Content: strings.Repeat("x", size)}}}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	var turns []api.Turn
+	if err := h.local.Do(context.Background(), "GET", "/v1"+path, nil, &turns); err != nil {
+		t.Fatal(err)
+	}
+	if len(turns) != 1 || len(turns[0].Entries) != 1 || len(turns[0].Entries[0].Content) != size {
+		t.Fatalf("%d turns, cut or missing entries", len(turns))
 	}
 }
