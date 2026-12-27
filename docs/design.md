@@ -202,7 +202,7 @@ When it happens:
 
 1. A `Stop` hook (both harnesses) only marks the session as changed and returns.
 2. The helper reads the entries after the last uploaded key, redacts them and queues the turn.
-3. After the hold window it uploads.
+3. After the hold window it uploads, a large turn in several requests of about 4 MiB that the server appends to each other.
 4. The same happens before compaction, every 5 minutes during long turns, and for leftovers at the next start after a crash.
 5. `SessionEnd` only queues, because Claude Code gives its hooks 1.5 seconds in total.
 

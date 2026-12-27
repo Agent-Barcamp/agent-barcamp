@@ -731,18 +731,81 @@ func (a *Agent) uploadReady(ctx context.Context) {
 	a.mu.Unlock()
 	sort.Slice(jobs, func(i, j int) bool { return jobs[i].seq < jobs[j].seq })
 	for _, j := range jobs {
-		uctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		var err error
-		if j.replace {
-			err = c.Do(uctx, http.MethodDelete, turnPath(j.serverID, j.seq), nil, nil, nil)
-		}
-		if err == nil {
-			err = c.Do(uctx, http.MethodPut, turnPath(j.serverID, j.seq),
-				api.UploadTurnRequest{TurnSeq: j.seq, Entries: j.entries, Repos: j.repos}, nil, nil)
-		}
-		cancel()
-		a.finishUpload(ctx, c, j, err)
+		a.finishUpload(ctx, c, j, a.sendTurn(ctx, c, j))
 	}
+}
+
+// maxBatchEntries is the most entries the server takes in one request.
+const maxBatchEntries = 10_000
+
+// sendTurn uploads a turn in as many requests as its size needs. The server
+// appends the entries it does not hold yet, so a retry may send all again.
+func (a *Agent) sendTurn(ctx context.Context, c *client.Client, j uploadJob) error {
+	do := func(method string, body any) error {
+		rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		return c.Do(rctx, method, turnPath(j.serverID, j.seq), body, nil, nil)
+	}
+	if j.replace {
+		if err := do(http.MethodDelete, nil); err != nil {
+			return err
+		}
+	}
+	batches, err := splitEntries(j.entries, a.cfg.UploadBatchSize)
+	if err != nil {
+		return err
+	}
+	for _, entries := range batches {
+		if err := do(http.MethodPut, api.UploadTurnRequest{TurnSeq: j.seq, Entries: entries, Repos: j.repos}); err != nil {
+			return err
+		}
+		if !a.batchStored(j) {
+			return nil // deleted meanwhile: finishUpload deletes what arrived
+		}
+	}
+	return nil
+}
+
+// batchStored records that the server holds a part of the turn, which a
+// deletion must reach even if the rest never arrives. It reports whether
+// the turn is still wanted.
+func (a *Agent) batchStored(j uploadJob) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	ms := a.mem.sessions[j.hsid]
+	if ms == nil {
+		return false
+	}
+	t := ms.turn(j.seq)
+	if t == nil {
+		return false
+	}
+	if t.UploadedAt == nil {
+		now := time.Now()
+		t.UploadedAt = &now
+		a.persistMemLocked(ms)
+	}
+	return !t.Deleted
+}
+
+// splitEntries cuts entries into batches of at most size bytes of JSON; an
+// entry larger than that gets a batch of its own.
+func splitEntries(entries []api.TranscriptEntry, size int) ([][]api.TranscriptEntry, error) {
+	var batches [][]api.TranscriptEntry
+	start, used := 0, 0
+	for i, e := range entries {
+		data, err := json.Marshal(e)
+		if err != nil {
+			return nil, err
+		}
+		n := len(data) + 1 // the comma
+		if i > start && (used+n > size || i-start == maxBatchEntries) {
+			batches = append(batches, entries[start:i])
+			start, used = i, 0
+		}
+		used += n
+	}
+	return append(batches, entries[start:]), nil
 }
 
 func turnPath(serverID string, seq int64) string {
@@ -756,7 +819,9 @@ func (a *Agent) finishUpload(ctx context.Context, c *client.Client, j uploadJob,
 	if ms != nil {
 		t = ms.turn(j.seq)
 	}
-	deleteAfter := t == nil || t.Deleted
+	// a failed upload of a deleted turn may have left a part, or an earlier
+	// version, on the server
+	deleteAfter := t == nil || (t.Deleted && (err == nil || t.UploadedAt != nil))
 	if err != nil && client.CodeOf(err) == "memory_off" && t != nil {
 		// the person switched memory off for their account: the server keeps
 		// nothing of this session, so nothing more is captured or kept here
@@ -789,6 +854,9 @@ func (a *Agent) finishUpload(ctx context.Context, c *client.Client, j uploadJob,
 			a.persistMemLocked(ms)
 		}
 		a.mu.Unlock()
+		if deleteAfter {
+			a.deleteUploaded(ctx, c, j)
+		}
 		return
 	}
 	a.mem.unavailable = false
@@ -812,11 +880,17 @@ func (a *Agent) finishUpload(ctx context.Context, c *client.Client, j uploadJob,
 	}
 	a.mu.Unlock()
 	if deleteAfter {
-		dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		if err := c.Do(dctx, http.MethodDelete, turnPath(j.serverID, j.seq), nil, nil, nil); err != nil {
-			a.log.Printf("deleting turn %d of %s after its upload: %v", j.seq, j.serverID, err)
-		}
+		a.deleteUploaded(ctx, c, j)
+	}
+}
+
+// deleteUploaded deletes a turn on the server that its person deleted while
+// it uploaded.
+func (a *Agent) deleteUploaded(ctx context.Context, c *client.Client, j uploadJob) {
+	dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := c.Do(dctx, http.MethodDelete, turnPath(j.serverID, j.seq), nil, nil, nil); err != nil {
+		a.log.Printf("deleting turn %d of %s after its upload: %v", j.seq, j.serverID, err)
 	}
 }
 
@@ -1073,7 +1147,7 @@ func (a *Agent) DeleteTurns(ctx context.Context, hsid string, match func(*memTur
 			ms.OpenSeq, ms.SkipToStart = 0, true
 		}
 		switch {
-		case t.unsent():
+		case t.unsent() && t.UploadedAt == nil:
 			// never left the workstation
 		case t.State == api.TurnUploading:
 			t.Deleted = true
