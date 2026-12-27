@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -142,5 +144,23 @@ func TestAckOfUnknownDeliveryIsFinal(t *testing.T) {
 	time.Sleep(200 * time.Millisecond) // 20 ticks
 	if n := acked(srv, m.ID, reg.Session.ID); n != 1 {
 		t.Fatalf("acknowledged %d times, want once", n)
+	}
+}
+
+// Reading a session's turns passes the server's answer on whole, however
+// large the turns are.
+func TestReadLargeTurns(t *testing.T) {
+	srv := fake.New(t)
+	h := startMemHelper(t, srv, time.Hour, nil)
+	want := bytes.Repeat([]byte("x"), 17<<20)
+	srv.AnswerTurns(want)
+	resp, err := h.local.http.Get("http://agent-barcamp/v1/sessions/" + h.reg.Session.ID + "/turns")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	got, err := io.ReadAll(resp.Body)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("%d of %d bytes passed on, %v", len(got), len(want), err)
 	}
 }

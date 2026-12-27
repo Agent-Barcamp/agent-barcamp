@@ -61,6 +61,7 @@ type Server struct {
 	uploadHook        func(n int) int // answers the nth turn PUT with a status; 0 accepts it
 	uploadAttempts    int
 	maxTurnSize       int64
+	turnsAnswer       []byte
 	quarantined       map[string]bool // session id/turn seq
 	heldAt            map[string]time.Time
 
@@ -88,6 +89,9 @@ func (s *Server) OnUpload(hook func(n int) int) { s.mu.Lock(); s.uploadHook = ho
 // LimitTurnSize refuses turn uploads with a larger body, as the real
 // server's --max-turn-size; 0 accepts every size.
 func (s *Server) LimitTurnSize(bytes int64) { s.mu.Lock(); s.maxTurnSize = bytes; s.mu.Unlock() }
+
+// AnswerTurns makes reads of a session's turns answer body as it is.
+func (s *Server) AnswerTurns(body []byte) { s.mu.Lock(); s.turnsAnswer = body; s.mu.Unlock() }
 
 // Uploads returns every accepted turn upload in order.
 func (s *Server) Uploads() []TurnUpload {
@@ -661,6 +665,10 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, c caller) {
 	case len(parts) == 3 && parts[0] == "sessions" && parts[2] == "turns" && r.Method == "GET":
 		if _, ok := s.sessions[parts[1]]; !ok {
 			writeError(w, 404, "not_found", "no such session")
+			return
+		}
+		if s.turnsAnswer != nil {
+			_, _ = w.Write(s.turnsAnswer)
 			return
 		}
 		writeJSON(w, 200, s.turnsLocked(parts[1]))
