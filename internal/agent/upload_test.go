@@ -1,8 +1,9 @@
 package agent
 
 import (
-	"context"
+	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -151,17 +152,15 @@ func TestAckOfUnknownDeliveryIsFinal(t *testing.T) {
 func TestReadLargeTurns(t *testing.T) {
 	srv := fake.New(t)
 	h := startMemHelper(t, srv, time.Hour, nil)
-	path := "/sessions/" + h.reg.Session.ID + "/turns"
-	const size = 17 << 20
-	if err := h.agent.serverClient().Do(context.Background(), "PUT", "/api/v1"+path+"/1", api.UploadTurnRequest{TurnSeq: 1,
-		Entries: []api.TranscriptEntry{{Key: "k", Role: "tool", Content: strings.Repeat("x", size)}}}, nil, nil); err != nil {
+	want := bytes.Repeat([]byte("x"), 17<<20)
+	srv.AnswerTurns(want)
+	resp, err := h.local.http.Get("http://agent-barcamp/v1/sessions/" + h.reg.Session.ID + "/turns")
+	if err != nil {
 		t.Fatal(err)
 	}
-	var turns []api.Turn
-	if err := h.local.Do(context.Background(), "GET", "/v1"+path, nil, &turns); err != nil {
-		t.Fatal(err)
-	}
-	if len(turns) != 1 || len(turns[0].Entries) != 1 || len(turns[0].Entries[0].Content) != size {
-		t.Fatalf("%d turns, cut or missing entries", len(turns))
+	defer resp.Body.Close()
+	got, err := io.ReadAll(resp.Body)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("%d of %d bytes passed on, %v", len(got), len(want), err)
 	}
 }
