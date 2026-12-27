@@ -58,7 +58,7 @@ Every flag falls back to an environment variable: `--database-url` to `BARCAMP_D
 | `--turn-retention` | `90d` | Keep transcript turns, unless their session is pinned |
 | `--summary-retention` | `365d` | Keep session summaries, unless their session is pinned |
 | `--access-log-retention` | `365d` | Keep the transcript access log |
-| `--max-turn-size` | `8388608` | Largest turn upload in bytes |
+| `--max-turn-size` | `8388608` | Largest turn upload request in bytes. Workstations split larger turns into requests of about 4 MiB, so keep it well above that |
 | `--s3-endpoint` | | S3-compatible endpoint for large turn bodies (URL or `host:port`); empty keeps every body in PostgreSQL |
 | `--s3-bucket`, `--s3-region` | | Bucket (required with an endpoint) and its region |
 | `--s3-access-key`, `--s3-secret-key` | | Static credentials; empty uses `AWS_*`/`MINIO_*` variables or the instance's IAM role |

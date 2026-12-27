@@ -58,6 +58,9 @@ type Server struct {
 	uploads           []TurnUpload
 	turnDeletes       []TurnUpload
 	uploadFailure     int
+	uploadHook        func(n int) int // answers the nth turn PUT with a status; 0 accepts it
+	uploadAttempts    int
+	maxTurnSize       int64
 	quarantined       map[string]bool // session id/turn seq
 	heldAt            map[string]time.Time
 
@@ -77,6 +80,14 @@ type TurnUpload struct {
 // FailUploads makes PUT and DELETE of turns answer status; 0 restores
 // normal answers.
 func (s *Server) FailUploads(status int) { s.mu.Lock(); s.uploadFailure = status; s.mu.Unlock() }
+
+// OnUpload calls hook before each PUT of a turn, counted from 1, without
+// the server's lock; a status other than 0 refuses the upload with it.
+func (s *Server) OnUpload(hook func(n int) int) { s.mu.Lock(); s.uploadHook = hook; s.mu.Unlock() }
+
+// LimitTurnSize refuses turn uploads with a larger body, as the real
+// server's --max-turn-size; 0 accepts every size.
+func (s *Server) LimitTurnSize(bytes int64) { s.mu.Lock(); s.maxTurnSize = bytes; s.mu.Unlock() }
 
 // Uploads returns every accepted turn upload in order.
 func (s *Server) Uploads() []TurnUpload {
@@ -393,6 +404,10 @@ func (s *Server) handler() http.Handler {
 	})
 	mux.HandleFunc("GET /api/v1/events", s.serveEvents)
 	mux.HandleFunc("/api/v1/", func(w http.ResponseWriter, r *http.Request) {
+		if status := s.callUploadHook(r); status != 0 {
+			writeError(w, status, "unavailable", "this upload fails on purpose")
+			return
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		c, ok := s.authLocked(r)
@@ -403,6 +418,20 @@ func (s *Server) handler() http.Handler {
 		s.route(w, r, c)
 	})
 	return mux
+}
+
+func (s *Server) callUploadHook(r *http.Request) int {
+	if r.Method != "PUT" || !strings.Contains(r.URL.Path, "/turns/") {
+		return 0
+	}
+	s.mu.Lock()
+	s.uploadAttempts++
+	hook, n := s.uploadHook, s.uploadAttempts
+	s.mu.Unlock()
+	if hook == nil {
+		return 0
+	}
+	return hook(n)
 }
 
 func decode(r *http.Request, v any) error { return json.NewDecoder(r.Body).Decode(v) }
@@ -654,6 +683,10 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, c caller) {
 			return
 		}
 		s.acks = append(s.acks, ack)
+		if _, ok := s.messages[ack.MessageID]; !ok {
+			writeError(w, 404, "not_found", "no such delivery")
+			return
+		}
 		s.acked[ack.MessageID+"|"+ack.SessionID] = true
 		w.WriteHeader(204)
 	default:
@@ -684,6 +717,10 @@ func (s *Server) turnLocked(w http.ResponseWriter, r *http.Request, c caller, se
 		s.turnDeletes = append(s.turnDeletes, TurnUpload{SessionID: sessionID, TurnSeq: seq})
 		s.emitLocked(api.Event{Type: api.EventTurnDeleted, At: time.Now().UTC(), SessionID: sessionID, TurnSeq: seq})
 		w.WriteHeader(204)
+		return
+	}
+	if s.maxTurnSize > 0 && r.ContentLength > s.maxTurnSize {
+		writeError(w, 400, "bad_request", "invalid JSON body: http: request body too large")
 		return
 	}
 	var req api.UploadTurnRequest

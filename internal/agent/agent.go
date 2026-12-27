@@ -75,6 +75,10 @@ type Config struct {
 	// UploadMaxBackoff bounds the wait between failed uploads; default 5
 	// minutes.
 	UploadMaxBackoff time.Duration
+	// UploadBatchSize bounds the entries of one upload request in bytes; a
+	// larger turn is sent in several requests. Default 4 MiB, half of the
+	// server's default --max-turn-size.
+	UploadBatchSize int
 	// CleanupPeriod is how long the harness keeps local transcripts; the
 	// status warns when queued turns approach it. Default Claude Code's
 	// cleanupPeriodDays, else 30 days.
@@ -238,6 +242,9 @@ func New(cfg Config) (*Agent, error) {
 	def(&cfg.CheckpointInterval, 5*time.Minute)
 	def(&cfg.StopSettle, time.Second)
 	def(&cfg.UploadMaxBackoff, 5*time.Minute)
+	if cfg.UploadBatchSize <= 0 {
+		cfg.UploadBatchSize = 4 << 20
+	}
 	if cfg.CleanupPeriod <= 0 {
 		cfg.CleanupPeriod = claudeCleanupPeriod(ClaudeHome())
 	}
@@ -1422,7 +1429,11 @@ func (a *Agent) confirmAndAck(ctx context.Context) {
 		cancel()
 		if err != nil {
 			a.log.Printf("acknowledging %s: %v", k.messageID, err)
-			continue
+			// the server forgets a deleted message's deliveries: there is
+			// nothing left to acknowledge
+			if client.CodeOf(err) != "not_found" {
+				continue
+			}
 		}
 		a.mu.Lock()
 		if e, ok := a.st.Journal[k.key]; ok {
