@@ -11,7 +11,8 @@ export type { RowTime }
 
 export type RowField = { label: string; text: string; attention?: true }
 
-export type Row = { mark: '▲' | '⚑'; fields: RowField[] }
+/** `▼` received, `▲` sent; `⚑` a question the person has to decide. */
+export type Row = { mark: '▼' | '▲' | '⚑'; direction: 'received' | 'sent'; fields: RowField[] }
 
 /** The longest subject, as the server limits it. */
 const MAX_SUBJECT = 80
@@ -128,7 +129,8 @@ function about(message: MessageLookup): RowField[] {
 /** The row of a message another session sent to this one. */
 export function incomingRow(message: MessageLookup, at: RowTime): Row {
   return {
-    mark: message.needs_decision && message.decision_pending ? '⚑' : '▲',
+    mark: message.needs_decision && message.decision_pending ? '⚑' : '▼',
+    direction: 'received',
     fields: [
       ...field('From', ...senderLines(message.author)),
       ...field('Why', why(message)),
@@ -170,6 +172,7 @@ export function outgoingRow(message: MessageLookup, peers: readonly Principal[],
   }
   return {
     mark: '▲',
+    direction: 'sent',
     fields: [
       ...field('To', ...to),
       ...field('Why', joined(POSTED[message.kind] ?? 'your agent posted', channel(message))),
@@ -182,7 +185,8 @@ export function outgoingRow(message: MessageLookup, peers: readonly Principal[],
 
 /** The colour of a row's title and of what the person has to do. */
 export function markColor(mark: Row['mark']): string {
-  return mark === '⚑' ? THEME.attention : THEME.brand
+  if (mark === '⚑') return THEME.attention
+  return mark === '▲' ? THEME.sent : THEME.brand
 }
 
 /** A web UI link's base: an http(s) origin and path, nothing that could leave it. */

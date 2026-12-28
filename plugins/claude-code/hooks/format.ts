@@ -5,7 +5,7 @@
 import type { Attribute, HelperStatus, InboxItem, InboxRoom, Principal, Session, Snapshot, StatusMemory, StatusRoom, Responsibility, Scope } from '../types'
 
 /** The colour role of a run of text. `brand` is Agent Barcamp itself, never a state. */
-export type Color = 'brand' | 'ok' | 'error' | 'attention' | 'question' | 'muted'
+export type Color = 'brand' | 'ok' | 'error' | 'attention' | 'question' | 'sent' | 'muted'
 
 /**
  * What Claude Code draws for each role: the person's theme colours for the
@@ -18,6 +18,8 @@ export const THEME: Record<Color, string> = {
   error: 'error',
   attention: 'warning',
   question: 'suggestion',
+  // the theme's blue: a message this session sent
+  sent: 'suggestion',
   muted: 'inactive',
 }
 
