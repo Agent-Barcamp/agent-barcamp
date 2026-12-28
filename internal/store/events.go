@@ -19,6 +19,8 @@ type eventRef struct {
 	MessageID string
 	// Person addresses the event to every workstation of a person only.
 	Person string
+	// Sessions adds the workstations of these sessions to those of the room.
+	Sessions []string
 }
 
 // insertEvent appends an event and announces it. It takes the event lock, so
@@ -34,10 +36,10 @@ func (s *Store) insertEvent(ctx context.Context, tx pgx.Tx, ev api.Event, ref ev
 		return 0, err
 	}
 	var seq int64
-	err = tx.QueryRow(ctx, `INSERT INTO events (type, room_id, session_id, message_id, person, payload)
-		VALUES ($1, $2, $3, $4, $5, $6) RETURNING seq`,
+	err = tx.QueryRow(ctx, `INSERT INTO events (type, room_id, session_id, message_id, person, payload, sessions)
+		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING seq`,
 		string(ev.Type), nullable(ref.RoomID), nullable(ref.SessionID), nullable(ref.MessageID), nullable(ref.Person),
-		payload).Scan(&seq)
+		payload, nonNil(ref.Sessions)).Scan(&seq)
 	if err != nil {
 		return 0, err
 	}
@@ -50,7 +52,8 @@ func (s *Store) insertEvent(ctx context.Context, tx pgx.Tx, ev api.Event, ref ev
 }
 
 // EventsFor returns up to limit events in (after, upTo] that concern the sessions
-// of a workstation: events of rooms its open sessions joined, presence of
+// of a workstation: events of rooms its open sessions joined, of messages
+// that reached one of them through their scope, presence of
 // sessions sharing a room with them, events of its own sessions, and events
 // addressed to its person. Deliveries are filtered to the workstation's
 // sessions.
@@ -59,6 +62,8 @@ func (s *Store) EventsFor(ctx context.Context, workstationID string, after, upTo
 		WHERE e.seq > $2 AND e.seq <= $4 AND (
 			EXISTS (SELECT 1 FROM memberships m JOIN sessions s ON s.id = m.session_id
 				WHERE m.room_id = e.room_id AND s.workstation_id = $1 AND s.ended_at IS NULL)
+			OR (e.sessions <> '{}' AND EXISTS (SELECT 1 FROM sessions s
+				WHERE s.id = ANY(e.sessions) AND s.workstation_id = $1 AND s.ended_at IS NULL))
 			OR (e.person IS NOT NULL AND EXISTS (SELECT 1 FROM workstations w
 				WHERE w.id = $1 AND w.person = e.person))
 			OR (e.room_id IS NULL AND e.person IS NULL AND e.session_id IS NOT NULL AND (

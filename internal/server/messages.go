@@ -49,7 +49,8 @@ func deliveries(room store.Room, members []store.Session, msg store.Message, ask
 			reason = api.ReasonMention
 		case direct, msg.Kind == api.KindAnswer && msg.ToSessionID == m.ID:
 			reason = api.ReasonDirect
-		case msg.Kind == api.KindWarning:
+		// a warning with a scope reaches those responsible instead
+		case msg.Kind == api.KindWarning && msg.Scope == nil:
 			u, reason = api.UrgencyBoundary, api.ReasonWarning
 		default:
 			continue
@@ -133,6 +134,17 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request, id au
 			return
 		}
 	}
+	if req.Scope != nil {
+		if req.Kind == api.KindAnswer || req.ToSessionID != "" {
+			writeError(w, http.StatusBadRequest, "bad_request", "scope is for a question, warning or note posted to a room")
+			return
+		}
+		scope, ok := s.scope(w, *req.Scope)
+		if !ok {
+			return
+		}
+		req.Scope = &scope
+	}
 	sess, ok := s.ownSession(w, r, id, req.SessionID)
 	if !ok {
 		return
@@ -191,12 +203,19 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request, id au
 		return
 	}
 
-	msg, existing, err := s.Store.PostMessage(r.Context(), store.NewMessage{
+	post := store.NewMessage{
 		RoomID: room.ID, Author: author, Kind: req.Kind, Body: req.Body, ThreadID: req.ThreadID,
 		Subject: req.Subject, NeedsDecision: req.NeedsDecision,
 		Mentions: req.Mentions, ToSessionID: req.ToSessionID, ExpiresAt: s.expiry(room.Kind, time.Now()),
 		IdempotencyKey: key,
-	}, threadUrgencies(asker))
+	}
+	var reach *api.ScopeReach
+	if req.Scope != nil {
+		if reach, ok = s.addressScope(w, r, id, room, &post, *req.Scope); !ok {
+			return
+		}
+	}
+	msg, existing, err := s.Store.PostMessage(r.Context(), post, threadUrgencies(asker))
 	if errors.Is(err, store.ErrRoomClosed) {
 		writeError(w, http.StatusConflict, "room_closed", "the room is closed")
 		return
@@ -208,7 +227,7 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request, id au
 	if !existing {
 		s.Metrics.messagesPosted.Inc()
 	}
-	writeJSON(w, http.StatusOK, msg.Message)
+	writeJSON(w, http.StatusOK, api.PostMessageResponse{Message: msg.Message, Reach: reach})
 }
 
 // threadRoot returns the root of the thread a post replies to: the message

@@ -1,0 +1,306 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
+)
+
+// ErrResponsibilityLimit reports that a session holds as many declared
+// responsibilities as it may.
+var ErrResponsibilityLimit = errors.New("responsibility limit reached")
+
+// Responsibility is a stored responsibility with its session.
+type Responsibility struct {
+	api.Responsibility
+	Session    Session
+	LinkedRepo string
+}
+
+// NewResponsibility is a responsibility to declare or to record.
+type NewResponsibility struct {
+	Scope        api.Scope
+	Kind         api.ResponsibilityKind
+	Origin       api.Origin
+	LinkedRepo   string
+	ExpiresAt    time.Time
+	WhileSession bool
+	UntilSubject bool
+}
+
+const responsibilitySelect = `SELECT r.id, r.scope_kind, r.scope_repo, r.scope_key, r.kind, r.origin, r.linked_repo,
+	r.expires_at, r.while_session, r.until_subject, r.created_at, r.updated_at, ` + sessionColumns + `
+	FROM responsibilities r JOIN sessions s ON s.id = r.session_id`
+
+// activeSQL holds the responsibilities that count: those within their term,
+// of people with chat on, and, for those that last while the session runs,
+// of sessions that did not end and were heard from after $1.
+const activeSQL = `r.expires_at > now()
+	AND (NOT r.while_session OR (s.ended_at IS NULL AND s.last_seen_at >= $1))
+	AND NOT EXISTS (SELECT 1 FROM preferences p WHERE p.person = s.person AND NOT p.chat)`
+
+func collectResponsibilities(rows pgx.Rows, err error) ([]Responsibility, error) {
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Responsibility, error) {
+		var r Responsibility
+		err := row.Scan(append([]any{&r.ID, &r.Scope.Kind, &r.Scope.Repo, &r.Scope.Key, &r.Kind, &r.Origin, &r.LinkedRepo,
+			&r.ExpiresAt, &r.WhileSession, &r.UntilSubjectEnds, &r.CreatedAt, &r.UpdatedAt}, sessionFields(&r.Session)...)...)
+		r.Session.finish()
+		return r, err
+	})
+}
+
+// scopeArrays are scopes as the arrays the matching queries unnest: the
+// keys each scope matches exactly, and with below the path prefixes whose
+// subtrees match too.
+func scopeArrays(scopes []api.Scope, below bool) (kinds, repos, keys, prefixes []string) {
+	add := func(s api.Scope, key, prefix string) {
+		kinds, repos = append(kinds, string(s.Kind)), append(repos, s.Repo)
+		keys, prefixes = append(keys, key), append(prefixes, prefix)
+	}
+	for _, s := range scopes {
+		prefix := ""
+		if below && s.Kind == api.ScopePath {
+			prefix = s.Key
+		}
+		add(s, s.Key, prefix)
+		if s.Kind != api.ScopePath {
+			continue
+		}
+		for i := strings.LastIndexByte(s.Key, '/'); i > 0; i = strings.LastIndexByte(s.Key[:i], '/') {
+			add(s, s.Key[:i], "")
+		}
+	}
+	return
+}
+
+// scopeMatch selects the rows of table, named alias in the query, that match the arrays of scopeArrays,
+// bound to the parameters $2 to $5, and only those for which where holds.
+// The scopes drive the query, so that each is a lookup in the scope index;
+// where must imply a partial index's condition.
+func scopeMatch(alias, table, where string) string {
+	from := `SELECT id FROM ` + table + ` WHERE ` + where + ` AND scope_kind = t.kind AND scope_repo = t.repo AND `
+	// without a prefix the range is empty
+	return alias + `.id IN (SELECT x.id FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) AS t(kind, repo, key, prefix)
+		CROSS JOIN LATERAL (` + from + `scope_key = t.key
+			UNION ALL ` + from + `scope_key >= NULLIF(t.prefix, '') || '/' AND scope_key < t.prefix || '0') x)`
+}
+
+// candidateLimit bounds the responsibilities one query reads before the
+// server applies the permission rule.
+const candidateLimit = 500
+
+// ScopedResponsibilities returns the active responsibilities that cover one
+// of the scopes, for paths also those below it, claims first, oldest first.
+// Sessions silent since before seen count as stopped.
+func (s *Store) ScopedResponsibilities(ctx context.Context, scopes []api.Scope, seen time.Time) ([]Responsibility, error) {
+	return scopedResponsibilities(ctx, s.pool, scopes, seen)
+}
+
+func scopedResponsibilities(ctx context.Context, q querier, scopes []api.Scope, seen time.Time) ([]Responsibility, error) {
+	kinds, repos, keys, prefixes := scopeArrays(scopes, true)
+	return collectResponsibilities(q.Query(ctx, responsibilitySelect+` WHERE `+activeSQL+` AND `+scopeMatch("r", "responsibilities", "true")+`
+		ORDER BY (r.kind = 'claims') DESC, CASE WHEN r.kind = 'claims' THEN r.created_at END, r.updated_at DESC
+		LIMIT $6`, seen, kinds, repos, keys, prefixes, candidateLimit))
+}
+
+// SessionResponsibilities returns a session's active responsibilities.
+func (s *Store) SessionResponsibilities(ctx context.Context, sessionID string, seen time.Time) ([]Responsibility, error) {
+	return collectResponsibilities(s.pool.Query(ctx, responsibilitySelect+` WHERE `+activeSQL+` AND r.session_id = $2
+		ORDER BY r.scope_kind, r.scope_repo, r.scope_key, r.kind`, seen, sessionID))
+}
+
+// SaveResponsibilities declares or records responsibilities of a session
+// and returns their ids. A derived one never shortens or replaces a
+// declared one. A private session records no derived ones. Past
+// api.MaxResponsibilities the oldest derived ones go; declared ones past it
+// return ErrResponsibilityLimit.
+func (s *Store) SaveResponsibilities(ctx context.Context, sessionID string, list []NewResponsibility) ([]string, error) {
+	var ids []string
+	err := s.tx(ctx, func(tx pgx.Tx) error {
+		ids = nil
+		// a session becoming private waits for this, then drops what it left
+		var private bool
+		if err := tx.QueryRow(ctx, `SELECT private FROM sessions WHERE id = $1 FOR UPDATE`, sessionID).Scan(&private); err != nil {
+			return notFound(err)
+		}
+		for _, n := range list {
+			if private && n.Origin == api.OriginDerived {
+				continue
+			}
+			var id string
+			// a declared row keeps its term when the helper records it again
+			keep := func(col string) string {
+				return col + ` = CASE WHEN x.origin = 'declared' AND excluded.origin = 'derived' THEN x.` + col +
+					` ELSE excluded.` + col + ` END`
+			}
+			err := tx.QueryRow(ctx, `INSERT INTO responsibilities AS x
+				(session_id, scope_kind, scope_repo, scope_key, kind, origin, linked_repo, while_session, until_subject, expires_at)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+				ON CONFLICT (session_id, scope_kind, scope_repo, scope_key, kind) DO UPDATE SET updated_at = now(),
+					checked_at = NULL, linked_repo = excluded.linked_repo, `+keep("origin")+`, `+keep("while_session")+`, `+
+				keep("until_subject")+`, `+keep("expires_at")+`
+				RETURNING id`, sessionID, string(n.Scope.Kind), n.Scope.Repo, n.Scope.Key, string(n.Kind), string(n.Origin),
+				n.LinkedRepo, n.WhileSession, n.UntilSubject, n.ExpiresAt).Scan(&id)
+			if err != nil {
+				return err
+			}
+			ids = append(ids, id)
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM responsibilities WHERE id IN (
+			SELECT id FROM responsibilities WHERE session_id = $1
+			ORDER BY (origin = 'declared') DESC, updated_at DESC, id OFFSET $2) AND origin = 'derived'`,
+			sessionID, api.MaxResponsibilities); err != nil {
+			return err
+		}
+		var n int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM responsibilities WHERE session_id = $1`, sessionID).Scan(&n); err != nil {
+			return err
+		}
+		if n > api.MaxResponsibilities {
+			return ErrResponsibilityLimit
+		}
+		return nil
+	})
+	return ids, err
+}
+
+// ReleaseResponsibility deletes one responsibility of a session.
+func (s *Store) ReleaseResponsibility(ctx context.Context, sessionID, id string) error {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM responsibilities WHERE session_id = $1 AND id = $2`, sessionID, id)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return err
+}
+
+// PurgeResponsibilities deletes the responsibilities of a session, or those
+// a person's sessions took in [since, until).
+func (s *Store) PurgeResponsibilities(ctx context.Context, sessionID, person string, since, until *time.Time) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM responsibilities r USING sessions s WHERE s.id = r.session_id
+		AND (($1::uuid IS NOT NULL AND r.session_id = $1) OR ($1::uuid IS NULL AND s.person = $2
+			AND ($3::timestamptz IS NULL OR r.created_at >= $3) AND ($4::timestamptz IS NULL OR r.created_at < $4)))`,
+		nullable(sessionID), person, since, until)
+	return err
+}
+
+// Pinned is a pinned message with its room.
+type Pinned struct {
+	Message
+	Room Room
+}
+
+// pinLive holds the pins that still stand: their message exists and has not
+// expired, as DeleteExpiredMessages decides it.
+const pinLive = `messages.pinned AND messages.retracted_at IS NULL
+	AND (messages.expires_at > now() OR (r.kind = 'task' AND r.closed_at IS NULL))`
+
+// UnseenPins returns, newest first, up to limit pinned messages covering one
+// of the scopes that another wrote and the session was not told of.
+func (s *Store) UnseenPins(ctx context.Context, sessionID string, scopes []api.Scope, limit int) ([]Pinned, error) {
+	kinds, repos, keys, prefixes := scopeArrays(scopes, false)
+	rows, err := s.pool.Query(ctx, `SELECT `+messageColumns+`, `+roomColumns+`
+		FROM messages JOIN rooms r ON r.id = messages.room_id
+		WHERE `+pinLive+` AND messages.author_session IS DISTINCT FROM $1 AND `+scopeMatch("messages", "messages", "pinned AND retracted_at IS NULL")+`
+			AND NOT EXISTS (SELECT 1 FROM scope_seen v WHERE v.session_id = $1 AND v.item_id = messages.id)
+		ORDER BY messages.seq DESC LIMIT $6`, sessionID, kinds, repos, keys, prefixes, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Pinned, error) {
+		var (
+			m messageRow
+			p Pinned
+		)
+		err := row.Scan(append(m.fields(), roomFields(&p.Room)...)...)
+		p.Message = m.message()
+		return p, err
+	})
+}
+
+// MarkSeen records that a session is told of the items and returns those it
+// was not told of before. Of concurrent calls, one gets each item.
+func (s *Store) MarkSeen(ctx context.Context, sessionID string, itemIDs []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	if len(itemIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.pool.Query(ctx, `INSERT INTO scope_seen (session_id, item_id)
+		SELECT $1, i FROM unnest($2::uuid[]) i ORDER BY i
+		ON CONFLICT DO NOTHING RETURNING item_id::text`, sessionID, itemIDs)
+	if err != nil {
+		return nil, err
+	}
+	var id string
+	_, err = pgx.ForEachRow(rows, []any{&id}, func() error {
+		out[id] = true
+		return nil
+	})
+	return out, err
+}
+
+// DueSubjects returns up to limit scopes of the kinds whose subjects
+// responsibilities or pins wait for, those checked longest ago first.
+func (s *Store) DueSubjects(ctx context.Context, kinds []string, limit int) ([]api.Scope, error) {
+	rows, err := s.pool.Query(ctx, `SELECT scope_kind, scope_repo, scope_key FROM (
+			SELECT scope_kind, scope_repo, scope_key, checked_at FROM responsibilities WHERE until_subject
+			UNION ALL SELECT scope_kind, scope_repo, scope_key, pin_checked_at FROM messages
+				WHERE pinned AND pin_tracked AND retracted_at IS NULL) d
+		WHERE scope_kind = ANY($1)
+		GROUP BY 1, 2, 3 ORDER BY min(checked_at) NULLS FIRST LIMIT $2`, kinds, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (api.Scope, error) {
+		var s api.Scope
+		return s, row.Scan(&s.Kind, &s.Repo, &s.Key)
+	})
+}
+
+// SubjectChecked records a check: an ended subject ends the
+// responsibilities and pins that wait for it.
+func (s *Store) SubjectChecked(ctx context.Context, sc api.Scope, ended bool) error {
+	return s.tx(ctx, func(tx pgx.Tx) error {
+		const match = ` WHERE scope_kind = $1 AND scope_repo = $2 AND scope_key = $3 AND `
+		queries := []string{
+			`UPDATE responsibilities SET checked_at = now()` + match + `until_subject`,
+			`UPDATE messages SET pin_checked_at = now()` + match + `pinned AND pin_tracked`,
+		}
+		if ended {
+			queries = []string{
+				`DELETE FROM responsibilities` + match + `until_subject`,
+				`UPDATE messages SET pinned = false` + match + `pinned AND pin_tracked`,
+			}
+		}
+		for _, q := range queries {
+			if _, err := tx.Exec(ctx, q, string(sc.Kind), sc.Repo, sc.Key); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// PruneResponsibilities deletes responsibilities past their term, those
+// whose session ended and took them along, and the records of what was told
+// about items that are gone.
+func (s *Store) PruneResponsibilities(ctx context.Context) error {
+	for _, q := range []string{
+		`DELETE FROM responsibilities r WHERE r.expires_at <= now() OR (r.while_session
+			AND EXISTS (SELECT 1 FROM sessions s WHERE s.id = r.session_id AND s.ended_at IS NOT NULL))`,
+		`DELETE FROM scope_seen v WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = v.item_id)
+			AND NOT EXISTS (SELECT 1 FROM responsibilities r WHERE r.id = v.item_id)`,
+	} {
+		if _, err := s.pool.Exec(ctx, q); err != nil {
+			return err
+		}
+	}
+	return nil
+}

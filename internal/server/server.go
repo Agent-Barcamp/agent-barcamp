@@ -56,6 +56,10 @@ type Deps struct {
 	Enrolment auth.TokenVerifier
 	// ServiceAccounts checks in-cluster agents' tokens.
 	ServiceAccounts auth.ServiceAccountReviewer
+	// Subjects tell when the subject of a scope of a kind ended; a kind
+	// without one takes no term "until the subject ends". New adds those the
+	// access and task providers offer.
+	Subjects map[api.ScopeKind]providers.SubjectProvider
 	// Objects keeps large turn bodies; nil keeps every body in PostgreSQL.
 	Objects blob.Store
 	// Scanner re-scans uploaded turns; nil turns the re-scan off.
@@ -102,6 +106,9 @@ func New(cfg Config, d Deps) *Server {
 	if d.Metrics == nil {
 		d.Metrics = NewMetrics()
 	}
+	if d.Subjects == nil {
+		d.Subjects = subjects(d.Access, d.Tasks)
+	}
 	return &Server{Deps: d, cfg: cfg, keepAlive: keepAlive, searchPage: searchPage, searchScan: searchScan,
 		postRate: postRate, scanWake: make(chan struct{}, 1),
 		retractWake: make(chan struct{}, 1)}
@@ -120,6 +127,7 @@ func (s *Server) Handler() http.Handler {
 
 	s.registerListRoutes(authed)
 	s.registerAttentionRoutes(authed)
+	s.registerResponsibilityRoutes(authed)
 
 	handle("GET /api/v1/config", s.handleConfig)
 	handle("POST /api/v1/workstations", s.handleEnrol)

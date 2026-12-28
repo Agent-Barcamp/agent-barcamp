@@ -62,9 +62,10 @@ func (s *Store) inboxChanged(ctx context.Context, tx pgx.Tx, room Room, msg Mess
 func askedPeople(ctx context.Context, tx pgx.Tx, room Room, msg Message) ([]string, error) {
 	rows, err := tx.Query(ctx, `SELECT DISTINCT s.person FROM sessions s
  WHERE s.state <> 'ended' AND s.id::text <> $4
- AND (s.id::text = ANY($3) OR ($1 AND EXISTS (
+ AND (s.id::text = ANY($3) OR s.id = ANY($5::uuid[]) OR ($1 AND EXISTS (
  SELECT FROM memberships m WHERE m.room_id=$2 AND m.session_id=s.id)))`,
-		room.Kind == api.RoomDirect, room.ID, append(nonNil(msg.Mentions), msg.ToSessionID), msg.Author.SessionID)
+		room.Kind == api.RoomDirect, room.ID, append(nonNil(msg.Mentions), msg.ToSessionID), msg.Author.SessionID,
+		nonNil(msg.ScopedTo))
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +115,7 @@ func (s *Store) InboxQuestions(ctx context.Context, f InboxFilter) ([]InboxQuest
  WHERE messages.kind='question' AND messages.retracted_at IS NULL
  AND EXISTS (SELECT FROM sessions mine WHERE mine.person=$1 AND mine.state<>'ended' AND mine.last_seen_at>=$6 AND ($3='' OR mine.id::text=$3)
  AND messages.author_session IS DISTINCT FROM mine.id
- AND (messages.to_session_id=mine.id OR mine.id::text=ANY(messages.mentions)
+ AND (messages.to_session_id=mine.id OR mine.id::text=ANY(messages.mentions) OR mine.id=ANY(messages.scoped_to)
  OR (r.kind='direct' AND EXISTS (SELECT FROM memberships mb WHERE mb.room_id=r.id AND mb.session_id=mine.id))))
  AND `+unansweredSQL+`
  AND CASE WHEN $4 THEN d.dismissed_at >= $5 AND NOT messages.needs_decision
@@ -286,10 +287,11 @@ func (s *Store) JoinedRooms(ctx context.Context, person string, since time.Time)
 }
 
 // RecentWarnings returns, newest first, up to limit warnings of the rooms
-// written since since.
+// written since since. A warning with a scope is not for the whole room.
 func (s *Store) RecentWarnings(ctx context.Context, roomIDs []string, since time.Time, limit int) ([]Message, error) {
 	return collectMessages(s.pool.Query(ctx, `SELECT `+messageColumns+` FROM messages
-		WHERE room_id = ANY($1::uuid[]) AND kind = 'warning' AND retracted_at IS NULL AND created_at >= $2
+		WHERE room_id = ANY($1::uuid[]) AND kind = 'warning' AND scope_kind IS NULL
+			AND retracted_at IS NULL AND created_at >= $2
 		ORDER BY seq DESC LIMIT $3`, roomIDs, since, limit))
 }
 

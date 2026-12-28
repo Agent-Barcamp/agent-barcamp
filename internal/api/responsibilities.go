@@ -194,10 +194,10 @@ type DeclareResponse struct {
 	Overlaps         []Responsibility `json:"overlaps,omitempty"`
 }
 
-// Lookup is the answer of GET /api/v1/responsibilities, ranked: claims,
+// ScopeLookup is the answer of GET /api/v1/responsibilities, ranked: claims,
 // oldest first, then sessions at it now, then in the last hour, then the
 // rest.
-type Lookup struct {
+type ScopeLookup struct {
 	Responsibilities []Responsibility `json:"responsibilities"`
 	// More is set when there are more than MaxScopeClaims.
 	More bool `json:"more,omitempty"`

@@ -622,6 +622,10 @@ func (s *Server) purge(w http.ResponseWriter, r *http.Request, id auth.Identity,
 	} else {
 		f = store.TurnFilter{Person: req.Person, Since: req.Since, Until: req.Until}
 	}
+	if err := s.Store.PurgeResponsibilities(ctx, req.SessionID, req.Person, req.Since, req.Until); err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	d, err := s.Store.DeleteTurns(ctx, f, id.Person)
 	if err == nil {
 		err = s.Store.DeleteSearchLog(ctx, req.SessionID, req.Person, req.Since, req.Until)

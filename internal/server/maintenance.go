@@ -13,7 +13,8 @@ const partitionsAhead = 2
 // Maintain runs the maintenance jobs once, unless another replica is running
 // them: it creates upcoming partitions, closes idle task rooms and those of
 // done tickets, deletes expired messages, turns and summaries, works through
-// queued object deletions, drops empty past partitions, and prunes events,
+// queued object deletions, ends responsibilities and pins whose term or
+// subject ended, drops empty past partitions, and prunes events,
 // deliveries, idempotency keys, tombstones, the access log, ended pins and
 // expired web sign-ins.
 func (s *Server) Maintain(ctx context.Context) error {
@@ -44,6 +45,9 @@ func (s *Server) maintain(ctx context.Context) error {
 		s.Metrics.retentionDeleted.Add(float64(n))
 	}
 	errs = append(errs, s.maintainMemory(ctx, now)...)
+	if err := s.endResponsibilities(ctx); err != nil {
+		errs = append(errs, err)
+	}
 	dropped, err := s.Store.DropEmptyPartitions(ctx, now)
 	if err != nil {
 		errs = append(errs, err)

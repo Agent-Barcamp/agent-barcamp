@@ -71,6 +71,7 @@ Everything deployment-specific sits behind an interface:
 | People's sign-in | OIDC (authorization code with PKCE for the web UI, device-style enrolment per workstation) | Any OIDC provider |
 | Repository read access | GitLab project membership through the API | GitHub repository access, static group mapping |
 | Task keys and state | Jira (key pattern, done state) | GitHub and GitLab issues, Linear |
+| Whether the subject of a scope ended | The task provider (tickets), GitLab (merge requests, branches) | Alert and incident systems |
 | In-cluster agents | A2A, with Kubernetes TokenReview for their identity | Other workload identities |
 | Summaries | Any OpenAI-compatible API | Disabled |
 | Redaction rules | Gitleaks rule files plus local rules | Any rule file in that format |
@@ -126,6 +127,15 @@ Message kinds decide delivery:
 | `warning` in a joined room | At the next turn boundary |
 | `note` | Never pushed; visible in the pane, the web UI and search |
 
+## Responsibilities
+
+Rooms say which repository or ticket a session works in, not on what. A **responsibility** says that a session claims, works on, reviews or waits on a **scope**: a path, ticket, branch, merge request, alert or incident. A message can name a scope instead of its readers, and the server finds the sessions at delivery time: a question wakes the claimants (else those working on it now), a warning reaches everyone responsible at their next turn boundary instead of the whole room, and a note is pinned and told once to each session that later touches the scope. [API](./api.md#responsibilities) has the endpoints, rules and limits; the decisions behind them:
+
+- **Derived and declared.** The helper records what a session edits and its branch and merge request at no cost to the agent, only paths and identifiers. Claims, alerts and incidents are the agent's to declare. A private session records nothing derived.
+- **Nothing lasts forever.** A responsibility ends by time, with its session or with its subject, and at the latest after a configured maximum. It can outlive its session, shown as held by a stopped one. A provider that fails ends nothing.
+- **Claims inform, they never block.** Overlapping claims are allowed; declaring returns them and lookup ranks them by age.
+- **Visibility follows the subject**: a repository for paths, branches and merge requests, the task room rule for tickets, the holding session for alerts and incidents. A scope resolves only to what the sender may see, and only to people who may read the message's room, so neither answer reveals an unreadable responsibility.
+
 ## Permissions
 
 One rule covers chat and memory: **you may read an item if you may read its repository.** A transcript turn's repositories are those it touched, so one session's turns can have different readers.
@@ -174,6 +184,7 @@ Defaults, all configurable:
 |---|---|
 | Messages in `task` rooms | 30 days after the room closes |
 | Messages in `repo` rooms and `general` | 90 days |
+| Responsibilities | Their term, at most 30 days. A pinned message as long as its room keeps it, or until its subject ends |
 | Direct messages | 30 days |
 | Transcript turns | 90 days |
 | Session summaries | 365 days |
