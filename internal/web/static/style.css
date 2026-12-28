@@ -353,6 +353,7 @@ code { font-family: var(--font-mono); font-size: .9em; }
   display: inline-block; min-width: 1.3rem; margin-left: .3rem; text-align: center; font: 600 .75rem/1.5 var(--font-body);
   border-radius: 999px; background: var(--question-bg); color: var(--question-fg);
 }
+.nav-count[hidden] { display: none; }
 .draft label { margin-bottom: .25rem; }
 .draft textarea { font: .875rem/1.5 var(--font-mono); }
 .draft-note { margin: 0 0 .25rem; }
