@@ -723,7 +723,11 @@ func (p *scopeReader) resolve(list []store.Responsibility, members []store.Sessi
 		if slices.ContainsFunc(out, func(d api.Delivery) bool { return d.SessionID == r.Session.ID }) {
 			continue
 		}
-		out = append(out, api.Delivery{SessionID: r.Session.ID, Urgency: urgency})
+		reason := api.ReasonScope
+		if r.Kind == api.Claims {
+			reason = api.ReasonClaim
+		}
+		out = append(out, api.Delivery{SessionID: r.Session.ID, Urgency: urgency, Reason: reason})
 		p.reach.Sessions = append(p.reach.Sessions, api.ReachedSession{Principal: holder(r.Session), Kind: r.Kind, Urgency: urgency,
 			AwaySince: awaySince(r.Session)})
 	}

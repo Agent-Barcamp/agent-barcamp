@@ -228,7 +228,18 @@ func TestScopedDelivery(t *testing.T) {
 	for ev.Event.Message.ID != got.ID {
 		ev = stream.next(api.EventMessageCreated)
 	}
-	want(t, "events to a session outside the room", ev.Event.Deliveries, api.Delivery{SessionID: dave.id, Urgency: api.UrgencyWake})
+	want(t, "events to a session outside the room", ev.Event.Deliveries,
+		api.Delivery{SessionID: dave.id, Urgency: api.UrgencyWake, Reason: api.ReasonClaim})
+	// an unacknowledged wake is sent again with its reason
+	var ws string
+	if err := r.pool.QueryRow(context.Background(), `SELECT workstation_id::text FROM sessions WHERE id = $1`, dave.id).Scan(&ws); err != nil {
+		t.Fatal(err)
+	}
+	again, err := r.srv.Store.UnackedWakes(context.Background(), ws, ev.Event.Seq)
+	if err != nil || len(again) == 0 {
+		t.Fatalf("unacked %+v %v", again, err)
+	}
+	want(t, "resent", again[len(again)-1].Deliveries, api.Delivery{SessionID: dave.id, Urgency: api.UrgencyWake, Reason: api.ReasonClaim})
 	var inbox api.Inbox
 	dave.must(http.StatusOK, "GET", "/api/v1/me/inbox?session="+dave.id, nil, &inbox)
 	if inbox.Count != 1 || inbox.Items[0].ID != got.ID {
@@ -238,6 +249,13 @@ func TestScopedDelivery(t *testing.T) {
 	if err := r.pool.QueryRow(context.Background(), `SELECT count(*) FROM deliveries WHERE message_id = $1
 		AND session_id = $2 AND urgency = 'wake'`, got.ID, frank.id).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("mention beside the scope: %d %v", n, err)
+	}
+
+	// nobody has a person to decide for a scope
+	alice.must(http.StatusBadRequest, "POST", "/api/v1/messages", api.PostMessageRequest{SessionID: alice.id, RoomID: alice.room.ID,
+		Kind: api.KindQuestion, Body: "may I?", Scope: &file, NeedsDecision: true}, nil)
+	if !strings.Contains(alice.lastErr.Message, "needs_decision") {
+		t.Fatalf("needs_decision with a scope: %+v", alice.lastErr)
 	}
 
 	warn := alice.say(api.KindWarning, "changing it", file)

@@ -110,6 +110,58 @@ func (s Scope) Normalize() (Scope, error) {
 	return s, nil
 }
 
+// ParseScope reads a scope as an agent writes it: "kind:key", for a path,
+// branch or merge_request optionally "kind:repo:key", with repo the
+// default. A bare string is a path and "!N" a merge request; "mr" stands
+// for merge_request.
+func ParseScope(text, repo string) (Scope, error) {
+	text = strings.TrimSpace(text)
+	s := Scope{Kind: ScopePath, Key: text}
+	switch kind, rest, found := strings.Cut(text, ":"); {
+	case strings.HasPrefix(text, "!"):
+		s.Kind = ScopeMergeRequest
+	case found && kind == "mr":
+		s.Kind, s.Key = ScopeMergeRequest, rest
+	case found && slices.Contains(ScopeKinds, ScopeKind(kind)):
+		s.Kind, s.Key = ScopeKind(kind), rest
+	case found:
+		return s, fmt.Errorf("scope %q: unknown kind %q; write kind:key with path, ticket, branch, merge_request, alert or incident "+
+			"(a file with a colon in its name as path:<repo>:<file>)", text, kind)
+	case text == "":
+		return s, errors.New("scope is empty")
+	}
+	if s.Kind.InRepo() {
+		if r, key, found := strings.Cut(s.Key, ":"); found {
+			s.Repo, s.Key = r, key
+		} else {
+			s.Repo = repo
+		}
+		if s.Repo == "" {
+			return s, fmt.Errorf("scope %q: say the repository, as %s:group/project:%s", text, s.Kind, s.Key)
+		}
+	}
+	out, err := s.Normalize()
+	if err != nil {
+		return s, fmt.Errorf("scope %q: %w", text, err)
+	}
+	return out, nil
+}
+
+// Ref writes the scope as ParseScope reads it for a session of repo, which
+// is also how people read it: a path of the repository is bare, its merge
+// request "!N".
+func (s Scope) Ref(repo string) string {
+	switch {
+	case s.Kind.InRepo() && (s.Repo != repo || strings.Contains(s.Key, ":")):
+		return string(s.Kind) + ":" + s.Repo + ":" + s.Key
+	case s.Kind == ScopePath && !strings.HasPrefix(s.Key, "!"):
+		return s.Key
+	case s.Kind == ScopeMergeRequest:
+		return "!" + s.Key
+	}
+	return string(s.Kind) + ":" + s.Key
+}
+
 func printable(s string) bool {
 	return utf8.ValidString(s) && !strings.ContainsFunc(s, unicode.IsControl)
 }

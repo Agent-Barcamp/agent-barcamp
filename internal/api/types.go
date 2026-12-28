@@ -75,6 +75,11 @@ const (
 	ReasonWarning DeliveryReason = "warning"
 	// ReasonDirect is any other message to the session alone.
 	ReasonDirect DeliveryReason = "direct"
+	// ReasonClaim is a message whose scope the session claims.
+	ReasonClaim DeliveryReason = "claim"
+	// ReasonScope is a message whose scope the session is responsible for
+	// without claiming it.
+	ReasonScope DeliveryReason = "scope"
 )
 
 // SessionState is what a session reports about itself, or away.

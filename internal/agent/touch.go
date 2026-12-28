@@ -354,23 +354,12 @@ func holderName(p api.Principal) string {
 // scopeLabel names a scope: a directory that holds what was touched ends in
 // a slash, and another repository than the session's is named.
 func scopeLabel(sc api.Scope, repo string, touched []api.Scope) string {
-	key := plain(sc.Key, 120)
-	switch sc.Kind {
-	case api.ScopePath:
-		if slices.ContainsFunc(touched, func(t api.Scope) bool {
-			return t.Kind == api.ScopePath && t.Repo == sc.Repo && strings.HasPrefix(t.Key, sc.Key+"/")
-		}) {
-			key += "/"
-		}
-	case api.ScopeMergeRequest:
-		key = "!" + key
-	default:
-		key = string(sc.Kind) + " " + key
+	if sc.Kind == api.ScopePath && slices.ContainsFunc(touched, func(t api.Scope) bool {
+		return t.Kind == api.ScopePath && t.Repo == sc.Repo && strings.HasPrefix(t.Key, sc.Key+"/")
+	}) {
+		sc.Key += "/"
 	}
-	if sc.Repo != "" && sc.Repo != repo {
-		key += " in " + plain(sc.Repo, 80)
-	}
-	return key
+	return plain(sc.Ref(repo), 200)
 }
 
 // termLabel says how long a claim lasts.

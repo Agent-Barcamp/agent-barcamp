@@ -145,7 +145,7 @@ func TestTouch(t *testing.T) {
 	// a claim on the branch is told before a push
 	x.claim(t, api.Scope{Kind: api.ScopeBranch, Repo: "acme/api", Key: "release"})
 	gitIn(t, x.repo, "symbolic-ref", "HEAD", "refs/heads/release")
-	if text := x.touch(t, api.HelperTouchRequest{Publish: true}); !strings.Contains(text, "claims branch release") {
+	if text := x.touch(t, api.HelperTouchRequest{Publish: true}); !strings.Contains(text, "claims branch:release") {
 		t.Fatalf("push: %q", text)
 	}
 }

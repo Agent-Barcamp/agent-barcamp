@@ -241,8 +241,9 @@ func (s *Store) DecisionPending(ctx context.Context, id string) (bool, error) {
 	return pending, err
 }
 
-// addDelivery adds a delivery to the list, keeping one per session with the
-// stronger urgency.
+// addDelivery adds a delivery to the list, keeping one per session: a
+// mention or another delivery to the session itself stays the reason, and
+// the stronger urgency wins.
 func addDelivery(list []api.Delivery, d api.Delivery) []api.Delivery {
 	for i, have := range list {
 		if have.SessionID == d.SessionID {
