@@ -180,7 +180,14 @@ func oidcLogin(ctx context.Context, cfg api.ServerConfig, o EnrolOptions) (strin
 		}
 	})}
 	go func() { _ = srv.Serve(listener) }()
-	defer srv.Close()
+	defer func() {
+		// the browser may still be reading the page
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		if srv.Shutdown(ctx) != nil {
+			_ = srv.Close()
+		}
+	}()
 
 	fmt.Fprintf(o.Out, "Open this page to sign in:\n\n  %s\n\n", authURL)
 	if err := o.OpenBrowser(authURL); err != nil {

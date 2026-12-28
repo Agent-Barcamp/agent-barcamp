@@ -5,12 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/client/fake"
@@ -97,6 +99,38 @@ func TestEnrolWithOIDC(t *testing.T) {
 	}
 	if _, err := Enrol(context.Background(), EnrolOptions{Server: server.URL, Name: "laptop", Replace: true, ConfigDir: dir, OpenBrowser: browser}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A refused sign-in ends at once, while the browser may still wait for the
+// page that says so.
+func TestSignInPageArrives(t *testing.T) {
+	issuer := fakeIssuer(t, "at-alice")
+	cfg := api.ServerConfig{OIDCIssuer: issuer.URL, OIDCClientID: "barcamp-cli"}
+	for range 300 {
+		page := make(chan error, 1)
+		browser := func(u string) error {
+			auth, err := url.Parse(u)
+			if err != nil {
+				return err
+			}
+			go func() {
+				resp, err := http.Get(auth.Query().Get("redirect_uri") + "?error=access_denied&state=" + auth.Query().Get("state"))
+				if err == nil {
+					_, err = io.ReadAll(resp.Body)
+					resp.Body.Close()
+				}
+				page <- err
+			}()
+			return nil
+		}
+		_, _, err := oidcLogin(context.Background(), cfg, EnrolOptions{Out: io.Discard, OpenBrowser: browser, Timeout: 10 * time.Second})
+		if err == nil || !strings.Contains(err.Error(), "access_denied") {
+			t.Fatalf("sign-in = %v, want access_denied", err)
+		}
+		if err := <-page; err != nil {
+			t.Fatalf("the page did not arrive: %v", err)
+		}
 	}
 }
 
