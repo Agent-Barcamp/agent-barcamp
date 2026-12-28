@@ -247,12 +247,14 @@ export function sessionName(session: Session): string {
 
 /**
  * A scope as agents write it and people read it (api.Scope.Ref): a path of
- * the repository is bare, its merge request `!N`.
+ * the repository is bare, its merge request `!N`, a whole repository
+ * `repo:group/project`.
  */
 export function scopeRef({ kind, repo = '', key }: Scope, own = ''): string {
   const inRepo = kind === 'path' || kind === 'branch' || kind === 'merge_request'
   let ref = `${kind}:${key}`
-  if (inRepo && (repo !== own || key.includes(':'))) ref = `${kind}:${repo}:${key}`
+  if (kind === 'repo') ref = `repo:${repo}`
+  else if (inRepo && (repo !== own || key.includes(':'))) ref = `${kind}:${repo}:${key}`
   else if (kind === 'path') ref = key
   else if (kind === 'merge_request') ref = `!${key}`
   return displayLine(ref, 120)

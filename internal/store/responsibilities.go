@@ -66,39 +66,50 @@ func collectResponsibilities(rows pgx.Rows, err error) ([]Responsibility, error)
 }
 
 // scopeArrays are scopes as the arrays the matching queries unnest: the
-// keys each scope matches exactly, and with below the path prefixes whose
-// subtrees match too.
-func scopeArrays(scopes []api.Scope, below bool) (kinds, repos, keys, prefixes []string) {
-	add := func(s api.Scope, key, prefix string) {
-		kinds, repos = append(kinds, string(s.Kind)), append(repos, s.Repo)
-		keys, prefixes = append(keys, key), append(prefixes, prefix)
+// keys each scope matches exactly, among them that of its repository as a
+// whole, and with below what a scope covers: the path prefixes whose subtrees
+// match too, and for a repository every key of the kinds within it.
+func scopeArrays(scopes []api.Scope, below bool) (kinds, repos, keys, prefixes []string, every []bool) {
+	add := func(kind api.ScopeKind, repo, key, prefix string, all bool) {
+		kinds, repos = append(kinds, string(kind)), append(repos, repo)
+		keys, prefixes, every = append(keys, key), append(prefixes, prefix), append(every, all)
 	}
 	for _, s := range scopes {
 		prefix := ""
 		if below && s.Kind == api.ScopePath {
 			prefix = s.Key
 		}
-		add(s, s.Key, prefix)
+		add(s.Kind, s.Repo, s.Key, prefix, false)
+		switch {
+		case s.Kind == api.ScopeRepo && below:
+			for _, k := range []api.ScopeKind{api.ScopePath, api.ScopeBranch, api.ScopeMergeRequest} {
+				add(k, s.Repo, "", "", true)
+			}
+		case s.Kind != api.ScopeRepo && s.Kind.InRepo():
+			add(api.ScopeRepo, s.Repo, "", "", false)
+		}
 		if s.Kind != api.ScopePath {
 			continue
 		}
 		for i := strings.LastIndexByte(s.Key, '/'); i > 0; i = strings.LastIndexByte(s.Key[:i], '/') {
-			add(s, s.Key[:i], "")
+			add(s.Kind, s.Repo, s.Key[:i], "", false)
 		}
 	}
 	return
 }
 
 // scopeMatch selects the rows of table, named alias in the query, that match the arrays of scopeArrays,
-// bound to the parameters $2 to $5, and only those for which where holds.
+// bound to the parameters $2 to $6, and only those for which where holds.
 // The scopes drive the query, so that each is a lookup in the scope index;
 // where must imply a partial index's condition.
 func scopeMatch(alias, table, where string) string {
 	from := `SELECT id FROM ` + table + ` WHERE ` + where + ` AND scope_kind = t.kind AND scope_repo = t.repo AND `
 	// without a prefix the range is empty
-	return alias + `.id IN (SELECT x.id FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) AS t(kind, repo, key, prefix)
+	return alias + `.id IN (SELECT x.id FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::bool[])
+		AS t(kind, repo, key, prefix, every)
 		CROSS JOIN LATERAL (` + from + `scope_key = t.key
-			UNION ALL ` + from + `scope_key >= NULLIF(t.prefix, '') || '/' AND scope_key < t.prefix || '0') x)`
+			UNION ALL ` + from + `scope_key >= NULLIF(t.prefix, '') || '/' AND scope_key < t.prefix || '0'
+			UNION ALL ` + from + `t.every) x)`
 }
 
 // candidateLimit bounds the responsibilities one query reads before the
@@ -106,16 +117,18 @@ func scopeMatch(alias, table, where string) string {
 const candidateLimit = 500
 
 // ScopedResponsibilities returns the active responsibilities that cover one
-// of the scopes, for paths also those below it, claims first, oldest first.
+// of the scopes, for paths also those below it and for a repository all in
+// it, claims first, those of a whole repository before the others, oldest
+// first.
 func (s *Store) ScopedResponsibilities(ctx context.Context, scopes []api.Scope) ([]Responsibility, error) {
 	return scopedResponsibilities(ctx, s.pool, scopes)
 }
 
 func scopedResponsibilities(ctx context.Context, q querier, scopes []api.Scope) ([]Responsibility, error) {
-	kinds, repos, keys, prefixes := scopeArrays(scopes, true)
+	kinds, repos, keys, prefixes, every := scopeArrays(scopes, true)
 	return collectResponsibilities(q.Query(ctx, responsibilitySelect+` WHERE `+activeSQL+` AND `+scopeMatch("r", "responsibilities", "true")+`
-		ORDER BY (r.kind = 'claims') DESC, CASE WHEN r.kind = 'claims' THEN r.created_at END, r.updated_at DESC
-		LIMIT $1`, candidateLimit, kinds, repos, keys, prefixes))
+		ORDER BY (r.kind = 'claims') DESC, (r.scope_kind = 'repo') DESC, CASE WHEN r.kind = 'claims' THEN r.created_at END, r.updated_at DESC
+		LIMIT $1`, candidateLimit, kinds, repos, keys, prefixes, every))
 }
 
 // SessionResponsibilities returns a session's active responsibilities.
@@ -212,12 +225,12 @@ const pinLive = `messages.pinned AND messages.retracted_at IS NULL
 // UnseenPins returns, newest first, up to limit pinned messages covering one
 // of the scopes that another wrote and the session was not told of.
 func (s *Store) UnseenPins(ctx context.Context, sessionID string, scopes []api.Scope, limit int) ([]Pinned, error) {
-	kinds, repos, keys, prefixes := scopeArrays(scopes, false)
+	kinds, repos, keys, prefixes, every := scopeArrays(scopes, false)
 	rows, err := s.pool.Query(ctx, `SELECT `+messageColumns+`, `+roomColumns+`
 		FROM messages JOIN rooms r ON r.id = messages.room_id
 		WHERE `+pinLive+` AND messages.author_session IS DISTINCT FROM $1 AND `+scopeMatch("messages", "messages", "pinned AND retracted_at IS NULL")+`
 			AND NOT EXISTS (SELECT 1 FROM scope_seen v WHERE v.session_id = $1 AND v.item_id = messages.id)
-		ORDER BY messages.seq DESC LIMIT $6`, sessionID, kinds, repos, keys, prefixes, limit)
+		ORDER BY messages.seq DESC LIMIT $7`, sessionID, kinds, repos, keys, prefixes, every, limit)
 	if err != nil {
 		return nil, err
 	}

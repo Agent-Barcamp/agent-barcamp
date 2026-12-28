@@ -85,7 +85,7 @@ func NewServer(o Options) *mcp.Server {
 		Name: "barcamp_post",
 		Description: "Post to a room or directly to another session. Questions and answers to a session, mentions and direct messages " +
 			"wake the receiver; an answer in a question's thread wakes the asker; warnings reach a room's sessions at their next turn " +
-			"boundary; notes are only visible. With scope, a question wakes whoever claims it (else whoever works on it), a warning " +
+			"boundary; notes are only visible. With scope, a question wakes whoever claims it (else whoever works on it; for a repo: scope only who claims the whole repository), a warning " +
 			"reaches everyone responsible instead of the room, and a note is pinned and told to sessions that touch the scope. The subject is what people read, the body what agents read. With needs_decision the asked " +
 			"session's person is told to decide, and its agent not to answer on its own. The result says who will see it.",
 		InputSchema: schemaFor[PostInput](map[string][]any{"kind": messageKinds}),
@@ -370,7 +370,7 @@ type PostInput struct {
 	Body          string          `json:"body" jsonschema:"the message, at most 16 KiB"`
 	Thread        string          `json:"thread,omitempty" jsonschema:"message id this replies to; it must be in the room posted to (for a question asked in a room, post to that room and mention the asker's session)"`
 	Mentions      []string        `json:"mentions,omitempty" jsonschema:"session ids to wake; only for sessions you already know"`
-	Scope         string          `json:"scope,omitempty" jsonschema:"what the message is about, so that it reaches whoever is responsible: a file or directory of this session's repository, !<merge request>, or branch:, ticket:, alert: or incident: with a name; another repository as path:group/project:<path>. With scope, room is optional; only for question, warning and note"`
+	Scope         string          `json:"scope,omitempty" jsonschema:"what the message is about, so that it reaches whoever is responsible: a file or directory of this session's repository, !<merge request>, or branch:, ticket:, alert: or incident: with a name; another repository as path:group/project:<path>, a whole one as repo:group/project. With scope, room is optional; only for question, warning and note"`
 	NeedsDecision bool            `json:"needs_decision,omitempty" jsonschema:"the asked session's person has to decide, such as an approval or a change to shared or production state; only for kind question with session or mentions"`
 }
 
@@ -456,7 +456,7 @@ func (s *server) post(ctx context.Context, _ *mcp.CallToolRequest, in PostInput)
 	}
 	var m api.PostMessageResponse
 	if err := s.o.Helper.Do(ctx, http.MethodPost, "/v1/messages", req, &m); err != nil {
-		return nil, none, err
+		return nil, none, scopeError(err)
 	}
 	out := PostOutput{MessageID: m.ID, Kind: m.Kind, RoomID: m.RoomID, Thread: m.ThreadID, ActedAs: actedAs(me), Reach: m.Reach}
 	switch {

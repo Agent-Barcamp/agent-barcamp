@@ -19,7 +19,7 @@ import (
 
 // scopeHelp says how a tool takes a scope (api.ParseScope).
 const scopeHelp = "a file or directory of this session's repository (ci/pipeline/), !<number> for a merge request, or branch:<name>, " +
-	"ticket:<key>, alert:<name>, incident:<id>; another repository as path:group/project:<path>"
+	"ticket:<key>, alert:<name>, incident:<id>; another repository as path:group/project:<path>, a whole one as repo:group/project"
 
 var errNoResponsibilities = errors.New("the server is older and has no responsibilities: use a room and mentions")
 
@@ -28,6 +28,19 @@ var errNoResponsibilities = errors.New("the server is older and has no responsib
 func olderServer(err error) bool {
 	var le *agent.LocalError
 	return errors.As(err, &le) && le.Status == http.StatusNotFound && le.Body.Code == ""
+}
+
+// scopeError says what an older server's refusal of a scope means.
+func scopeError(err error) error {
+	var le *agent.LocalError
+	switch {
+	case olderServer(err):
+		return errNoResponsibilities
+	case errors.As(err, &le) && strings.Contains(le.Body.Message, fmt.Sprintf("unknown scope kind %q", api.ScopeRepo)):
+		return errors.New("the server is older and takes no whole-repository scopes: name a directory, branch or merge request, " +
+			"or use a room and mentions")
+	}
+	return err
 }
 
 // ResponsibilityInput is barcamp_responsibility's input.
@@ -161,10 +174,7 @@ func (s *server) responsibility(ctx context.Context, _ *mcp.CallToolRequest, in 
 		}
 		var resp api.DeclareResponse
 		if err := s.o.Helper.Do(ctx, http.MethodPost, path, api.DeclareRequest{Kind: in.Kind, Scopes: scopes, Term: t}, &resp); err != nil {
-			if olderServer(err) {
-				return nil, none, errNoResponsibilities
-			}
-			return nil, none, err
+			return nil, none, scopeError(err)
 		}
 		out.Responsibilities, out.Overlaps = scopeRows(resp.Responsibilities, me.Repo), scopeRows(resp.Overlaps, me.Repo)
 		out.ActedAs = actedAs(me)
@@ -186,10 +196,7 @@ func (s *server) responsibility(ctx context.Context, _ *mcp.CallToolRequest, in 
 	case "release", "list":
 		var list []api.Responsibility
 		if err := s.o.Helper.Do(ctx, http.MethodGet, path, nil, &list); err != nil {
-			if olderServer(err) {
-				return nil, none, errNoResponsibilities
-			}
-			return nil, none, err
+			return nil, none, scopeError(err)
 		}
 		if in.Action == "list" {
 			out.Responsibilities = scopeRows(list, me.Repo)
@@ -232,10 +239,7 @@ func (s *server) who(ctx context.Context, _ *mcp.CallToolRequest, in WhoInput) (
 	q := url.Values{"kind": {string(sc.Kind)}, "repo": {sc.Repo}, "key": {sc.Key}}
 	var resp api.ScopeLookup
 	if err := s.o.Helper.Do(ctx, http.MethodGet, "/v1/responsibilities?"+q.Encode(), nil, &resp); err != nil {
-		if olderServer(err) {
-			return nil, none, errNoResponsibilities
-		}
-		return nil, none, err
+		return nil, none, scopeError(err)
 	}
 	out := WhoOutput{Scope: sc.Ref(me.Repo), Responsibilities: scopeRows(resp.Responsibilities, me.Repo), More: resp.More}
 	if len(out.Responsibilities) == 0 {
@@ -269,7 +273,12 @@ func reachFacts(sc api.Scope, repo string, kind api.MessageKind, reach *api.Scop
 	if len(reach.Stopped) > 0 {
 		facts = append(facts, "Not reached, their sessions are stopped: "+who(reach.Stopped)+".")
 	}
-	if reach.NobodyResponsible {
+	switch {
+	case !reach.NobodyResponsible:
+	case sc.Kind == api.ScopeRepo && kind == api.KindQuestion:
+		facts = append(facts, "Nobody is responsible for the whole repository "+ref+", so its scope woke nobody: ask about a "+
+			"narrower scope (a directory, branch or merge request) or mention a session (barcamp_presence lists them).")
+	default:
 		facts = append(facts, "Nobody is responsible for "+ref+": nobody got it. Ask your user, or post to the room without scope.")
 	}
 	if reach.Pinned {

@@ -544,7 +544,7 @@ func (s *Server) handleTouch(w http.ResponseWriter, r *http.Request, id auth.Ide
 		if !req.Record || sess.Private {
 			continue
 		}
-		if checked.Kind == api.ScopeAlert || checked.Kind == api.ScopeIncident {
+		if checked.Kind == api.ScopeAlert || checked.Kind == api.ScopeIncident || checked.Kind == api.ScopeRepo {
 			out.Refused = append(out.Refused, api.RefusedScope{Scope: sc, Code: "not_derived",
 				Reason: "a " + string(checked.Kind) + " is declared, not derived"})
 			continue
@@ -632,9 +632,11 @@ type scopeReader struct {
 	room   store.Room
 	kind   api.MessageKind
 	author string
-	seen   map[string]bool // by responsibility id
-	may    map[string]bool // by workstation id
-	reach  api.ScopeReach
+	// whole is set for a repository as a whole.
+	whole bool
+	seen  map[string]bool // by responsibility id
+	may   map[string]bool // by workstation id
+	reach api.ScopeReach
 }
 
 // mayRead reports whether a session's person may read the room. An
@@ -671,7 +673,8 @@ func (p *scopeReader) sees(r store.Responsibility) (bool, error) {
 
 // resolve applies the table of docs/api.md: a question wakes the claimants,
 // or else those working on the scope now; a warning reaches claimants and
-// those at it now or in the last hour; a note reaches nobody.
+// those at it now or in the last hour; a note reaches nobody. A question
+// about a whole repository wakes only who claims it as a whole.
 func (p *scopeReader) resolve(list []store.Responsibility, members []store.Session) ([]api.Delivery, error) {
 	p.reach = api.ScopeReach{Pinned: p.reach.Pinned}
 	if p.kind == api.KindNote {
@@ -682,6 +685,9 @@ func (p *scopeReader) resolve(list []store.Responsibility, members []store.Sessi
 	gone := map[string]bool{}
 	for _, r := range list {
 		if r.Session.ID == p.author || r.Session.EndedAt != nil && r.Kind != api.Claims {
+			continue
+		}
+		if p.whole && p.kind == api.KindQuestion && (r.Kind != api.Claims || r.Scope.Kind != api.ScopeRepo) {
 			continue
 		}
 		act := activity(r, now)
@@ -758,7 +764,7 @@ func (s *Server) addressScope(w http.ResponseWriter, r *http.Request, id auth.Id
 		}
 	}
 	p := &scopeReader{s: s, sender: rd, room: room, kind: post.Kind, author: post.Author.SessionID,
-		seen: map[string]bool{}, may: map[string]bool{}}
+		whole: sc.Kind == api.ScopeRepo, seen: map[string]bool{}, may: map[string]bool{}}
 	post.Scope, post.Resolve = &sc, p.resolve
 	if post.Kind == api.KindNote || post.Kind == api.KindWarning {
 		state, known, err := s.subjectState(ctx, sc)
