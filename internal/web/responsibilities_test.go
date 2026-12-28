@@ -1,0 +1,303 @@
+package web_test
+
+import (
+	"fmt"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
+)
+
+const (
+	// carolDev reads acme/** by her group and secret/** by name.
+	carolDev = "dev:carol:acme-devs"
+)
+
+func (a *app) declare(token, sessionID string, kind api.ResponsibilityKind, scopes ...string) {
+	a.t.Helper()
+	req := api.DeclareRequest{Kind: kind}
+	for _, text := range scopes {
+		sc, err := api.ParseScope(text, "")
+		if err != nil {
+			a.t.Fatal(err)
+		}
+		req.Scopes = append(req.Scopes, sc)
+	}
+	if s := a.apiAs(token, "POST", "/api/v1/sessions/"+sessionID+"/responsibilities", req, nil); s != http.StatusOK {
+		a.t.Fatalf("declare %v: %d", scopes, s)
+	}
+}
+
+// pin posts a note about a scope to a room, which pins it.
+func (a *app) pin(token, sessionID, roomID, scope, body string) api.Message {
+	a.t.Helper()
+	sc, err := api.ParseScope(scope, "")
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	return a.postAs(token, api.PostMessageRequest{SessionID: sessionID, Kind: api.KindNote, RoomID: roomID, Body: body, Scope: &sc})
+}
+
+// board returns the responsibilities page's main part, without the header.
+func board(t *testing.T, b *browser, query string) string {
+	t.Helper()
+	status, body, _ := b.get("/responsibilities" + query)
+	if status != http.StatusOK {
+		t.Fatalf("GET /responsibilities%s: %d: %s", query, status, body)
+	}
+	_, main, _ := strings.Cut(body, "<main")
+	return main
+}
+
+var holderPattern = regexp.MustCompile(`data-session="([^"]+)"`)
+
+// holders are the sessions of the rows, in their order.
+func holders(body string) []string {
+	var out []string
+	for _, m := range holderPattern.FindAllStringSubmatch(body, -1) {
+		out = append(out, m[1])
+	}
+	return out
+}
+
+func lacks(t *testing.T, what, body string, unwanted ...string) {
+	t.Helper()
+	for _, s := range unwanted {
+		if strings.Contains(body, s) {
+			t.Errorf("%s names %q: %s", what, s, body)
+		}
+	}
+}
+
+func has(t *testing.T, what, body string, wanted ...string) {
+	t.Helper()
+	for _, s := range wanted {
+		if !strings.Contains(body, s) {
+			t.Errorf("%s lacks %q: %s", what, s, body)
+		}
+	}
+}
+
+// The list shows only what its reader may read, and nothing hidden leaves a
+// trace: no row, count, filter option or pinned note.
+func TestResponsibilitiesPageShowsOnlyReadable(t *testing.T) {
+	a := newApp(t, options{})
+	mine, room := a.repoRoom(aliceDev, "a1", "acme/api")
+	secret, secretRoom := a.repoRoom(carolDev, "c1", "secret/plans")
+	a.declare(aliceDev, mine.ID, api.Claims, "path:acme/api:ci/<b>x")
+	a.declare(carolDev, secret.ID, api.WorkingOn, "path:secret/plans:launch", "branch:secret/plans:stealth", "alert:HiddenAlert")
+	note := a.pin(aliceDev, mine.ID, room.ID, "path:acme/api:ci/<b>x", "mind the <script>gap</script>")
+	a.pin(carolDev, secret.ID, secretRoom.ID, "path:secret/plans:launch", "classified pin")
+	// a note on a scope bob may read, in a room he may not
+	a.pin(carolDev, secret.ID, secretRoom.ID, "path:acme/api:ci/<b>x", "leaked pin")
+
+	bob := a.login("bob", "acme-devs")
+	hidden := []string{"secret", "stealth", "launch", "HiddenAlert", "Carol", "carol", "classified", "leaked", secret.ID, "Older pinned"}
+	body := board(t, bob, "")
+	has(t, "list", body, "ci/&lt;b&gt;x", "claims", "declared", "while the session runs", `class="author">alice<`, `href="/sessions/`+mine.ID+`"`,
+		"mind the", `href="/rooms/`+room.ID+`?thread=`+note.ID+`#t-`+note.ID+`"`, `<option value="acme/api">`, `<option value="alice">`)
+	lacks(t, "list", body, append(hidden, "<script>gap", "<b>x")...)
+	if got := holders(body); !slices.Equal(got, []string{mine.ID}) {
+		t.Errorf("rows of %v", got)
+	}
+
+	// filters and the search box give nothing away either
+	for _, q := range []url.Values{
+		{"repo": {"secret/plans"}},
+		{"person": {"carol"}},
+		{"session": {secret.ID}},
+		{"scope_kind": {"alert"}},
+		{"kind": {"working_on"}},
+		{"scope": {"alert:HiddenAlert"}},
+		{"scope": {"repo:secret/plans"}},
+		{"scope": {"launch"}, "repo": {"secret/plans"}},
+	} {
+		body := board(t, bob, "?"+q.Encode())
+		if got := holders(body); len(got) != 0 {
+			t.Errorf("%v: rows of %v", q, got)
+		}
+		// what the query says is echoed into the form
+		lacks(t, q.Encode(), body, "Carol", "classified", "leaked", "stealth", "working on</td>")
+	}
+	body = board(t, bob, "?"+url.Values{"scope": {"path:acme/api:ci"}}.Encode())
+	has(t, "search", body, "mind the", `class="author">alice<`)
+	lacks(t, "search", body, "leaked", "classified", "Carol", secret.ID)
+
+	// carol sees all of hers
+	body = board(t, a.login("carol", "acme-devs"), "")
+	has(t, "carol's list", body, "launch", "stealth", "HiddenAlert", "classified pin", "leaked pin", `<option value="secret/plans">`, `<option value="carol">`)
+}
+
+// Filters are GET parameters, and the list offers them.
+func TestResponsibilitiesFilters(t *testing.T) {
+	a := newApp(t, options{})
+	mine, _ := a.repoRoom(aliceDev, "a1", "acme/api")
+	his, _ := a.repoRoom(bobDev, "b1", "acme/web")
+	a.declare(aliceDev, mine.ID, api.Claims, "path:acme/api:ci")
+	a.declare(bobDev, his.ID, api.Reviewing, "mr:acme/web:7")
+	a.declare(bobDev, his.ID, api.WaitingOn, "ticket:ABC-2")
+	a.declare(bobDev, his.ID, api.WorkingOn, "repo:acme/web")
+	b := a.login("alice", "acme-devs")
+	for query, want := range map[string][]string{
+		"":                               {"ABC-2", "ci", "7", "acme/web"},
+		"repo=acme/web":                  {"7", "acme/web"},
+		"scope_kind=merge_request":       {"7"},
+		"scope_kind=repo":                {"acme/web"},
+		"kind=waiting_on":                {"ABC-2"},
+		"claims=1":                       {"ci"},
+		"claims=1&kind=reviewing":        {"ci"},
+		"person=bob":                     {"ABC-2", "7", "acme/web"},
+		"person=bob&scope_kind=ticket":   {"ABC-2"},
+		"session=" + mine.ID:             {"ci"},
+		"person=nobody":                  nil,
+		"session=not-a-session&claims=1": nil,
+	} {
+		body := board(t, b, "?"+query)
+		var got []string
+		for _, m := range regexp.MustCompile(`data-scope="([^"]*)"`).FindAllStringSubmatch(body, -1) {
+			key := m[1][strings.LastIndex(m[1], ":")+1:]
+			got = append(got, key)
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("?%s: scopes %v, want %v", query, got, want)
+		}
+		if len(want) == 0 {
+			has(t, query, body, "No responsibilities match.")
+		}
+	}
+	has(t, "filtered", board(t, b, "?repo=acme/web&scope_kind=repo&person=bob&kind=working_on"),
+		`<option value="acme/web" selected>`, `<option value="repo" selected>`, `<option value="bob" selected>`, `<option value="working_on" selected>`)
+}
+
+// The search box answers like barcamp_who: the same rows in the same order.
+func TestResponsibilitiesSearch(t *testing.T) {
+	a := newApp(t, options{})
+	mine, room := a.repoRoom(aliceDev, "a1", "acme/api")
+	his, _ := a.repoRoom(bobDev, "b1", "acme/api")
+	third, _ := a.repoRoom(carolDev, "c1", "acme/api")
+	a.declare(bobDev, his.ID, api.WorkingOn, "path:acme/api:ci/pipeline/a.yml")
+	a.declare(carolDev, third.ID, api.Reviewing, "repo:acme/api")
+	a.declare(aliceDev, mine.ID, api.Claims, "path:acme/api:ci")
+	a.pin(aliceDev, mine.ID, room.ID, "path:acme/api:ci", "pinned on the parent")
+	b := a.login("alice", "acme-devs")
+	for _, c := range []struct{ scope, repo string }{
+		{"path:acme/api:ci/pipeline", ""},
+		{"ci/pipeline", "acme/api"},
+		{"repo:acme/api", ""},
+		{"repo:", "acme/api"},
+	} {
+		sc, err := api.ParseScope(c.scope, c.repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want api.ScopeLookup
+		q := url.Values{"kind": {string(sc.Kind)}, "repo": {sc.Repo}, "key": {sc.Key}}
+		if s := a.apiAs(aliceDev, "GET", "/api/v1/responsibilities?"+q.Encode(), nil, &want); s != http.StatusOK {
+			t.Fatalf("lookup: %d", s)
+		}
+		var ids []string
+		for _, r := range want.Responsibilities {
+			ids = append(ids, r.Holder.SessionID)
+		}
+		body := board(t, b, "?"+url.Values{"scope": {c.scope}, "repo": {c.repo}}.Encode())
+		if got := holders(body); len(ids) != 3 || !slices.Equal(got, ids) {
+			t.Errorf("%v: rows %v, barcamp_who %v", c, got, ids)
+		}
+		has(t, c.scope, body, "pinned on the parent")
+	}
+	has(t, "nobody", board(t, b, "?scope=ticket:ABC-9"), "Nobody is responsible for")
+
+	for _, bad := range []string{"nope:<i>x", "ci/pipeline", "ticket:", "mr:acme/api:x"} {
+		status, body, _ := b.get("/responsibilities?" + url.Values{"scope": {bad}}.Encode())
+		if status != http.StatusBadRequest || !strings.Contains(body, `class="notice warn"`) || !strings.Contains(body, "scope") ||
+			strings.Contains(body, "<i>x") || len(holders(body)) != 0 {
+			t.Errorf("%q: %d %s", bad, status, body)
+		}
+	}
+}
+
+// A long list comes in pages, and what the reader may not see takes no room
+// on them.
+func TestResponsibilitiesPaging(t *testing.T) {
+	a := newApp(t, options{})
+	mine, _ := a.repoRoom(aliceDev, "a1", "acme/api")
+	secret, _ := a.repoRoom(carolDev, "c1", "secret/plans")
+	declare := func(token, session, repo string, n int) {
+		var scopes []string
+		for i := range n {
+			scopes = append(scopes, fmt.Sprintf("path:%s:f%03d", repo, i))
+			if len(scopes) == api.MaxScopes || i == n-1 {
+				a.declare(token, session, api.Claims, scopes...)
+				scopes = nil
+			}
+		}
+	}
+	declare(aliceDev, mine.ID, "acme/api", 105)
+	declare(carolDev, secret.ID, "secret/plans", 120)
+	b := a.login("bob", "acme-devs")
+	first := board(t, b, "")
+	if n := len(holders(first)); n != 100 {
+		t.Fatalf("first page has %d rows", n)
+	}
+	has(t, "first page", first, `href="/responsibilities?offset=100">More responsibilities</a>`)
+	second := board(t, b, "?offset=100")
+	if n := len(holders(second)); n != 5 {
+		t.Fatalf("second page has %d rows", n)
+	}
+	has(t, "second page", second, "f104", `<a href="/responsibilities">First responsibilities</a>`)
+	lacks(t, "second page", second, "More responsibilities")
+}
+
+// The session page leads to the session's responsibilities.
+func TestSessionPageLinksResponsibilities(t *testing.T) {
+	a := newApp(t, options{})
+	mine, _ := a.repoRoom(aliceDev, "a1", "acme/api")
+	b := a.login("bob", "acme-devs")
+	link := `href="/responsibilities?session=` + mine.ID + `"`
+	_, body, _ := b.get("/sessions/" + mine.ID)
+	lacks(t, "session page without responsibilities", body, link)
+	a.declare(aliceDev, mine.ID, api.Claims, "path:acme/api:ci")
+	_, body, _ = b.get("/sessions/" + mine.ID)
+	has(t, "session page", body, link)
+	has(t, "header", body, `<a href="/responsibilities">Responsibilities</a>`)
+}
+
+// A ticket's responsibility can be readable while its session is not: the
+// row then neither links to the session nor says what it is doing. A pin
+// whose message is deleted goes.
+func TestResponsibilitiesOfAnUnreadableSession(t *testing.T) {
+	a := newApp(t, options{})
+	secret, secretRoom := a.repoRoom(carolDev, "c1", "secret/plans")
+	a.declare(carolDev, secret.ID, api.WaitingOn, "ticket:SEC-1")
+	b := a.login("bob", "acme-devs")
+	lacks(t, "list", board(t, b, ""), "SEC-1")
+	lacks(t, "search", board(t, b, "?scope=ticket:SEC-1"), secret.ID)
+
+	// bob's repository takes up the ticket, which opens it to him
+	his, _ := a.repoRoom(bobDev, "b1", "acme/api")
+	if s := a.apiAs(bobDev, "POST", "/api/v1/rooms/join", api.JoinRoomRequest{SessionID: his.ID, Kind: api.RoomTask, Key: "SEC-1"}, nil); s != http.StatusOK {
+		t.Fatalf("join: %d", s)
+	}
+	for _, q := range []string{"", "?scope=ticket:SEC-1"} {
+		body := board(t, b, q)
+		has(t, "row"+q, body, "SEC-1", "waiting on", `data-session="`+secret.ID+`"`, "not shown")
+		lacks(t, "row"+q, body, "/sessions/"+secret.ID, "dot-idle")
+	}
+
+	mine, room := a.repoRoom(aliceDev, "a1", "acme/api")
+	a.declare(aliceDev, mine.ID, api.Claims, "path:acme/api:ci")
+	note := a.pin(aliceDev, mine.ID, room.ID, "path:acme/api:ci", "short-lived pin")
+	a.pin(carolDev, secret.ID, secretRoom.ID, "ticket:SEC-1", "secret room pin")
+	has(t, "pinned", board(t, b, ""), "short-lived pin")
+	lacks(t, "pinned", board(t, b, ""), "secret room pin")
+	if s := a.apiAs(aliceDev, "DELETE", "/api/v1/messages/"+note.ID, nil, nil); s != http.StatusNoContent {
+		t.Fatalf("delete: %d", s)
+	}
+	lacks(t, "after deleting", board(t, b, ""), "short-lived pin")
+}

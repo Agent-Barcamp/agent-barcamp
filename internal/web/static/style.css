@@ -353,6 +353,7 @@ code { font-family: var(--font-mono); font-size: .9em; }
   display: inline-block; min-width: 1.3rem; margin-left: .3rem; text-align: center; font: 600 .75rem/1.5 var(--font-body);
   border-radius: 999px; background: var(--question-bg); color: var(--question-fg);
 }
+.nav-count[hidden] { display: none; }
 .draft label { margin-bottom: .25rem; }
 .draft textarea { font: .875rem/1.5 var(--font-mono); }
 .draft-note { margin: 0 0 .25rem; }
@@ -413,14 +414,15 @@ p.snippet .role { font-family: var(--font-body); }
 .room-filter { display: flex; gap: .5rem; margin: 0 0 1rem; }
 .room-filter input { flex: 1 1 auto; max-width: 24rem; }
 
-/* Sessions: on narrow screens each row is a card. */
+/* Tables of sessions and responsibilities: on narrow screens each row is a
+   card. */
 @media (max-width: 40rem) {
-  .list.sessions, .list.sessions tbody, .list.sessions tr, .list.sessions td { display: block; width: 100%; }
-  .list.sessions thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .list.sessions tr { border-bottom: 1px solid var(--border); padding: .4rem 0; }
-  .list.sessions td { border: 0; padding: .1rem .65rem; overflow-wrap: anywhere; }
-  .list.sessions td:empty { display: none; }
-  .list.sessions td:not(:first-child)::before { content: attr(data-label) ": "; color: var(--muted); font-size: .85rem; }
+  .list.cards, .list.cards tbody, .list.cards tr, .list.cards td { display: block; width: 100%; }
+  .list.cards thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .list.cards tr { border-bottom: 1px solid var(--border); padding: .4rem 0; }
+  .list.cards td { border: 0; padding: .1rem .65rem; overflow-wrap: anywhere; }
+  .list.cards td:empty { display: none; }
+  .list.cards td:not(:first-child)::before { content: attr(data-label) ": "; color: var(--muted); font-size: .85rem; }
 }
 
 /* Mine: the lasting privacy switches. */
@@ -436,3 +438,11 @@ p.snippet .role { font-family: var(--font-body); }
 }
 .switch input[role="switch"]:checked { background: var(--button-bg); border-color: var(--button-bg); }
 .switch input[role="switch"]:checked::after { left: 1.25rem; background: var(--button-fg); }
+
+/* Responsibilities: a scope's pinned messages under its rows. */
+.list .pins td { background: var(--surface-2); }
+.pins ul { list-style: none; margin: 0; padding: 0; }
+.pins li { overflow-wrap: anywhere; padding: .1rem 0; }
+label.check { display: inline-flex; gap: .3rem; align-items: center; }
+.list.cards td code { overflow-wrap: anywhere; }
+.holder-state { white-space: nowrap; }

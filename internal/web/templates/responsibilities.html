@@ -1,0 +1,90 @@
+{{define "content"}}
+{{$d := .Data}}
+<h1>Responsibilities</h1>
+<form class="filters" method="get" action="/responsibilities" role="search" aria-label="Who is responsible">
+  <div class="wide"><label for="scope">Who is responsible for</label><input id="scope" name="scope" value="{{$d.Scope}}" placeholder="path:group/project:dir/file, ticket:KEY-1, repo:group/project" required></div>
+  <div><label for="lookup-repo">Repository, for a bare path or !N</label><input id="lookup-repo" name="repo" value="{{if $d.Scope}}{{$d.Repo}}{{end}}" placeholder="group/project"></div>
+  <div class="actions"><button type="submit">Look up</button>{{if $d.Scope}} <a href="/responsibilities">Show all</a>{{end}}</div>
+</form>
+{{if $d.Error}}
+<p class="notice warn" role="alert">{{$d.Error}}</p>
+{{else if $d.Scope}}
+<h2>Responsible for <code>{{$d.Asked}}</code></h2>
+{{if $d.Rows}}
+{{template "responsibility-table" $d.Rows}}
+{{if $d.More}}<p class="meta">Only the first {{len $d.Rows}} are shown.</p>{{end}}
+{{else}}
+<p class="empty">Nobody is responsible for <code>{{$d.Asked}}</code>.</p>
+{{end}}
+{{with $d.Pins}}
+<section aria-labelledby="pins-h">
+  <h2 id="pins-h">Pinned</h2>
+  <div class="card pins">{{template "pin-list" .}}</div>
+  {{if $d.MorePins}}<p class="meta">Older pinned messages are not shown.</p>{{end}}
+</section>
+{{end}}
+{{else}}
+<form class="filters" method="get" action="/responsibilities">
+  {{with $d.Session}}<input type="hidden" name="session" value="{{.}}">{{end}}
+  <div><label for="repo">Repository</label><select id="repo" name="repo">
+    <option value="">any</option>
+    {{$found := false}}{{range $d.Repos}}<option value="{{.}}"{{if eq . $d.Repo}}{{$found = true}} selected{{end}}>{{.}}</option>{{end}}
+    {{if and $d.Repo (not $found)}}<option value="{{$d.Repo}}" selected>{{$d.Repo}}</option>{{end}}
+  </select></div>
+  <div><label for="scope_kind">Scope kind</label><select id="scope_kind" name="scope_kind">
+    <option value="">any</option>
+    {{range $d.ScopeKinds}}<option value="{{.}}"{{if eq (print .) $d.ScopeKind}} selected{{end}}>{{scopeWord .}}</option>{{end}}
+  </select></div>
+  <div><label for="kind">Kind</label><select id="kind" name="kind">
+    <option value="">any</option>
+    {{range $d.Relations}}<option value="{{.}}"{{if eq (print .) $d.Kind}} selected{{end}}>{{relation .}}</option>{{end}}
+  </select></div>
+  <div><label for="person">Holder</label><select id="person" name="person">
+    <option value="">anyone</option>
+    {{$held := false}}{{range $d.Holders}}<option value="{{.Person}}"{{if eq .Person $d.Person}}{{$held = true}} selected{{end}}>{{who .}}</option>{{end}}
+    {{if and $d.Person (not $held)}}<option value="{{$d.Person}}" selected>{{$d.Person}}</option>{{end}}
+  </select></div>
+  <div><label class="check"><input type="checkbox" name="claims" value="1"{{if $d.Claims}} checked{{end}}> only claims</label></div>
+  <div class="actions"><button type="submit">Filter</button> <a href="/responsibilities">Clear</a></div>
+</form>
+{{if $d.Session}}<p class="meta">Of one session: <a href="/sessions/{{$d.Session}}">open it</a>.</p>{{end}}
+{{if $d.Rows}}
+{{template "responsibility-table" $d.Rows}}
+{{if $d.MorePins}}<p class="meta">Older pinned messages are not shown.</p>{{end}}
+{{else}}
+<p class="empty">{{if $d.Filtered}}No responsibilities match.{{else}}No responsibilities.{{end}}</p>
+{{end}}
+{{if or $d.First $d.Next}}<nav class="pager" aria-label="Responsibility pages">{{with $d.First}}<a href="{{.}}">First responsibilities</a>{{end}}{{with $d.Next}}<a href="{{.}}">More responsibilities</a>{{end}}</nav>{{end}}
+{{end}}
+{{end}}
+
+{{/* Responsibilities as a table; on narrow screens each row becomes a card. */}}
+{{define "responsibility-table"}}
+<table class="list cards">
+  <thead><tr><th scope="col">Scope</th><th scope="col">Holder</th><th scope="col">Kind</th><th scope="col">Origin</th><th scope="col">Term</th><th scope="col">State</th></tr></thead>
+  <tbody>
+  {{range .}}
+  <tr data-scope="{{.Ref}}">
+    <td data-label="Scope"><a href="/responsibilities?scope={{.Ref}}"><code>{{.Scope.Ref .Scope.Repo}}</code></a> <span class="meta">{{scopeWord .Scope.Kind}}{{if ne (print .Scope.Kind) "repo"}}{{with .Scope.Repo}} in {{.}}{{end}}{{end}}</span></td>
+    <td data-label="Holder" data-session="{{.Holder.SessionID}}">{{if .State}}<a href="/sessions/{{.Holder.SessionID}}">{{template "author" .Holder}}</a>{{else}}{{template "author" .Holder}}{{end}}</td>
+    <td data-label="Kind">{{relation .Kind}}</td>
+    <td data-label="Origin">{{.Origin}}</td>
+    <td data-label="Term">{{if .WhileSession}}while the session runs{{else if .UntilSubjectEnds}}until the {{scopeWord .Scope.Kind}} ends, at the latest {{template "at" .ExpiresAt}}{{else}}until {{template "at" .ExpiresAt}}{{end}}</td>
+    <td data-label="State">{{if .State}}<span class="holder-state"><span class="dot dot-{{.State}}" aria-hidden="true">●</span> {{state .State}}</span>{{with .AwaySince}} since {{template "at" .}}{{end}}{{else if .Stopped}}stopped{{else if .AwaySince}}away since {{template "at" .AwaySince}}{{else}}<span class="meta">not shown</span>{{end}}</td>
+  </tr>
+  {{with .Pins}}<tr class="pins"><td colspan="6">{{template "pin-list" .}}</td></tr>{{end}}
+  {{end}}
+  </tbody>
+</table>
+{{end}}
+
+{{/* Pinned notes and warnings, each linking to its message. */}}
+{{define "pin-list"}}
+<ul>
+{{range .}}
+  <li class="kind-{{.Kind}}"><span class="badge"><span class="glyph" aria-hidden="true">{{glyph .Kind}}</span><span class="kind">{{kindLabel .Kind}}</span></span>
+    <a href="{{.Link}}">{{.Text}}</a>
+    <span class="meta">{{who .Author}} in {{room .Room.Kind .Room.Key}}{{with .Scope}} · about <code>{{.Ref .Repo}}</code>{{end}} · {{template "ago" .CreatedAt}}</span></li>
+{{end}}
+</ul>
+{{end}}

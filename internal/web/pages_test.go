@@ -334,7 +334,7 @@ func TestNarrowScreensAndHeadings(t *testing.T) {
 	css, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	for _, want := range []string{".room, .room.with-thread { grid-template-columns: minmax(0, 1fr); }", ".room.with-thread .side { order: -1; }",
-		".list.sessions tr", `content: attr(data-label) ": "`} {
+		".list.cards tr", `content: attr(data-label) ": "`} {
 		if !strings.Contains(string(css), want) {
 			t.Errorf("style.css lacks %q", want)
 		}

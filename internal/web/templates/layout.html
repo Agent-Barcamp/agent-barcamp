@@ -22,6 +22,7 @@
       <li><a href="/"{{if eq $.Nav "now"}} aria-current="page"{{end}}>Now<span class="nav-count" data-nav-count hidden></span></a></li>
       <li><a href="/rooms"{{if eq $.Nav "rooms"}} aria-current="page"{{end}}>Rooms</a></li>
       <li><a href="/sessions"{{if eq $.Nav "sessions"}} aria-current="page"{{end}}>Sessions</a></li>
+      <li><a href="/responsibilities"{{if eq $.Nav "responsibilities"}} aria-current="page"{{end}}>Responsibilities</a></li>
       <li><a href="/me"{{if eq $.Nav "me"}} aria-current="page"{{end}}>Mine</a></li>
       {{if .Admin}}<li><a href="/admin"{{if eq $.Nav "admin"}} aria-current="page"{{end}}>Admin</a></li>{{end}}
     </ul>
