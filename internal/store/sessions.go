@@ -249,9 +249,14 @@ func updateSession(ctx context.Context, tx pgx.Tx, before Session, upd SessionUp
 	if upd.Repo != nil {
 		repo = *upd.Repo
 	}
+	// a heartbeat revives a session the server stopped for its silence, and
+	// no other ended one. The row decides, as an end may commit meanwhile
 	_, err = tx.Exec(ctx, `UPDATE sessions SET
-			state = COALESCE($2, state),
-			ended_at = CASE WHEN $2 = 'ended' THEN COALESCE(ended_at, now()) ELSE ended_at END,
+			state = CASE WHEN $2 = 'ended' OR ended_at IS NULL OR ended_at = silent_end
+				THEN COALESCE($2, state) ELSE state END,
+			ended_at = CASE WHEN $2 = 'ended' THEN COALESCE(ended_at, now())
+				WHEN $2 IS NOT NULL AND ended_at = silent_end THEN NULL ELSE ended_at END,
+			silent_end = CASE WHEN $2 IS NULL THEN silent_end END,
 			private = $3,
 			attributes = $4,
 			repo = $5,
@@ -277,6 +282,11 @@ func updateSession(ctx context.Context, tx pgx.Tx, before Session, upd SessionUp
 func (s *Store) UpdateSession(ctx context.Context, id string, upd SessionUpdate) (Session, error) {
 	var out Session
 	err := s.tx(ctx, func(tx pgx.Tx) error {
+		// locked, so that before is what the update changes: an end or a
+		// silent stop cannot slip in between
+		if _, err := tx.Exec(ctx, `SELECT FROM sessions WHERE id = $1 FOR NO KEY UPDATE`, id); err != nil {
+			return err
+		}
 		before, err := getSession(ctx, tx, id)
 		if err != nil {
 			return err
@@ -296,6 +306,55 @@ func (s *Store) UpdateSession(ctx context.Context, id string, upd SessionUpdate)
 func (s *Store) EndSession(ctx context.Context, id string) (Session, error) {
 	ended := api.StateEnded
 	return s.UpdateSession(ctx, id, SessionUpdate{State: &ended})
+}
+
+// silentBatch bounds the sessions one transaction stops, so that a backlog
+// does not hold the event lock for long.
+const silentBatch = 100
+
+// EndSilentSessions stops the sessions not heard from for silence, as of
+// when they were last heard from. Unlike an end by its helper, a session
+// keeps what lasts while it runs, hidden until a heartbeat or a resume
+// revives it.
+func (s *Store) EndSilentSessions(ctx context.Context, silence time.Duration) error {
+	for {
+		var ids []string
+		err := s.tx(ctx, func(tx pgx.Tx) error {
+			rows, err := tx.Query(ctx, `UPDATE sessions SET state = 'ended', ended_at = last_seen_at, silent_end = last_seen_at
+				WHERE id IN (SELECT id FROM sessions WHERE ended_at IS NULL AND last_seen_at < now() - $1::interval
+					LIMIT $2 FOR NO KEY UPDATE SKIP LOCKED)
+				RETURNING id`, silence, silentBatch)
+			if err != nil {
+				return err
+			}
+			if ids, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+				return err
+			}
+			// only those who share a room with a session hear of its end
+			rows, err = tx.Query(ctx, `SELECT `+sessionColumns+sessionFrom+` WHERE s.id = ANY($1::uuid[])
+				AND EXISTS (SELECT 1 FROM memberships mine
+					JOIN memberships theirs ON theirs.room_id = mine.room_id AND theirs.session_id <> mine.session_id
+					JOIN sessions o ON o.id = theirs.session_id
+					WHERE mine.session_id = s.id AND o.ended_at IS NULL AND o.last_seen_at >= now() - $2::interval)`,
+				ids, silence)
+			if err != nil {
+				return err
+			}
+			heard, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Session, error) { return scanSession(r) })
+			if err != nil {
+				return err
+			}
+			for _, sess := range heard {
+				if err := s.presenceEvent(ctx, tx, sess); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err != nil || len(ids) < silentBatch {
+			return err
+		}
+	}
 }
 
 // presenceEvent records the session's presence. The event reaches the

@@ -40,7 +40,7 @@ const responsibilitySelect = `SELECT r.id, r.scope_kind, r.scope_repo, r.scope_k
 // activeSQL holds the responsibilities that count: those within their term,
 // of people with chat on, and, for those that last while the session runs,
 // of sessions that did not end. A silent session is away, not ended: its
-// claims stand.
+// claims stand, until the server stops it (EndSilentSessions).
 const activeSQL = `r.expires_at > now()
 	AND (NOT r.while_session OR s.ended_at IS NULL)
 	AND NOT EXISTS (SELECT 1 FROM preferences p WHERE p.person = s.person AND NOT p.chat)`
@@ -290,11 +290,13 @@ func (s *Store) SubjectChecked(ctx context.Context, sc api.Scope, ended bool) er
 
 // PruneResponsibilities deletes responsibilities past their term, those
 // whose session ended and took them along, and the records of what was told
-// about items that are gone.
+// about items that are gone. A session stopped for its silence may come
+// back, so it takes nothing along.
 func (s *Store) PruneResponsibilities(ctx context.Context) error {
 	for _, q := range []string{
 		`DELETE FROM responsibilities r WHERE r.expires_at <= now() OR (r.while_session
-			AND EXISTS (SELECT 1 FROM sessions s WHERE s.id = r.session_id AND s.ended_at IS NOT NULL))`,
+			AND EXISTS (SELECT 1 FROM sessions s WHERE s.id = r.session_id AND s.ended_at IS NOT NULL
+				AND s.ended_at IS DISTINCT FROM s.silent_end))`,
 		`DELETE FROM scope_seen v WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = v.item_id)
 			AND NOT EXISTS (SELECT 1 FROM responsibilities r WHERE r.id = v.item_id)`,
 	} {
