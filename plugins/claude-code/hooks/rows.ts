@@ -189,6 +189,18 @@ export function markColor(mark: Row['mark']): string {
 const BASE = /^https?:\/\/[A-Za-z0-9.-]+(:\d+)?(\/[A-Za-z0-9._~/-]*)?$/
 const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 
+/** `path` in the web UI of `server`, made of ids only; undefined where the server or an id is off. */
+function webURL(server: string | undefined, ids: readonly string[], path: string): string | undefined {
+  const base = (server ?? '').replace(/\/+$/, '')
+  return BASE.test(base) && ids.every(id => ID.test(id)) ? `${base}${path}` : undefined
+}
+
+/** The session's transcript in the web UI, where its parts are deleted. */
+export function sessionURL(server: string | undefined, sessionId: string | undefined): string | undefined {
+  const id = sessionId ?? ''
+  return webURL(server, [id], `/sessions/${id}#transcript`)
+}
+
 /**
  * The message's thread in the web UI, at the message: made of the server the
  * helper is enrolled with and ids only, or undefined where either is off.
@@ -197,8 +209,6 @@ export function threadURL(
   server: string | undefined,
   message: { id: string; room_id: string; thread_id?: string },
 ): string | undefined {
-  const base = (server ?? '').replace(/\/+$/, '')
   const thread = message.thread_id || message.id
-  if (!BASE.test(base) || ![message.id, message.room_id, thread].every(id => ID.test(id))) return undefined
-  return `${base}/rooms/${message.room_id}?thread=${thread}#m-${message.id}`
+  return webURL(server, [message.id, message.room_id, thread], `/rooms/${message.room_id}?thread=${thread}#m-${message.id}`)
 }

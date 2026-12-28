@@ -271,6 +271,8 @@ export type PaneData = {
   exchanges: Exchange[]
   conversation: string
   turns: Turn[]
+  /** Whether Memory shows the older parts too, where no web UI link leads to them. */
+  allParts: boolean
   hits: SearchHit[]
   /** The last search, so the field keeps it. */
   query: string

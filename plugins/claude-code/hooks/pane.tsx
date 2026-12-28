@@ -7,6 +7,7 @@ import type {
   InboxItem,
   Message,
   MessageKind,
+  PaneData,
   SearchHit,
   Seat,
   Section,
@@ -60,6 +61,7 @@ import {
   statusSegments,
   THEME,
 } from './format'
+import { sessionURL } from './rows'
 import { getInbox, getPane, getSelected, getSnapshot, getThread, updatePane } from './session'
 
 /** The sections a key jumps to, in the order the pane shows them. */
@@ -133,7 +135,7 @@ export async function drawPane($: EngineInterface, e: RenderInput) {
           {conversations($, e, data.exchanges, data.conversation, now)}
           {aroundTheFire($, e, data.seats, data.stopped, mine, data.exchanges, now)}
           {await rooms($, e, current, data.messages, now)}
-          {memory($, e, current, data.turns, now, inbox)}
+          {memory($, e, current, data, now, inbox)}
           {searchSection($, e, data.query, data.hits)}
         </Box>
       )}
@@ -376,8 +378,11 @@ const TURN_LABEL: Record<Turn['state'], string> = {
   quarantined: 'held for review',
 }
 
-function memory($: EngineInterface, e: RenderInput, current: Snapshot, turns: Turn[], now: number, inbox: InboxItem[]) {
-  const { Box, Text, Button } = $.ui.resolve(e)
+/** How many of the newest parts Memory lists whatever their state. */
+const PARTS_SHOWN = 3
+
+function memory($: EngineInterface, e: RenderInput, current: Snapshot, data: PaneData, now: number, inbox: InboxItem[]) {
+  const { Box, Text, Button, Link } = $.ui.resolve(e)
   const state = current.status?.memory?.state ?? 'off'
   if (state === 'off') {
     return (
@@ -391,14 +396,21 @@ function memory($: EngineInterface, e: RenderInput, current: Snapshot, turns: Tu
   const mine = current.status?.session_id ?? ''
   const rules = (seq: number) =>
     inbox.find(item => item.type === 'held_turn' && item.session_id === mine && item.turn_seq === seq)?.rules ?? []
+  const newest = [...data.turns].sort((a, b) => b.turn_seq - a.turn_seq)
+  // the web UI knows uploaded parts only, so any other stays listed however old
+  const listed = newest.filter((turn, i) => i < PARTS_SHOWN || turn.state !== 'uploaded')
+  const older = newest.length - listed.length
+  const olderText = `${older} older ${older === 1 ? 'part' : 'parts'}`
+  const web = sessionURL(current.status?.server, mine)
+  const shown = web === undefined && data.allParts ? newest : listed
   return (
     <Box flexDirection="column">
       {heading($, e, 'memory', 'Memory')}
       {state === 'private' && (
         <Text dimColor>This session is private: nothing more of it is captured. /barcamp private off resumes.</Text>
       )}
-      {turns.length === 0 && <Text dimColor>Nothing of this session is captured yet.</Text>}
-      {turns.map(turn => (
+      {data.turns.length === 0 && <Text dimColor>Nothing of this session is captured yet.</Text>}
+      {shown.map(turn => (
         <Box flexDirection="row" gap={1}>
           <Text>
             {`part ${turn.turn_seq} `}
@@ -423,6 +435,20 @@ function memory($: EngineInterface, e: RenderInput, current: Snapshot, turns: Tu
           <Button key={`delete-${turn.turn_seq}`} label="delete" onPress={() => deleteTurn($, turn.turn_seq)} />
         </Box>
       ))}
+      {older > 0 && web !== undefined && (
+        <Text dimColor>
+          {`${olderText} · `}
+          <Link href={web}>manage in web UI ↗</Link>
+        </Text>
+      )}
+      {older > 0 && web === undefined && (
+        <Button
+          key="older-parts"
+          plain
+          label={`${olderText} · ${data.allParts ? 'hide' : 'show'}`}
+          onPress={() => updatePane($, { allParts: !data.allParts })}
+        />
+      )}
       <Box flexDirection="row" gap={1}>
         <Button key="delete-since" label="Delete since…" onPress={() => deleteSince($)} />
         <Button key="delete-session" label="Delete this session" onPress={() => deleteSession($)} />

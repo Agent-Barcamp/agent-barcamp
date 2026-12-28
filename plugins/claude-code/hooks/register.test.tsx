@@ -537,6 +537,55 @@ test('deleting a turn asks first, and a cancel deletes nothing', async ($, on) =
   await ui.unmount()
 })
 
+const SESSION = '44444444-4444-4444-8444-444444444444'
+
+/** Eight parts: the newest three, and older ones of every state, oldest first as the helper lists them. */
+const PARTS: Turn[] = (['uploaded', 'quarantined', 'failed', 'held', 'uploaded', 'uploaded', 'uploaded', 'pending'] as const).map(
+  (state, i) => ({ turn_seq: i + 1, state, at: '2026-12-10T13:50:00Z' }),
+)
+
+function partRoutes(server: string | undefined): Route[] {
+  return [
+    { method: 'GET', path: '/v1/status', body: { ...status({ state: 'ok' }), server, session_id: SESSION } },
+    { method: 'GET', path: '/v1/turns/harness-1', body: PARTS },
+  ]
+}
+
+/** The part numbers Memory lists, in the order drawn. */
+async function partsListed(ui: { findAll: (q: { type: 'Text'; text: RegExp }) => Promise<{ text: string }[]> }): Promise<number[]> {
+  return (await ui.findAll({ type: 'Text', text: /^part \d/ })).map(one => Number(one.text.split(' ')[1]))
+}
+
+test('memory lists the three newest parts, those that need the person, and links the rest', async ($, on) => {
+  world(on, partRoutes('https://barcamp.example/'))
+
+  await $.command.run({ ...TYPED, args: 'memory' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  // newest first; 4 is kept back, 3 failed, 2 is held for review
+  expect(await partsListed(ui)).toEqual([8, 7, 6, 4, 3, 2])
+  expect((await ui.find({ type: 'Text', text: /older part/ }))?.text).toMatch(/^2 older parts · .*manage in web UI ↗$/)
+  expect((await ui.find({ type: 'Link' }))?.props.href).toBe(`https://barcamp.example/sessions/${SESSION}#transcript`)
+  expect(await ui.find({ type: 'Button', key: 'delete-since' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'delete-session' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('without a web UI the older parts are counted, and shown on request', async ($, on) => {
+  world(on, partRoutes(undefined))
+
+  await $.command.run({ ...TYPED, args: 'memory' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await partsListed(ui)).toEqual([8, 7, 6, 4, 3, 2])
+  expect(await ui.find({ type: 'Link' })).toBeUndefined()
+  expect((await ui.find({ type: 'Button', key: 'older-parts' }))?.props.label).toBe('2 older parts · show')
+  await ui.press({ key: 'older-parts' })
+  expect(await partsListed(ui)).toEqual([8, 7, 6, 5, 4, 3, 2, 1])
+  expect(await ui.find({ type: 'Button', key: 'delete-1' })).toBeDefined()
+  await ui.press({ key: 'older-parts' })
+  expect(await partsListed(ui)).toEqual([8, 7, 6, 4, 3, 2])
+  await ui.unmount()
+})
+
 test('/barcamp private and join go to the helper', async ($, on) => {
   const routes: Route[] = [
     { method: 'GET', path: '/v1/status', body: status({ state: 'ok' }) },
