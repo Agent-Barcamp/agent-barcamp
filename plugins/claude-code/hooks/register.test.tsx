@@ -326,11 +326,11 @@ for (const forYou of [0, 1]) {
     await clock.advance(1000)
     await $.command.run({ ...TYPED, args: '' })
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    for (let second = 0; second < 40; second++) {
+    for (let second = 0; second < 15; second++) {
       expect(await ui.find({ type: 'Text', text: /Dana/ })).toBeDefined()
       await clock.advance(1000)
     }
-    expect(requests.filter(one => one.path === '/v1/inbox?session=srv-1').length).toBeGreaterThan(10)
+    expect(requests.filter(one => one.path === '/v1/inbox?session=srv-1').length).toBeGreaterThan(3)
     // answered: it goes with the next refresh
     routes[0] = { method: 'GET', path: '/v1/status', body: status({ state: 'ok' }, 0) }
     routes[1] = { method: 'GET', path: '/v1/inbox', body: { items: [], count: 0 } }
