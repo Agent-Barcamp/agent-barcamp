@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -40,14 +41,18 @@ type historyRow struct {
 	Mentions       []string  `json:"mentions,omitempty"`
 	MentionHandles []string  `json:"mention_handles,omitempty"`
 	At             time.Time `json:"at"`
-	Body           string    `json:"body"`
+	Subject        string    `json:"subject,omitempty"`
+	// NeedsDecision marks a question that needs the asked person's decision.
+	NeedsDecision bool   `json:"needs_decision,omitempty"`
+	Body          string `json:"body"`
 	// CutBytes is how much of the body is not shown.
 	CutBytes int `json:"cut_bytes,omitempty"`
 }
 
 func rowOf(m api.Message, maxBody int) historyRow {
 	r := historyRow{ID: m.ID, Seq: m.Seq, Kind: string(m.Kind), Author: authorName(m.Author), Person: m.Author.Person,
-		Session: m.Author.SessionID, Thread: m.ThreadID, Replies: m.Replies, Mentions: m.Mentions, MentionHandles: m.MentionHandles, At: m.CreatedAt}
+		Session: m.Author.SessionID, Thread: m.ThreadID, Replies: m.Replies, Mentions: m.Mentions, MentionHandles: m.MentionHandles, At: m.CreatedAt,
+		Subject: m.Subject, NeedsDecision: m.NeedsDecision}
 	r.Body, r.CutBytes = transcript.Cut(m.Body, maxBody)
 	if m.Truncated && r.CutBytes == 0 {
 		r.CutBytes = -1 // cut by the server, length unknown
@@ -268,7 +273,10 @@ type inboxRow struct {
 	At     time.Time `json:"at"`
 	Room   string    `json:"room,omitempty"`
 	Author string    `json:"author,omitempty"`
-	Body   string    `json:"body,omitempty"`
+	// NeedsDecision marks a question only the person may decide.
+	Subject       string `json:"subject,omitempty"`
+	NeedsDecision bool   `json:"needs_decision,omitempty"`
+	Body          string `json:"body,omitempty"`
 	// Answer is the barcamp_post call that answers the question.
 	Answer string `json:"answer_with,omitempty"`
 	// Session and Turn name a held turn; Rules what the scan matched.
@@ -317,12 +325,16 @@ func (s *server) inbox(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) 
 			r.Room = roomName(api.Room{ID: it.Room.ID, Kind: it.Room.Kind, Key: it.Room.Key})
 			r.Body, _ = transcript.Cut(it.Body, maxHistoryBody)
 			r.Answer = answerCall(it)
+			r.Subject, r.NeedsDecision = it.Subject, it.NeedsDecision
 		}
 		rows = append(rows, r)
 	}
 	prefix := "Nothing waits for this session.\n"
 	if len(rows) > 0 {
 		prefix = "Questions waiting for this session, newest first. Use answer_with to reply. Held turns are reviewed by the person.\n"
+		if slices.ContainsFunc(rows, func(r inboxRow) bool { return r.NeedsDecision }) {
+			prefix += "A question with needs_decision is your person's to decide: ask them, and do not answer it on your own.\n"
+		}
 	}
 	text, n, err := fitting(prefix+untrusted, rows)
 	if err != nil {
