@@ -1338,31 +1338,75 @@ test('reads shrink to a line, housekeeping is not drawn, and failures and runnin
   }
 })
 
-test('a folded group draws its posts as rows and its reads as lines', async ($, on) => {
-  world(on, rowRoutes({ ...FULL, author: { person: 'p1', session_id: 'srv-1' }, delivery: undefined }))
-  const call = (tool: string, input: unknown, output?: unknown) => {
-    const { tool_use_id, ...props } = toolRow(tool, input, { output }).props
-    return { ...props, tool_use_id: `${tool_use_id}-${tool}` }
-  }
-  const ui = await $.ui.mount({
+/** A call as a ToolGroup lists it, under an id of its own. */
+function groupCall(tool: string, input: unknown, more: Parameters<typeof toolRow>[2] = {}) {
+  const { tool_use_id, ...props } = toolRow(tool, input, more).props
+  return { ...props, tool_use_id: `${tool_use_id}-${tool}` }
+}
+
+function groupRow(calls: ReturnType<typeof groupCall>[], more: { isActive?: boolean; isExpanded?: boolean; isCallsOnly?: boolean } = {}) {
+  return {
     plugin: 'agent-barcamp', surface: 'terminal', component: 'ToolGroup', requestId: 'group-1',
-    props: {
-      calls: [
-        // Claude Code loads the tools of an MCP server through a call of its own
-        { ...call('who', { query: 'select:barcamp_who' }), tool: 'ToolSearch' },
-        call('who', { scope: 'ci/pipeline/' }),
-        call('responsibility', { action: 'declare', scopes: ['ci/pipeline/', '!463'] }),
-        call('post', { kind: 'question', room: '#acme/api', body: 'x' }, JSON.stringify({ message_id: ID })),
-      ],
-      isActive: false, isExpanded: false, isCallsOnly: true,
-    },
-  } as const)
+    props: { calls, isActive: false, isExpanded: false, isCallsOnly: true, ...more },
+  } as const
+}
+
+const OWN_POST: MessageLookup = { ...FULL, author: { person: 'p1', session_id: 'srv-1' }, delivery: undefined }
+const POST_INPUT = { kind: 'question', room: '#acme/api', body: 'x' }
+const POSTED = { output: JSON.stringify({ message_id: ID }) }
+
+test('a folded group draws its posts as rows and its reads as lines', async ($, on) => {
+  world(on, rowRoutes(OWN_POST))
+  const ui = await $.ui.mount(groupRow([
+    // Claude Code loads the tools of an MCP server through a call of its own
+    { ...groupCall('who', { query: 'select:barcamp_who' }), tool: 'ToolSearch' },
+    groupCall('who', { scope: 'ci/pipeline/' }),
+    groupCall('responsibility', { action: 'declare', scopes: ['ci/pipeline/', '!463'] }),
+    groupCall('post', POST_INPUT, POSTED),
+  ]))
   expect(await ui.keepsBeneath()).toBe(false)
   const drawn = (await ui.findAll({ type: 'Text' })).map(one => one.text).join('\n')
   expect(drawn).toContain('▲ barcamp · asked who is responsible for ci/pipeline/')
   expect(drawn).toContain('▲ barcamp · declared: claims ci/pipeline/, !463')
   expect(drawn).toContain('Subject   Changing the 429 handling in acme/api?')
   await ui.unmount()
+})
+
+const SHELL = { ...groupCall('who', { command: 'ls' }), tool: 'Bash', tool_use_id: 'call-1-bash' }
+
+test('a group of a post and other calls draws the post’s row above Claude Code’s summary', async ($, on) => {
+  world(on, rowRoutes(OWN_POST))
+  // an errored or still running other call changes nothing for the post
+  for (const [other, more] of [
+    [SHELL, {}],
+    [{ ...SHELL, isErrored: true }, { isCallsOnly: false }],
+    [{ ...SHELL, isRunning: true }, { isActive: true }],
+  ] as const) {
+    const ui = await $.ui.mount(groupRow([groupCall('history', { room: '#acme/api' }), groupCall('post', POST_INPUT, POSTED), other], more))
+    expect(await ui.keepsBeneath()).toBe(true)
+    const drawn = (await ui.findAll({ type: 'Text' })).map(one => one.text).join('\n')
+    expect(drawn.match(/Subject   Changing the 429 handling/g)?.length).toBe(1)
+    // reads stay folded into the summary
+    expect(drawn).not.toContain('read the history')
+    await ui.unmount()
+  }
+})
+
+test('a group leaves a post to Claude Code while it is expanded, running or failed', async ($, on) => {
+  world(on, rowRoutes(OWN_POST))
+  for (const [post, more] of [
+    [groupCall('post', POST_INPUT, POSTED), { isExpanded: true }],
+    [groupCall('post', POST_INPUT, { isRunning: true }), { isActive: true }],
+    [groupCall('post', POST_INPUT, { isErrored: true, output: 'refused' }), { isCallsOnly: false }],
+    [groupCall('post', POST_INPUT, { isInterrupted: true }), { isCallsOnly: false }],
+  ] as const) {
+    for (const calls of [[post], [post, SHELL]]) {
+      const ui = await $.ui.mount(groupRow(calls, more))
+      expect(await ui.keepsBeneath()).toBe(true)
+      expect(await ui.find({ type: 'Text', text: /barcamp/ })).toBeUndefined()
+      await ui.unmount()
+    }
+  }
 })
 
 test('/rename to more than a subtitle holds is refused while sessions show what they work on', async ($, on) => {

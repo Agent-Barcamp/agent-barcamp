@@ -315,16 +315,28 @@ export function drawToolResult($: EngineInterface, e: RenderInput<'ToolResult'>,
 
 /**
  * A folded run of nothing but Barcamp calls draws as their own rows and lines;
- * the call that loads the tools (ToolSearch) is left out.
+ * the call that loads the tools (ToolSearch) is left out. Any other run keeps
+ * Claude Code's summary, under the rows of the posts in it. An expanded group
+ * draws each call as a row of its own (drawTool).
  */
 export async function drawToolGroup($: EngineInterface, e: RenderInput<'ToolGroup'>, next: () => Promise<RenderElement>) {
+  if (e.props.isExpanded) return next()
   const calls = e.props.calls.filter(call => call.tool !== 'ToolSearch')
-  const isOurs = calls.length > 0 && calls.every(call => {
-    const tool = barcampTool(call.tool)
-    return tool !== undefined && !call.isRunning && !call.isErrored && !call.isInterrupted
-  })
-  if (e.props.isExpanded || e.props.isCallsOnly === false || !isOurs) return next()
+  const done = calls.filter(call => !call.isRunning && !call.isErrored && !call.isInterrupted)
+  const isOurs =
+    e.props.isCallsOnly !== false &&
+    calls.length > 0 &&
+    done.length === calls.length &&
+    calls.every(call => barcampTool(call.tool) !== undefined)
+  const shown = isOurs ? done : done.filter(call => barcampTool(call.tool) === 'post')
+  const drawn = await Promise.all(shown.map(call => drawCall($, e, barcampTool(call.tool) ?? '', call)))
+  const rows = drawn.filter(one => one !== undefined)
+  if (!isOurs && rows.length === 0) return next()
   const { Box } = $.ui.resolve(e)
-  const drawn = await Promise.all(calls.map(call => drawCall($, e, barcampTool(call.tool) ?? '', call)))
-  return <Box flexDirection="column">{drawn.filter(one => one !== undefined)}</Box>
+  return (
+    <Box flexDirection="column">
+      {rows}
+      {isOurs ? undefined : await next()}
+    </Box>
+  )
 }
