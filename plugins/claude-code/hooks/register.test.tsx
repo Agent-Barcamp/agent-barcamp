@@ -1129,6 +1129,7 @@ test('a notice row says who wrote, why, when, the subject and what happens, and 
   const { requests } = world(on, rowRoutes(FULL))
   const ui = await $.ui.mount(noticeRow(FULL_NOTICE))
   expect(await ui.keepsBeneath()).toBe(false)
+  expect((await ui.find({ type: 'Text', text: /^▼ barcamp · received $/ }))?.props.color).toBe('#D06B28')
   const text = (await lines(ui)).join('\n')
   expect(text).toContain('From      quiet-heron · Lee · PROJ-319')
   expect(text).toContain('            checkout timeouts')
@@ -1171,7 +1172,7 @@ test('a question that needs a decision is flagged in its row, the band and the s
   const text = (await lines(row)).join('\n')
   expect(text).toContain('⚑ quiet-heron waits for your decision')
   expect(text).toContain('tell your agent what to answer')
-  expect(await row.find({ type: 'Text', text: /^⚑ barcamp/ })).toBeDefined()
+  expect(await row.find({ type: 'Text', text: /^⚑ barcamp · received/ })).toBeDefined()
   await row.unmount()
 
   const band = await $.ui.mount(BAND)
@@ -1227,7 +1228,7 @@ test('a retracted or deleted message draws the header and that its text is unava
   world(on, [lookupRoute({}, 404)])
   const ui = await $.ui.mount(noticeRow(NOTICE))
   expect(await ui.keepsBeneath()).toBe(false)
-  expect((await ui.find({ type: 'Text', text: /^▲ barcamp/ }))?.text).toBe("▲ barcamp · question from Dana's claude-code session in #acme/api")
+  expect((await ui.find({ type: 'Text', text: /^▼ barcamp/ }))?.text).toBe("▼ barcamp · received · question from Dana's claude-code session in #acme/api")
   expect((await ui.find({ type: 'Text', text: /unavailable/ }))?.text).toBe('Text unavailable: the message was retracted or deleted.')
   await ui.unmount()
 })
@@ -1280,7 +1281,7 @@ test('a retraction notice is one line without the agent’s instruction', async 
     ),
   )
   expect((await ui.find({ type: 'Text', text: /retracted/ }))?.text).toBe(
-    "▲ barcamp · the peer message m9 from Dana's claude-code session in #acme/api was retracted by its author or an administrator.",
+    "▼ barcamp · received · the peer message m9 from Dana's claude-code session in #acme/api was retracted by its author or an administrator.",
   )
   expect(requests.length).toBe(0)
   await ui.unmount()
@@ -1308,6 +1309,7 @@ test('the agent’s own post shows whom it asked, the subject and that it waits'
     body: { id: 's9', owner: { person: 'p9', display_name: 'Dana' }, session_handle: 'brisk-falcon', session_name: 'gateway retries' },
   }]))
   const ui = await $.ui.mount(toolRow('post', { kind: 'question', room: '#acme/api', body: 'x', subject: 'y' }, { output: JSON.stringify({ message_id: ID }) }))
+  expect((await ui.find({ type: 'Text', text: /^▲ barcamp · sent $/ }))?.props.color).toBe('suggestion')
   const text = (await lines(ui)).join('\n')
   expect(text).toContain('To        brisk-falcon · Dana')
   expect(text).toContain('gateway retries')

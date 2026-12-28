@@ -31,7 +31,8 @@ const MAX_PEERS = 3
 /** The origins of the person's own prompts, which are never notices. */
 const PERSON = new Set(['composer', 'bridge', 'sdk'])
 
-const BRAND: Segment = { text: '▲ barcamp', color: 'brand' }
+/** The start of a header line about a message that arrived. */
+const BRAND: Segment = { text: '▼ barcamp', color: 'brand' }
 
 /** A fetched message; `at` is when, `server` the web UI its links lead to. */
 type Fetched = {
@@ -112,7 +113,7 @@ function drawRow($: EngineInterface, e: RenderInput<'UserMessage'> | RenderInput
   const { Box, Text, Link } = $.ui.resolve(e)
   const width = Math.max(40, (e.viewport?.columns ?? 80) - 4)
   const color = markColor(row.mark)
-  const title = `${row.mark} barcamp `
+  const title = `${row.mark} barcamp · ${row.direction} `
   const line = (one: Row['fields'][number]) => (
     <Text color={one.attention ? THEME.attention : undefined}>
       <Text color={THEME.muted}>{`  ${one.label.padEnd(10)}`}</Text>
@@ -139,10 +140,10 @@ function drawRow($: EngineInterface, e: RenderInput<'UserMessage'> | RenderInput
   )
 }
 
-/** The brand in its colour, then the rest of a header line, which may start with the brand itself. */
+/** The brand in its colour, then the rest of a notice's header line, which may start with the brand itself. */
 function headerSegments(rest: string): Segment[] {
   const text = rest.replace(/^▲ barcamp\s*·\s*/, '')
-  return [BRAND, { text: ` · ${text}` }]
+  return [BRAND, { text: ` · received · ${text}` }]
 }
 
 function firstLine(text: string): string {
@@ -293,6 +294,7 @@ async function drawCall(
   const subject = subjectOf({ subject: typeof input.subject === 'string' ? input.subject : '', body: input.body })
   return drawRow($, e, {
     mark: '▲',
+    direction: 'sent',
     fields: [
       { label: 'To', text: to },
       { label: 'Subject', text: subject },

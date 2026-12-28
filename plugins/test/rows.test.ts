@@ -3,7 +3,7 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 
-import { incomingRow, outgoingRow, principalOf, senderLines, stamp, subjectOf, threadURL, whenText } from '../claude-code/hooks/rows.ts'
+import { incomingRow, markColor, outgoingRow, principalOf, senderLines, stamp, subjectOf, threadURL, whenText } from '../claude-code/hooks/rows.ts'
 import type { MessageLookup, Session } from '../claude-code/types/index.d.ts'
 
 const AT = { now: Date.parse('2026-12-10T15:00:00Z'), timeZone: 'UTC' }
@@ -46,6 +46,16 @@ test('a warning, a direct message and a reason this mod does not know', () => {
   assert.ok(text(direct).includes('When|sent 14:20'))
   const scoped = incomingRow({ ...answer, delivery: { reason: 'later' as never, arrived_at: answer.created_at } }, AT)
   assert.ok(text(scoped).includes('Why|answer · #acme/gateway'))
+})
+
+test('the mark points the way a message went, in its own colour; a decision to take is flagged', () => {
+  const title = (row: { mark: Parameters<typeof markColor>[0]; direction: string }) => [row.mark, row.direction, markColor(row.mark)]
+  assert.deepEqual(title(incomingRow(answer, AT)), ['▼', 'received', '#D06B28'])
+  assert.deepEqual(title(outgoingRow(answer, [], AT)), ['▲', 'sent', 'suggestion'])
+  const decision: MessageLookup = { ...answer, kind: 'question', needs_decision: true, decision_pending: true }
+  assert.deepEqual(title(incomingRow(decision, AT)), ['⚑', 'received', 'warning'])
+  // the agent's own question waits for the other side's person, not this one
+  assert.deepEqual(title(outgoingRow(decision, [], AT)), ['▲', 'sent', 'suggestion'])
 })
 
 test('an own post to a room without mentions is to the room', () => {
