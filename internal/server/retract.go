@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -59,24 +60,27 @@ func messageTag(messageID string) string {
 // retractedMarker replaces the redacted text.
 func retractedMarker(messageID string) string { return "[retracted:" + messageID + "]" }
 
-// needles are the forms in which a message's text appears in transcripts,
-// longest first: the normalised text (line endings as \n, surrounding
+// needles are the forms in which a message's texts (body and subject) appear
+// in transcripts, longest first: the normalised text (line endings as \n, surrounding
 // space trimmed), as the helper's frame escapes it, and as a JSON string
 // (a tool call's input). Texts shorter than minRetractedBody give none.
 type needles []string
 
-func newNeedles(body string) needles {
-	norm := strings.TrimSpace(strings.ReplaceAll(body, "\r\n", "\n"))
-	if len(norm) < minRetractedBody {
-		return nil
+func newNeedles(texts ...string) needles {
+	var out needles
+	for _, text := range texts {
+		norm := strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n"))
+		if len(norm) < minRetractedBody {
+			continue
+		}
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		_ = enc.Encode(norm)
+		quoted := strings.TrimSuffix(buf.String(), "\n")
+		out = append(out, norm, strings.ReplaceAll(norm, "peer message>>>", frameEndInBody), quoted[1:len(quoted)-1])
 	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	_ = enc.Encode(norm)
-	quoted := strings.TrimSuffix(buf.String(), "\n")
-	out := needles{norm, strings.ReplaceAll(norm, "peer message>>>", frameEndInBody), quoted[1 : len(quoted)-1]}
-	slices.SortFunc(out, func(a, b string) int { return len(b) - len(a) })
+	slices.SortFunc(out, func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) })
 	return slices.Compact(out)
 }
 
@@ -149,12 +153,12 @@ func (s *Server) redactUpload(ctx context.Context, entries []api.TranscriptEntry
 	if len(ids) == 0 {
 		return nil
 	}
-	deleted, err := s.Store.RetractedBodies(ctx, ids)
+	deleted, err := s.Store.RetractedMessages(ctx, ids)
 	if err != nil {
 		return err
 	}
-	for id, body := range deleted {
-		redactEntries(entries, id, newNeedles(body))
+	for id, texts := range deleted {
+		redactEntries(entries, id, newNeedles(texts...))
 	}
 	return nil
 }
@@ -227,15 +231,15 @@ func (s *Server) retractOnce(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// retractedNeedles reads the text of a message waiting for its retraction
+// retractedNeedles reads the texts of a message waiting for its retraction
 // job and returns the forms to search for; none once the row is gone, when
 // only the frames can still be found.
 func (s *Server) retractedNeedles(ctx context.Context, messageID string) (needles, error) {
-	body, err := s.Store.RetractedBody(ctx, messageID)
+	texts, err := s.Store.RetractedTexts(ctx, messageID)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, nil
 	}
-	return newNeedles(body), err
+	return newNeedles(texts...), err
 }
 
 // redactTranscripts redacts the message from every turn its sessions

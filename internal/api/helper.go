@@ -169,6 +169,9 @@ type Status struct {
 	// can show questions for the person (ForYou - HeldTurns) apart from
 	// turns to review.
 	HeldTurns int `json:"held_turns,omitempty"`
+	// Decisions counts the questions to the session that need the person's
+	// decision (Exchanges.Decisions).
+	Decisions int `json:"decisions,omitempty"`
 	// Preferences are the person's opt-outs as the server last told them
 	// (RegisterSessionResponse.Preferences, GET /api/v1/me/preferences).
 	Preferences *Preferences `json:"preferences,omitempty"`

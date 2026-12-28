@@ -358,6 +358,15 @@ func (a *Agent) forwardTo(w http.ResponseWriter, r *http.Request, path string) {
 		writeError(w, 503, "not_enrolled", errNotEnrolled.Error())
 		return
 	}
+	// the helper's own parameter of GET /v1/messages/{id}: whose delivery to add
+	query := r.URL.Query()
+	hsid := query.Get("harness_session_id")
+	if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/messages/") && hsid != "" {
+		query.Del("harness_session_id")
+		r.URL.RawQuery = query.Encode()
+	} else {
+		hsid = ""
+	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 	if err != nil {
 		writeError(w, 400, "bad_request", err.Error())
@@ -395,6 +404,13 @@ func (a *Agent) forwardTo(w http.ResponseWriter, r *http.Request, path string) {
 	answer := io.Reader(resp.Body)
 	if resp.StatusCode/100 == 2 {
 		switch {
+		case hsid != "":
+			data, err := io.ReadAll(resp.Body)
+			if err != nil {
+				writeError(w, 502, "server_unreachable", err.Error())
+				return
+			}
+			answer = bytes.NewReader(a.withDelivery(data, r.PathValue("id"), hsid))
 		case r.URL.Path == "/v1/rooms/join":
 			data, err := io.ReadAll(resp.Body)
 			if err != nil {

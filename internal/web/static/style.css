@@ -175,6 +175,7 @@ label { display: block; font-size: .9rem; color: var(--muted); }
 }
 .conversation .msg { padding: .45rem .7rem; margin: .4rem 0; }
 .msg .body { margin: .2rem 0; }
+.subject { margin: .2rem 0; font-weight: 600; overflow-wrap: anywhere; }
 .msg header, .turn header, .hit header { display: flex; flex-wrap: wrap; gap: .25rem .75rem; align-items: center; font-size: .9rem; }
 .msg footer, .hit footer { display: flex; gap: 1rem; font-size: .85rem; }
 .msg footer form { display: inline; }

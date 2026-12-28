@@ -154,8 +154,10 @@ type item struct {
 	Marker     string      `json:"marker"`
 	Retraction bool        `json:"retraction,omitempty"`
 	Source     Source      `json:"source"`
-	Attempts   int         `json:"attempts"`
-	NextAt     time.Time   `json:"next_at"`
+	// Reason is why the server delivered the message.
+	Reason   api.DeliveryReason `json:"reason,omitempty"`
+	Attempts int                `json:"attempts"`
+	NextAt   time.Time          `json:"next_at"`
 }
 
 // Journal states. An entry exists from the moment a text is handed to a
@@ -186,6 +188,9 @@ type state struct {
 	Sessions map[string]*Session      `json:"sessions"`
 	Queue    []*item                  `json:"queue"`
 	Journal  map[string]*journalEntry `json:"journal"`
+	// Arrivals records, by delivery key, how and when messages reached
+	// sessions.
+	Arrivals map[string]*api.SessionDelivery `json:"arrivals,omitempty"`
 }
 
 // Agent is the workstation helper.
@@ -278,16 +283,17 @@ func New(cfg Config) (*Agent, error) {
 		log:        log.New(cfg.Log, "agent-barcamp: ", log.LstdFlags),
 		deliverers: deliverers,
 		slow:       map[string]*slowCache{},
-		st:         state{Sessions: map[string]*Session{}, Journal: map[string]*journalEntry{}},
-		rooms:      map[string]api.Room{},
-		authors:    map[string]api.Session{},
-		ctx:        context.Background(),
-		wake:       make(chan struct{}, 1),
-		memWake:    make(chan struct{}, 1),
-		credWake:   make(chan struct{}, 1),
-		beatNow:    make(chan struct{}, 1),
-		inflight:   map[string]bool{},
-		mem:        memory{sessions: map[string]*memSession{}},
+		st: state{Sessions: map[string]*Session{}, Journal: map[string]*journalEntry{},
+			Arrivals: map[string]*api.SessionDelivery{}},
+		rooms:    map[string]api.Room{},
+		authors:  map[string]api.Session{},
+		ctx:      context.Background(),
+		wake:     make(chan struct{}, 1),
+		memWake:  make(chan struct{}, 1),
+		credWake: make(chan struct{}, 1),
+		beatNow:  make(chan struct{}, 1),
+		inflight: map[string]bool{},
+		mem:      memory{sessions: map[string]*memSession{}},
 	}
 	// without its redactor the helper captures nothing, rather than
 	// uploading what local rules should have removed
@@ -334,6 +340,9 @@ func (a *Agent) loadState() {
 	}
 	if st.Journal == nil {
 		st.Journal = map[string]*journalEntry{}
+	}
+	if st.Arrivals == nil {
+		st.Arrivals = map[string]*api.SessionDelivery{}
 	}
 	for _, it := range st.Queue {
 		// an earlier helper queued the whole message; it goes out as a notice
@@ -1179,7 +1188,7 @@ func (a *Agent) handleEvent(ctx context.Context, c *client.Client, ev api.Event)
 			}
 			a.st.Queue = append(a.st.Queue, &item{
 				Key: key, MessageID: ev.Message.ID, HSID: s.HarnessSessionID, ServerID: d.SessionID,
-				Urgency: d.Urgency, Text: WakeNotice(*ev.Message, src), Marker: MessageMarker(ev.Message.ID), Source: src,
+				Urgency: d.Urgency, Reason: d.Reason, Text: WakeNotice(*ev.Message, src), Marker: MessageMarker(ev.Message.ID), Source: src,
 			})
 		}
 		a.kick()
@@ -1300,6 +1309,7 @@ func pushable(d Deliverer, s *Session, it *item) bool {
 
 // claimLocked records that an item is handed over now, before it is.
 func (a *Agent) claimLocked(it *item, transcript string) {
+	a.noteArrivalLocked(it)
 	a.st.Journal[it.Key] = &journalEntry{
 		MessageID: it.MessageID, HSID: it.HSID, ServerID: it.ServerID, State: journalSent, Retraction: it.Retraction,
 		Marker: it.Marker, Transcript: transcript, Offset: transcriptSize(transcript), Source: it.Source, SentAt: time.Now(),
@@ -1348,6 +1358,7 @@ func (a *Agent) deliverReady(ctx context.Context) {
 		if err != nil {
 			// nothing was handed over: release the claim and retry later
 			delete(a.st.Journal, j.it.Key)
+			delete(a.st.Arrivals, j.it.Key)
 			j.it.Attempts++
 			backoff := a.cfg.MinBackoff << min(j.it.Attempts-1, 16)
 			if backoff > a.cfg.MaxBackoff || backoff <= 0 {
@@ -1417,15 +1428,8 @@ func (a *Agent) confirmAndAck(ctx context.Context) {
 	for key, e := range a.st.Journal {
 		switch e.State {
 		case journalSent:
-			found := false
-			if e.Transcript == "" {
-				// nothing to watch: the handover is all the helper can know
-				found = true
-			} else {
-				found, e.Offset = transcriptHas(e.Transcript, e.Offset, e.Marker)
-			}
-			if found {
-				e.State, changed = journalConfirmed, true
+			if a.confirmLocked(key, e) {
+				changed = true
 			} else if time.Since(e.SentAt) > a.cfg.ConfirmWindow {
 				a.log.Printf("delivery %s to %s never showed in the transcript; not sending it again", e.MessageID, e.HSID)
 				e.State, changed = journalInDoubt, true
@@ -1515,6 +1519,7 @@ func (a *Agent) status(hsid string) api.Status {
 	st.SessionID = s.ServerID
 	st.SessionHandle, st.SessionTicket = s.SessionHandle, api.Ticket(s.Attributes)
 	st.Talking, st.Waiting = s.exchanges.Talking, s.exchanges.Waiting
+	st.Decisions = s.exchanges.Decisions
 	if st.Connected && s.SessionHandle != "" && time.Since(s.checkedAt) > 10*time.Second {
 		s.checkedAt = time.Now()
 		go a.refreshExchanges(hsid, s.ServerID)

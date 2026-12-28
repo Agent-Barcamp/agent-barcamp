@@ -13,14 +13,17 @@ import (
 
 // NewMessage is a message to post.
 type NewMessage struct {
-	RoomID      string
-	Author      api.Principal
-	Kind        api.MessageKind
-	Body        string
-	ThreadID    string
-	Mentions    []string
-	ToSessionID string
-	ExpiresAt   time.Time
+	RoomID  string
+	Author  api.Principal
+	Kind    api.MessageKind
+	Body    string
+	Subject string
+	// NeedsDecision marks a question that needs the asked person's decision.
+	NeedsDecision bool
+	ThreadID      string
+	Mentions      []string
+	ToSessionID   string
+	ExpiresAt     time.Time
 	// IdempotencyKey, if set, makes a repeated post by the same person
 	// within 24 hours return the first message.
 	IdempotencyKey string
@@ -36,7 +39,7 @@ type Message struct {
 // attributes of its author's session, which name it, and the number of
 // replies in its thread.
 const messageColumns = `messages.id, messages.seq, messages.room_id, messages.author_person, messages.author_display,
-	messages.author_session, messages.kind, messages.body, messages.thread_id, messages.mentions,
+	messages.author_session, messages.kind, messages.body, messages.subject, messages.needs_decision, messages.thread_id, messages.mentions,
 	messages.to_session_id, messages.created_at, messages.expires_at,
 	COALESCE((SELECT handle FROM session_handles WHERE session_id = messages.author_session), ''),
  (SELECT s.attributes FROM sessions s WHERE s.id = messages.author_session),
@@ -55,7 +58,7 @@ type messageRow struct {
 func (r *messageRow) fields() []any {
 	m := &r.m
 	return []any{&m.ID, &m.Seq, &m.RoomID, &m.Author.Person, &m.Author.DisplayName, &r.authorSession,
-		&m.Kind, &m.Body, &r.thread, &m.Mentions, &r.to, &m.CreatedAt, &m.ExpiresAt, &m.Author.SessionHandle, &r.attrs, &m.MentionHandles, &m.Replies}
+		&m.Kind, &m.Body, &m.Subject, &m.NeedsDecision, &r.thread, &m.Mentions, &r.to, &m.CreatedAt, &m.ExpiresAt, &m.Author.SessionHandle, &r.attrs, &m.MentionHandles, &m.Replies}
 }
 
 // message completes the scanned message.
@@ -128,12 +131,12 @@ func (s *Store) PostMessage(ctx context.Context, n NewMessage, deliver DeliveryF
 
 		out, err = scanMessage(tx.QueryRow(ctx, `INSERT INTO messages
 			(id, room_id, author_person, author_display, author_session, kind, body, thread_id, mentions,
-			 to_session_id, created_at, expires_at, terms_tsv)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now(), $11, to_tsvector('simple', $12))
+			 to_session_id, created_at, expires_at, terms_tsv, subject, needs_decision)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now(), $11, to_tsvector('simple', $12), $13, $14)
 			RETURNING `+messageColumns,
 			id, n.RoomID, n.Author.Person, n.Author.DisplayName, nullable(n.Author.SessionID), string(n.Kind),
 			n.Body, nullable(n.ThreadID), nonNil(n.Mentions), nullable(n.ToSessionID), n.ExpiresAt,
-			textsearch.Terms(n.Body)))
+			searchTerms(n.Subject, n.Body), n.Subject, n.NeedsDecision))
 		if err != nil {
 			return err
 		}
@@ -148,8 +151,8 @@ func (s *Store) PostMessage(ctx context.Context, n NewMessage, deliver DeliveryF
 			return err
 		}
 		for _, d := range deliveries {
-			if _, err := tx.Exec(ctx, `INSERT INTO deliveries (message_id, session_id, urgency, event_seq)
-				VALUES ($1, $2, $3, $4)`, id, d.SessionID, string(d.Urgency), seq); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO deliveries (message_id, session_id, urgency, event_seq, reason)
+				VALUES ($1, $2, $3, $4, $5)`, id, d.SessionID, string(d.Urgency), seq, string(d.Reason)); err != nil {
 				return err
 			}
 		}
@@ -163,6 +166,25 @@ func (s *Store) PostMessage(ctx context.Context, n NewMessage, deliver DeliveryF
 		return m, true, err
 	}
 	return out, false, nil
+}
+
+// searchTerms is what a message's terms_tsv indexes besides its body: the
+// identifiers of both expanded, and the subject's own words, which body_tsv
+// does not hold.
+func searchTerms(subject, body string) string {
+	if subject == "" {
+		return textsearch.Terms(body)
+	}
+	return subject + " " + textsearch.Terms(subject+"\n"+body)
+}
+
+// DecisionPending reports whether a question that needs a decision has no
+// answer from an asked session yet.
+func (s *Store) DecisionPending(ctx context.Context, id string) (bool, error) {
+	var pending bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM messages WHERE messages.id = $1 AND messages.needs_decision
+		AND messages.retracted_at IS NULL AND `+unansweredSQL+`)`, id).Scan(&pending)
+	return pending, err
 }
 
 // PostRetryAfter returns how long a session must wait before it may post

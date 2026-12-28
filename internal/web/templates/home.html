@@ -34,13 +34,14 @@
       {{template "ago" .CreatedAt}}
 
     </header>
+    {{with .Subject}}<p class="subject">{{.}}</p>{{end}}
     <div class="body md">{{markdown .Body}}</div>
-    <p>Ask your session to reply.</p>
+    {{if .NeedsDecision}}<p>This needs your decision. Tell your session what to answer.</p>{{else}}<p>Ask your session to reply.</p>
     <form id="later-{{.ID}}" method="post" action="/inbox/{{.ID}}/dismiss"><button type="submit" class="quiet">Put aside</button>
       <input type="hidden" name="csrf" value="{{$.V.CSRF}}">
       {{with .Room}}<input type="hidden" name="in" value="{{.ID}}">{{end}}
       <input type="hidden" name="thread" value="{{.ThreadID}}">
-    </form>
+    </form>{{end}}
   </article>
   {{else}}
   <article class="card held" id="i-{{.ID}}">
@@ -63,7 +64,7 @@
     {{range .}}{{$it := .}}
       <li>
         <span class="glyph" aria-hidden="true">?</span>
-        <span class="line">{{template "author" .Author}}{{with .Room}} in <a href="/rooms/{{.ID}}?thread={{$it.ThreadID}}">{{if eq .Kind "direct"}}direct messages{{else}}#{{.Key}}{{end}}</a>{{end}}: <span class="excerpt">{{plain .Body}}</span></span>
+        <span class="line">{{template "author" .Author}}{{with .Room}} in <a href="/rooms/{{.ID}}?thread={{$it.ThreadID}}">{{if eq .Kind "direct"}}direct messages{{else}}#{{.Key}}{{end}}</a>{{end}}: {{with .Subject}}<strong class="subject">{{.}}</strong> · {{end}}<span class="excerpt">{{plain .Body}}</span></span>
         <form method="post" action="/inbox/{{.ID}}/restore"><input type="hidden" name="csrf" value="{{$.V.CSRF}}"><button type="submit" class="link">Back to the list</button></form>
       </li>
     {{end}}
@@ -82,7 +83,7 @@
       <span class="glyph" aria-hidden="true">{{glyph .Kind}}</span>
       <span class="line">{{template "author" .Author}}{{if ne .Kind "note"}} <span class="verb">{{kindWord .Kind}}</span>{{end}}
         in <a href="/rooms/{{.Room.ID}}{{if .ThreadID}}?thread={{.ThreadID}}{{else if .Replies}}?thread={{.ID}}{{end}}">{{if eq .Room.Kind "direct"}}direct messages{{else}}#{{.Room.Key}}{{end}}</a>:
-        <span class="excerpt">{{plain .Excerpt}}</span>{{with .Replies}} <span class="meta">· {{.}} {{if eq . 1}}reply{{else}}replies{{end}}</span>{{end}}</span>
+        {{with .Subject}}<strong class="subject">{{.}}</strong> · {{end}}<span class="excerpt">{{plain .Excerpt}}</span>{{with .Replies}} <span class="meta">· {{.}} {{if eq . 1}}reply{{else}}replies{{end}}</span>{{end}}</span>
       {{with .More}}<span class="meta more">and {{plural . "more note"}} by {{who $h.Author}}</span>{{end}}
       {{else}}
       <span class="glyph" aria-hidden="true">○</span>

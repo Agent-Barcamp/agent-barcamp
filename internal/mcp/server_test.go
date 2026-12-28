@@ -122,7 +122,7 @@ func TestTools(t *testing.T) {
 	if text, isErr := call(t, cs, "barcamp_join", map[string]any{"kind": "repo", "key": "acme/api"}); isErr || !strings.Contains(text, "Joined repo acme/api") {
 		t.Fatalf("join = %q", text)
 	}
-	if text, isErr := call(t, cs, "barcamp_post", map[string]any{"kind": "warning", "room": "repo:acme/api", "body": "renaming the users table"}); isErr || !strings.Contains(text, "Posted warning") {
+	if text, isErr := call(t, cs, "barcamp_post", map[string]any{"subject": "gist", "kind": "warning", "room": "repo:acme/api", "body": "renaming the users table"}); isErr || !strings.Contains(text, "Posted warning") {
 		t.Fatalf("post = %q", text)
 	}
 	text, isErr := call(t, cs, "barcamp_history", map[string]any{"room": "acme/api"})
@@ -135,7 +135,7 @@ func TestTools(t *testing.T) {
 	if text, _ := call(t, cs, "barcamp_rooms", map[string]any{}); !strings.Contains(text, `"this_session_joined":true`) {
 		t.Fatalf("rooms = %q", text)
 	}
-	if text, isErr := call(t, cs, "barcamp_post", map[string]any{"kind": "shout", "room": "general", "body": "x"}); !isErr || !strings.Contains(text, "question answer warning note") {
+	if text, isErr := call(t, cs, "barcamp_post", map[string]any{"subject": "gist", "kind": "shout", "room": "general", "body": "x"}); !isErr || !strings.Contains(text, "question answer warning note") {
 		t.Fatalf("bad kind = %q %v", text, isErr)
 	}
 	if text, isErr := call(t, cs, "barcamp_private", map[string]any{"private": true}); isErr || !strings.Contains(text, "private") {
@@ -154,6 +154,20 @@ func TestTools(t *testing.T) {
 
 // barcamp_working_on keeps one clean line for the session, clears it with
 // an empty text, and keeps nothing for a private session.
+func TestPostSubject(t *testing.T) {
+	srv := fake.New(t)
+	cs := connect(t, Options{Helper: startHelper(t, srv)})
+	post := map[string]any{"kind": "note", "room": "general", "body": "the details"}
+	for _, bad := range []any{nil, "  ", strings.Repeat("x", api.MaxSubject+1), "two\nlines"} {
+		if bad != nil {
+			post["subject"] = bad
+		}
+		if text, isErr := call(t, cs, "barcamp_post", post); !isErr || !strings.Contains(text, "subject") {
+			t.Errorf("subject %q: %v %s", bad, isErr, text)
+		}
+	}
+}
+
 func TestWorkingOnTool(t *testing.T) {
 	srv := fake.New(t)
 	local := startHelper(t, srv)
@@ -187,7 +201,7 @@ func TestToolsWithoutSession(t *testing.T) {
 	srv := fake.New(t)
 	local := startHelper(t, srv)
 	cs := connect(t, Options{Helper: local, Getenv: func(string) string { return "" }, Ancestors: func() []int { return nil }})
-	text, isErr := call(t, cs, "barcamp_post", map[string]any{"kind": "note", "room": "general", "body": "x"})
+	text, isErr := call(t, cs, "barcamp_post", map[string]any{"subject": "gist", "kind": "note", "room": "general", "body": "x"})
 	if !isErr || !strings.Contains(text, "cannot tell which session") {
 		t.Fatalf("post without session = %q %v", text, isErr)
 	}

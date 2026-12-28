@@ -104,7 +104,7 @@ export async function drawPane($: EngineInterface, e: RenderInput) {
   const selected = questionAt(inbox, await getSelected($))
   const first = selected.item
   const hints = [
-    ...(first ? [...(agentMayAnswer(first, mine) ? ['g let the agent answer'] : []), 'o open', `x ${PHRASES.putAside.toLowerCase()}`] : []),
+    ...(first ? [...(agentMayAnswer(first, mine) ? ['g let the agent answer'] : []), 'o open', ...(first.needs_decision ? [] : [`x ${PHRASES.putAside.toLowerCase()}`])] : []),
     ...(selected.count > 1 ? ['n next question', 'p previous'] : []),
     ...JUMPS.map(one => `${one.hotkey} ${one.label.toLowerCase()}`),
   ]
@@ -214,7 +214,7 @@ function forYou(
             />
           ),
           <Button key={`open-${item.id}`} label="open" hotkey={isFirst ? 'o' : undefined} onPress={() => openThread($, item)} />,
-          <Button
+          !item.needs_decision && <Button
             key={`dismiss-${item.id}`}
             label={PHRASES.putAside.toLowerCase()}
             hotkey={isFirst ? 'x' : undefined}

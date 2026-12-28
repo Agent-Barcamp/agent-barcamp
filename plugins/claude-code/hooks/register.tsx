@@ -1,6 +1,6 @@
 // Agent Barcamp's mod: the status line under the prompt, the band above it
 // while something waits for the person, the /barcamp pane beside the chat,
-// the peer's text in the rows of wake notices, and toasts. It talks only to
+// the rows of messages in the transcript, and toasts. It talks only to
 // the helper's socket.
 
 import type { EngineInterface, Register } from 'claude-code'
@@ -8,7 +8,7 @@ import type { EngineInterface, Register } from 'claude-code'
 import type { Section } from '../types'
 import { enrol, flip, HELPER_DOWN, SWITCHED_OFF, join, openPane, PANE_ID, poll, refreshPane, setPrivate, statusText, waiting } from './actions'
 import { drawBand } from './band'
-import { drawNotice, drawPost } from './notice'
+import { drawNotice, drawTool, drawToolGroup, drawToolResult } from './notice'
 import { cleanName, plain, statusSegments } from './format'
 import { drawPane, segmentsText } from './pane'
 import { getSnapshot } from './session'
@@ -119,8 +119,10 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => (await drawBand($, e)) ?? next(e))
 
-  // A wake notice's row shows the peer's message to the person; the model still reads the notice alone.
-  on('ui.render', { component: 'ToolUse' }, ($, e, next) => drawPost($, e, () => next(e)))
+  // Barcamp's rows in the transcript, for the person; the model still reads the notices and results alone.
+  on('ui.render', { component: 'ToolUse' }, ($, e, next) => drawTool($, e, () => next(e)))
+  on('ui.render', { component: 'ToolResult' }, ($, e, next) => drawToolResult($, e, () => next(e)))
+  on('ui.render', { component: 'ToolGroup' }, ($, e, next) => drawToolGroup($, e, () => next(e)))
   on('ui.render', { component: 'UserMessage' }, ($, e, next) => drawNotice($, e, () => next(e)))
 
   on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {

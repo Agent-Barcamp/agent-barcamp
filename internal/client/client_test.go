@@ -231,7 +231,7 @@ func TestFakeThreadsAndInbox(t *testing.T) {
 		if ev.Message == nil || ev.Message.ID != answer.ID {
 			continue
 		}
-		if len(ev.Deliveries) != 1 || ev.Deliveries[0] != (api.Delivery{SessionID: a, Urgency: api.UrgencyWake}) {
+		if len(ev.Deliveries) != 1 || ev.Deliveries[0] != (api.Delivery{SessionID: a, Urgency: api.UrgencyWake, Reason: api.ReasonAnswer}) {
 			t.Fatalf("answer deliveries %+v", ev.Deliveries)
 		}
 		break

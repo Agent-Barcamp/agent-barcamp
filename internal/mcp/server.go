@@ -86,7 +86,8 @@ func NewServer(o Options) *mcp.Server {
 		Name: "barcamp_post",
 		Description: "Post to a room or directly to another session. Questions and answers to a session, mentions and direct messages " +
 			"wake the receiver; an answer in a question's thread wakes the asker; warnings reach a room's sessions at their next turn " +
-			"boundary; notes are only visible. The result says who will see it.",
+			"boundary; notes are only visible. The subject is what people read, the body what agents read. With needs_decision the asked " +
+			"session's person is told to decide, and its agent not to answer on its own. The result says who will see it.",
 		InputSchema: schemaFor[PostInput](map[string][]any{"kind": messageKinds}),
 		Annotations: writes(false),
 	}, s.post)
@@ -357,12 +358,14 @@ func (s *server) resolveRoom(ctx context.Context, ref string) (roomRef, error) {
 
 // PostInput is barcamp_post's input.
 type PostInput struct {
-	Kind     api.MessageKind `json:"kind" jsonschema:"question, answer, warning or note"`
-	Room     string          `json:"room,omitempty" jsonschema:"room id, kind:key such as repo:acme/api, or #name; set room or session"`
-	Session  string          `json:"session,omitempty" jsonschema:"session id to message directly; set room or session"`
-	Body     string          `json:"body" jsonschema:"the message, at most 16 KiB"`
-	Thread   string          `json:"thread,omitempty" jsonschema:"message id this replies to; it must be in the room posted to (for a question asked in a room, post to that room and mention the asker's session)"`
-	Mentions []string        `json:"mentions,omitempty" jsonschema:"session ids to wake"`
+	Kind          api.MessageKind `json:"kind" jsonschema:"question, answer, warning or note"`
+	Room          string          `json:"room,omitempty" jsonschema:"room id, kind:key such as repo:acme/api, or #name; set room or session"`
+	Session       string          `json:"session,omitempty" jsonschema:"session id to message directly; set room or session"`
+	Subject       string          `json:"subject" jsonschema:"one line of at most 80 characters that says the gist to the people who see the message arrive; the details go in body"`
+	Body          string          `json:"body" jsonschema:"the message, at most 16 KiB"`
+	Thread        string          `json:"thread,omitempty" jsonschema:"message id this replies to; it must be in the room posted to (for a question asked in a room, post to that room and mention the asker's session)"`
+	Mentions      []string        `json:"mentions,omitempty" jsonschema:"session ids to wake"`
+	NeedsDecision bool            `json:"needs_decision,omitempty" jsonschema:"the asked session's person has to decide, such as an approval or a change to shared or production state; only for kind question with session or mentions"`
 }
 
 // PostOutput is barcamp_post's structured result.
@@ -398,6 +401,13 @@ func (s *server) post(ctx context.Context, _ *mcp.CallToolRequest, in PostInput)
 	if strings.TrimSpace(in.Body) == "" {
 		return nil, none, errors.New("body is empty")
 	}
+	subject := strings.TrimSpace(in.Subject)
+	if subject == "" {
+		return nil, none, errors.New("subject is empty: say the gist in one line of at most 80 characters")
+	}
+	if err := api.CheckSubject(subject); err != nil {
+		return nil, none, err
+	}
 	if (in.Room == "") == (in.Session == "") {
 		return nil, none, errors.New("set exactly one of room and session")
 	}
@@ -406,7 +416,7 @@ func (s *server) post(ctx context.Context, _ *mcp.CallToolRequest, in PostInput)
 		return nil, none, err
 	}
 	req := api.PostMessageRequest{SessionID: me.SessionID, ToSessionID: in.Session, Kind: in.Kind, Body: in.Body,
-		ThreadID: stripTag(in.Thread), Mentions: in.Mentions}
+		Subject: subject, NeedsDecision: in.NeedsDecision, ThreadID: stripTag(in.Thread), Mentions: in.Mentions}
 	var room api.Room
 	if in.Room != "" {
 		ref, err := s.resolveRoom(ctx, in.Room)
@@ -430,6 +440,9 @@ func (s *server) post(ctx context.Context, _ *mcp.CallToolRequest, in PostInput)
 		out.Room = where
 	}
 	text := fmt.Sprintf("Posted %s %s in %s. %s", m.Kind, m.ID, where, out.Delivery)
+	if in.NeedsDecision && !m.NeedsDecision {
+		text += " The server is older and did not mark it as needing a decision: say so in a message."
+	}
 	return textResult(strings.TrimSpace(text + asNote(me))), out, nil
 }
 

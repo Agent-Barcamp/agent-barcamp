@@ -53,30 +53,30 @@ func (s *Store) ClaimRetraction(ctx context.Context, lease time.Duration) (Retra
 	return r, err == nil, err
 }
 
-// RetractedBody returns the text of a deleted message whose row waits for
-// its retraction job, or ErrNotFound once the row is gone. The caller keeps
-// it in memory only.
-func (s *Store) RetractedBody(ctx context.Context, messageID string) (string, error) {
-	var body string
-	err := s.pool.QueryRow(ctx, `SELECT body FROM messages WHERE id = $1 AND retracted_at IS NOT NULL`,
-		messageID).Scan(&body)
-	return body, notFound(err)
+// RetractedTexts returns the texts its author wrote of a deleted message
+// whose row waits for its retraction job, its body and subject, or
+// ErrNotFound once the row is gone. The caller keeps them in memory only.
+func (s *Store) RetractedTexts(ctx context.Context, messageID string) ([]string, error) {
+	var body, subject string
+	err := s.pool.QueryRow(ctx, `SELECT body, subject FROM messages WHERE id = $1 AND retracted_at IS NOT NULL`,
+		messageID).Scan(&body, &subject)
+	return []string{body, subject}, notFound(err)
 }
 
-// RetractedBodies returns, for those of the ids that are deleted messages,
-// their text while their row waits for its retraction job and "" after.
-// The caller keeps the texts in memory only.
-func (s *Store) RetractedBodies(ctx context.Context, ids []string) (map[string]string, error) {
-	rows, err := s.pool.Query(ctx, `SELECT t.id::text, COALESCE(m.body, '') FROM tombstones t
+// RetractedMessages returns, for those of the ids that are deleted
+// messages, their texts (RetractedTexts) while their row waits for its
+// retraction job and none after. The caller keeps the texts in memory only.
+func (s *Store) RetractedMessages(ctx context.Context, ids []string) (map[string][]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT t.id::text, COALESCE(m.body, ''), COALESCE(m.subject, '') FROM tombstones t
 		LEFT JOIN messages m ON m.id = t.id AND m.retracted_at IS NOT NULL
 		WHERE t.item_type = 'message' AND t.id = ANY($1::uuid[])`, ids)
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]string{}
-	var id, body string
-	_, err = pgx.ForEachRow(rows, []any{&id, &body}, func() error {
-		out[id] = body
+	out := map[string][]string{}
+	var id, body, subject string
+	_, err = pgx.ForEachRow(rows, []any{&id, &body, &subject}, func() error {
+		out[id] = []string{body, subject}
 		return nil
 	})
 	return out, err

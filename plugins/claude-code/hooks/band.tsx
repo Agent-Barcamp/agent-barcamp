@@ -11,14 +11,16 @@ import {
   dismiss,
   heldTurnName,
   letAgentAnswer,
+  openInWeb,
   openPane,
   openThread,
   releaseHeld,
   restore,
   stepQuestion,
+  tellDecision,
 } from './actions'
 import type { Segment } from './format'
-import { agentMayAnswer, PHRASES, questionAt, questionSegments, ruleNames, THEME } from './format'
+import { agentMayAnswer, decisionLine, PHRASES, questionAt, questionSegments, ruleNames, THEME } from './format'
 import { getDismissed, getInbox, getSelected, getSnapshot } from './session'
 
 /** How to reach the band's keys from the prompt. */
@@ -37,6 +39,7 @@ export async function drawBand($: EngineInterface, e: RenderInput<'AbovePrompt'>
   const { items } = await getInbox($)
   const question = questionAt(items, await getSelected($))
   const held = items.find(item => item.type === 'held_turn')
+  if (question.item?.needs_decision) return drawDecision($, e, { ...question, item: question.item }, items.length - 1)
   if (question.item !== undefined) return drawQuestion($, e, { ...question, item: question.item }, items.length - 1, mine)
   if (held !== undefined) return drawHeld($, e, held, items.length - 1, mine)
   return undefined
@@ -94,6 +97,28 @@ async function drawQuestion(
           {stepper($, e, index, count)}
           {more($, e, others)}
           <Text color={THEME.muted}>{FOCUS_HINT}</Text>
+      </Box>
+    </Box>
+  )
+}
+
+/** A question only the person can decide: no putting it aside, it waits until answered. */
+async function drawDecision(
+  $: EngineInterface,
+  e: RenderInput<'AbovePrompt'>,
+  { item, index, count }: { item: InboxItem; index: number; count: number },
+  others: number,
+) {
+  const { Box, Button, Text } = $.ui.resolve(e)
+  return (
+    <Box flexDirection="column">
+      <Text color={THEME.attention} maxLines={2}>{decisionLine(item, await $.clock.now())}</Text>
+      <Box flexDirection="row" gap={2} flexWrap="wrap">
+        <Button key="decide" plain hotkey="g" label="tell the agent your answer" onPress={() => tellDecision($, item)} />
+        <Button key="web" plain hotkey="o" label="open in web UI" onPress={() => openInWeb($, item)} />
+        {stepper($, e, index, count)}
+        {more($, e, others)}
+        <Text color={THEME.muted}>{FOCUS_HINT}</Text>
       </Box>
     </Box>
   )

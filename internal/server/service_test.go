@@ -117,7 +117,7 @@ func TestServiceConversation(t *testing.T) {
 		Body: "who owns the api?", Mentions: []string{bot.ID}})
 	ev := events.next(api.EventMessageCreated)
 	if ev.Event.Message.ID != q.ID || len(ev.Event.Deliveries) != 1 ||
-		ev.Event.Deliveries[0] != (api.Delivery{SessionID: bot.ID, Urgency: api.UrgencyWake}) {
+		ev.Event.Deliveries[0] != (api.Delivery{SessionID: bot.ID, Urgency: api.UrgencyWake, Reason: api.ReasonMention}) {
 		t.Fatalf("event %+v", ev.Event)
 	}
 	svc.must(http.StatusNoContent, "POST", "/api/v1/deliveries", api.AckDeliveryRequest{MessageID: q.ID, SessionID: bot.ID}, nil)

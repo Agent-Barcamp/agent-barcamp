@@ -256,7 +256,20 @@ func line(names []string, st *api.Status, memory []Segment) []Segment {
 	// questions apart from held turns
 	held := min(max(st.HeldTurns, 0), st.ForYou)
 	if st.SessionHandle != "" {
-		line = append(line, Segment{Text: fmt.Sprintf("⇄ %d talking · %d waiting", st.Talking, st.Waiting)})
+		// questions the person has to decide are not among the agent's waiting ones
+		waiting := st.Waiting
+		if n := st.Decisions; n > 0 {
+			waits := "waits"
+			if n > 1 {
+				waits = "wait"
+			}
+			line = append(line, Segment{Text: fmt.Sprintf("⚑ %d %s for you", n, waits), Color: Attention}, Segment{Text: "  "})
+			waiting = max(waiting-n, 0)
+		}
+		line = append(line, Segment{Text: fmt.Sprintf("⇄ %d talking", st.Talking)})
+		if st.Decisions == 0 || waiting > 0 {
+			line = append(line, Segment{Text: fmt.Sprintf(" · %d waiting", waiting)})
+		}
 		if held > 0 {
 			line = append(line, Segment{Text: fmt.Sprintf("  ⚠ %d to review", held), Color: Attention})
 		}

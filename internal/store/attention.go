@@ -102,7 +102,9 @@ type InboxFilter struct {
 
 const unansweredSQL = `NOT EXISTS (SELECT FROM messages a
  WHERE a.thread_id=COALESCE(messages.thread_id,messages.id) AND a.seq>messages.seq
- AND a.kind='answer' AND a.author_session IS DISTINCT FROM messages.author_session AND a.retracted_at IS NULL)`
+ AND a.kind='answer' AND a.author_session IS DISTINCT FROM messages.author_session AND a.retracted_at IS NULL
+ AND (NOT messages.needs_decision OR (messages.to_session_id IS NULL AND cardinality(messages.mentions)=0)
+ OR a.author_session=messages.to_session_id OR a.author_session::text=ANY(messages.mentions)))`
 
 // InboxQuestions selects unanswered questions addressed to one owned session.
 func (s *Store) InboxQuestions(ctx context.Context, f InboxFilter) ([]InboxQuestion, error) {
@@ -115,7 +117,8 @@ func (s *Store) InboxQuestions(ctx context.Context, f InboxFilter) ([]InboxQuest
  AND (messages.to_session_id=mine.id OR mine.id::text=ANY(messages.mentions)
  OR (r.kind='direct' AND EXISTS (SELECT FROM memberships mb WHERE mb.room_id=r.id AND mb.session_id=mine.id))))
  AND `+unansweredSQL+`
- AND CASE WHEN $4 THEN d.dismissed_at >= $5 ELSE d.dismissed_at IS NULL END
+ AND CASE WHEN $4 THEN d.dismissed_at >= $5 AND NOT messages.needs_decision
+ ELSE d.dismissed_at IS NULL OR messages.needs_decision END
  ORDER BY messages.created_at DESC LIMIT $2`, f.Person, f.Limit, f.Session, f.Dismissed, f.DismissedSince, f.SeenSince)
 	if err != nil {
 		return nil, err
