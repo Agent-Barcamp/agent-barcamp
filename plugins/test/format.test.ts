@@ -12,6 +12,7 @@ import {
   displayLines,
   fitRoomNames,
   headLines,
+  holdsText,
   noticeTag,
   PHRASES,
   plain,
@@ -25,7 +26,7 @@ import {
   subtitleOf,
   ticketOf,
 } from '../claude-code/hooks/format.ts'
-import type { InboxItem } from '../claude-code/types/index.d.ts'
+import type { InboxItem, Responsibility } from '../claude-code/types/index.d.ts'
 
 const NOW = Date.parse('2026-12-10T14:00:00Z')
 
@@ -201,4 +202,11 @@ test('a long text is cut by lines and by characters, counting what is left out',
 test("scan rules read in the web's plain words, unknown ones by their id", () => {
   assert.equal(ruleNames(['aws-access-token', 'github-pat', 'github-fine-grained-pat']), 'an AWS access key, a GitHub token')
   assert.equal(ruleName('possible-secret'), 'possible-secret')
+})
+
+test('a session’s responsibilities fit one line, claims first', () => {
+  const held = (kind: Responsibility['kind'], key: string): Responsibility => ({ kind, scope: { kind: 'path', repo: 'acme/api', key } })
+  const list = [held('working_on', 'a.go'), held('working_on', 'b.go'), held('working_on', 'c.go'), held('working_on', 'd.go'), held('claims', 'ci\u001b[31m')]
+  assert.equal(holdsText(list, 'acme/api'), 'claims ci · works on a.go, b.go, c.go +1')
+  assert.equal(holdsText([], 'acme/api'), '')
 })

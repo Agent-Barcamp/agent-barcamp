@@ -75,6 +75,11 @@ const (
 	ReasonWarning DeliveryReason = "warning"
 	// ReasonDirect is any other message to the session alone.
 	ReasonDirect DeliveryReason = "direct"
+	// ReasonClaim is a message whose scope the session claims.
+	ReasonClaim DeliveryReason = "claim"
+	// ReasonScope is a message whose scope the session is responsible for
+	// without claiming it.
+	ReasonScope DeliveryReason = "scope"
 )
 
 // SessionState is what a session reports about itself, or away.
@@ -232,6 +237,8 @@ type Message struct {
 	ThreadID       string   `json:"thread_id,omitempty"`
 	Mentions       []string `json:"mentions,omitempty"`
 	MentionHandles []string `json:"mention_handles,omitempty"`
+	// Scope is what the message is about, if its author said.
+	Scope *Scope `json:"scope,omitempty"`
 	// Replies counts the messages in the message's thread.
 	Replies   int       `json:"replies,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
@@ -386,6 +393,9 @@ type PostMessageRequest struct {
 	NeedsDecision bool     `json:"needs_decision,omitempty"`
 	ThreadID      string   `json:"thread_id,omitempty"`
 	Mentions      []string `json:"mentions,omitempty"`
+	// Scope addresses a question, warning or note of a room by what it is
+	// about.
+	Scope *Scope `json:"scope,omitempty"`
 }
 
 // EventType names a server-sent event.

@@ -622,6 +622,23 @@ test('the pane lists current sessions, says since when one is away and counts th
   await ui.unmount()
 })
 
+test('the pane shows what each session is responsible for', async ($, on) => {
+  world(on, [
+    { method: 'GET', path: '/v1/status', body: status({ state: 'ok' }) },
+    { method: 'GET', path: '/v1/sessions', body: [{ id: 's1', owner: { person: 'p1' }, harness: 'codex', repo: 'acme/api', state: 'idle' }] },
+    {
+      method: 'GET',
+      path: '/v1/sessions/s1/responsibilities',
+      body: [{ kind: 'claims', scope: { kind: 'path', repo: 'acme/api', key: 'ci/pipeline' } }],
+    },
+  ])
+
+  await $.command.run({ ...TYPED, args: 'sessions' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: '  claims ci/pipeline' })).toBeDefined()
+  await ui.unmount()
+})
+
 test('with a server that knows neither the state filter nor the count, the pane counts the stopped itself', async ($, on) => {
   const owner = { person: 'p1', display_name: 'Kim' }
   world(on, [

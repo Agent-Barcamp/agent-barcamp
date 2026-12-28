@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -27,12 +28,21 @@ type NewMessage struct {
 	// IdempotencyKey, if set, makes a repeated post by the same person
 	// within 24 hours return the first message.
 	IdempotencyKey string
+	// Scope is what the message is about. Pin pins it to the scope, and
+	// PinTracked ends the pin with the scope's subject.
+	Scope           *api.Scope
+	Pin, PinTracked bool
+	// Resolve, with Scope, decides whom the scope reaches, among the
+	// responsibilities covering it as the transaction of the post sees them.
+	Resolve func(list []Responsibility, members []Session) ([]api.Delivery, error)
 }
 
 // Message is a stored message.
 type Message struct {
 	api.Message
 	ToSessionID string
+	// ScopedTo are the sessions a question's scope reached.
+	ScopedTo []string
 }
 
 // messageColumns select a message of the table messages, with the
@@ -46,19 +56,22 @@ const messageColumns = `messages.id, messages.seq, messages.room_id, messages.au
  ARRAY(SELECT h.handle FROM unnest(messages.mentions) WITH ORDINALITY AS mention(value,ord)
  JOIN session_handles h ON h.session_id=CASE WHEN mention.value ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' THEN mention.value::uuid END
  ORDER BY mention.ord),
-	(SELECT count(*) FROM messages r WHERE r.thread_id = messages.id AND r.retracted_at IS NULL)`
+	(SELECT count(*) FROM messages r WHERE r.thread_id = messages.id AND r.retracted_at IS NULL),
+	messages.scope_kind, messages.scope_repo, messages.scope_key, messages.scoped_to`
 
 // messageRow holds the scan targets of messageColumns.
 type messageRow struct {
 	m                         Message
 	authorSession, thread, to *string
 	attrs                     []api.Attribute
+	scope                     [3]*string
 }
 
 func (r *messageRow) fields() []any {
 	m := &r.m
 	return []any{&m.ID, &m.Seq, &m.RoomID, &m.Author.Person, &m.Author.DisplayName, &r.authorSession,
-		&m.Kind, &m.Body, &m.Subject, &m.NeedsDecision, &r.thread, &m.Mentions, &r.to, &m.CreatedAt, &m.ExpiresAt, &m.Author.SessionHandle, &r.attrs, &m.MentionHandles, &m.Replies}
+		&m.Kind, &m.Body, &m.Subject, &m.NeedsDecision, &r.thread, &m.Mentions, &r.to, &m.CreatedAt, &m.ExpiresAt, &m.Author.SessionHandle, &r.attrs, &m.MentionHandles, &m.Replies,
+		&r.scope[0], &r.scope[1], &r.scope[2], &m.ScopedTo}
 }
 
 // message completes the scanned message.
@@ -74,6 +87,12 @@ func (r *messageRow) message() Message {
 	}
 	if len(m.Mentions) == 0 {
 		m.Mentions = nil
+	}
+	if kind := deref(r.scope[0]); kind != "" {
+		m.Scope = &api.Scope{Kind: api.ScopeKind(kind), Repo: deref(r.scope[1]), Key: deref(r.scope[2])}
+	}
+	if len(m.ScopedTo) == 0 {
+		m.ScopedTo = nil
 	}
 	return m
 }
@@ -129,14 +148,20 @@ func (s *Store) PostMessage(ctx context.Context, n NewMessage, deliver DeliveryF
 			return err
 		}
 
+		var scope [3]any
+		if sc := n.Scope; sc != nil {
+			scope = [3]any{string(sc.Kind), sc.Repo, sc.Key}
+		}
 		out, err = scanMessage(tx.QueryRow(ctx, `INSERT INTO messages
 			(id, room_id, author_person, author_display, author_session, kind, body, thread_id, mentions,
-			 to_session_id, created_at, expires_at, terms_tsv, subject, needs_decision)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now(), $11, to_tsvector('simple', $12), $13, $14)
+			 to_session_id, created_at, expires_at, terms_tsv, subject, needs_decision,
+			 scope_kind, scope_repo, scope_key, pinned, pin_tracked)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now(), $11, to_tsvector('simple', $12), $13, $14,
+			 $15, $16, $17, $18, $19)
 			RETURNING `+messageColumns,
 			id, n.RoomID, n.Author.Person, n.Author.DisplayName, nullable(n.Author.SessionID), string(n.Kind),
 			n.Body, nullable(n.ThreadID), nonNil(n.Mentions), nullable(n.ToSessionID), n.ExpiresAt,
-			searchTerms(n.Subject, n.Body), n.Subject, n.NeedsDecision))
+			searchTerms(n.Subject, n.Body), n.Subject, n.NeedsDecision, scope[0], scope[1], scope[2], n.Pin, n.PinTracked))
 		if err != nil {
 			return err
 		}
@@ -145,8 +170,37 @@ func (s *Store) PostMessage(ctx context.Context, n NewMessage, deliver DeliveryF
 			return err
 		}
 		deliveries := deliver(room, members, out)
+		// the sessions the scope reaches need not be members of the room
+		var scoped []string
+		if n.Scope != nil && n.Resolve != nil {
+			list, err := scopedResponsibilities(ctx, tx, []api.Scope{*n.Scope})
+			if err != nil {
+				return err
+			}
+			reached, err := n.Resolve(list, members)
+			if err != nil {
+				return err
+			}
+			for _, d := range reached {
+				scoped = append(scoped, d.SessionID)
+				deliveries = addDelivery(deliveries, d)
+			}
+		}
+		if len(scoped) > 0 {
+			// what reached a session is not told again when it touches the scope
+			if _, err := tx.Exec(ctx, `INSERT INTO scope_seen (session_id, item_id)
+				SELECT i, $2 FROM unnest($1::uuid[]) i ON CONFLICT DO NOTHING`, scoped, id); err != nil {
+				return err
+			}
+			if n.Kind == api.KindQuestion {
+				if _, err := tx.Exec(ctx, `UPDATE messages SET scoped_to = $2 WHERE id = $1`, id, scoped); err != nil {
+					return err
+				}
+				out.ScopedTo = scoped
+			}
+		}
 		seq, err := s.insertEvent(ctx, tx, api.Event{Type: api.EventMessageCreated, Message: &out.Message, RoomID: n.RoomID},
-			eventRef{RoomID: n.RoomID, MessageID: id})
+			eventRef{RoomID: n.RoomID, MessageID: id, Sessions: scoped})
 		if err != nil {
 			return err
 		}
@@ -185,6 +239,21 @@ func (s *Store) DecisionPending(ctx context.Context, id string) (bool, error) {
 	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM messages WHERE messages.id = $1 AND messages.needs_decision
 		AND messages.retracted_at IS NULL AND `+unansweredSQL+`)`, id).Scan(&pending)
 	return pending, err
+}
+
+// addDelivery adds a delivery to the list, keeping one per session: a
+// mention or another delivery to the session itself stays the reason, and
+// the stronger urgency wins.
+func addDelivery(list []api.Delivery, d api.Delivery) []api.Delivery {
+	for i, have := range list {
+		if have.SessionID == d.SessionID {
+			if d.Urgency == api.UrgencyWake {
+				list[i].Urgency = d.Urgency
+			}
+			return list
+		}
+	}
+	return append(list, d)
 }
 
 // PostRetryAfter returns how long a session must wait before it may post
@@ -251,6 +320,21 @@ func (s *Store) DeleteMessage(ctx context.Context, id, deletedBy string) error {
 		}); err != nil {
 			return err
 		}
+		// sessions told of it when they touched its scope got it too
+		rows, err = tx.Query(ctx, `DELETE FROM scope_seen WHERE item_id = $1 RETURNING session_id, seen_at`, id)
+		if err != nil {
+			return err
+		}
+		if _, err := pgx.ForEachRow(rows, []any{&session, &at}, func() error {
+			if i := slices.Index(sessions, session); i < 0 {
+				sessions, delivered = append(sessions, session), append(delivered, at)
+			} else if at.Before(delivered[i]) {
+				delivered[i] = at
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
 		queries := []string{
 			`DELETE FROM events WHERE message_id = $1 AND type = 'message.created'`,
 			`DELETE FROM idempotency_keys WHERE message_id = $1`,
@@ -271,7 +355,7 @@ func (s *Store) DeleteMessage(ctx context.Context, id, deletedBy string) error {
 			return err
 		}
 		if _, err = s.insertEvent(ctx, tx, api.Event{Type: api.EventMessageRetracted, MessageID: id, RoomID: roomID},
-			eventRef{RoomID: roomID, MessageID: id}); err != nil {
+			eventRef{RoomID: roomID, MessageID: id, Sessions: sessions}); err != nil {
 			return err
 		}
 		room, err := scanRoom(tx.QueryRow(ctx, `SELECT `+roomColumns+` FROM rooms r WHERE r.id = $1`, roomID))

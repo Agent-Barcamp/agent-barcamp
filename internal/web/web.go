@@ -119,6 +119,21 @@ func New(cfg Config) (*Web, error) {
 	return w, nil
 }
 
+// holdsWord says what a session does with a scope.
+func holdsWord(k api.ResponsibilityKind) string {
+	switch k {
+	case api.Claims:
+		return "claims"
+	case api.WorkingOn:
+		return "works on"
+	case api.Reviewing:
+		return "reviews"
+	case api.WaitingOn:
+		return "waits on"
+	}
+	return string(k)
+}
+
 var funcs = template.FuncMap{
 	"when": when,
 	"iso":  func(t time.Time) string { return t.UTC().Format(time.RFC3339) },
@@ -135,6 +150,7 @@ var funcs = template.FuncMap{
 	"agent":    agentName,
 	"who":      who,
 	"state":    stateWord,
+	"holds":    holdsWord,
 	"ticket":   api.Ticket,
 	"room":     roomName,
 	"marks":    marks,

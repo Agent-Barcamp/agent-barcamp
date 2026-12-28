@@ -37,6 +37,8 @@ Every flag falls back to an environment variable: `--database-url` to `BARCAMP_D
 | `--admins-group` | | Group that deletes anything and revokes any workstation |
 | `--general-room` | `general` | Name of the general room |
 | `--room-limit` | `10` | Repo and task rooms one session may join |
+| `--scope-kinds` | all | Comma-separated scope kinds of [responsibilities](./api.md#responsibilities): `path`, `ticket`, `branch`, `merge_request`, `alert`, `incident` |
+| `--responsibility-max-term` | `30d` | End every responsibility after this long at the latest |
 | `--task-idle-close` | `14d` | Close a task room after this long without a post |
 | `--task-retention` | `30d` | Keep a task room's messages this long after it closes |
 | `--repo-retention` | `90d` | Keep messages of repo rooms and the general room |

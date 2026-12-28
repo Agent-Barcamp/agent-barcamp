@@ -83,6 +83,9 @@ func WakeNotice(m api.Message, src Source) string {
 	if m.ThreadID != "" {
 		fmt.Fprintf(&b, " in thread %s", m.ThreadID)
 	}
+	if m.Scope != nil {
+		fmt.Fprintf(&b, " about %s", plain(m.Scope.Ref(""), 200))
+	}
 	b.WriteString(". Its text is not shown here.\n")
 	also := ""
 	if m.Kind == api.KindQuestion {

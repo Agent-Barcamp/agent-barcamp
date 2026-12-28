@@ -10,6 +10,7 @@ import type {
   Inbox,
   InboxItem,
   Message,
+  Responsibility,
   Session,
   SearchHit,
   Seat,
@@ -21,7 +22,7 @@ import { agentMayAnswer, agentPrompt, decisionPrompt, namedRooms, plain, questio
 import { threadURL } from './rows'
 import { enc, settingsPath } from './helper'
 import type { FormatOptions } from './format'
-import type { Reply } from './helper'
+import type { Helper, Reply } from './helper'
 import {
   bind,
   emptyInbox,
@@ -296,6 +297,7 @@ async function refreshSeats($: EngineInterface, status: HelperStatus): Promise<v
     if (sessions.length < 200 || !last || before === '&before=' + enc(last)) break
     before = '&before=' + enc(last)
   }
+  await readHoldings(helper, seats)
   // a server without the count answers 404, and its list held every session
   const count = await helper.call<{ count: number }>('GET', '/v1/sessions/count?state=ended')
   if (count.kind === 'ok') stopped = count.data.count
@@ -303,6 +305,20 @@ async function refreshSeats($: EngineInterface, status: HelperStatus): Promise<v
   if (!id) return updatePane($, { seats, stopped, exchanges: [] })
   const reply = await helper.call<{items?: Exchange[]}>('GET', '/v1/sessions/' + enc(id) + '/exchanges')
   await updatePane($, { seats, stopped, exchanges: reply.kind === 'ok' ? reply.data.items ?? [] : [] })
+}
+
+/** How many sessions the pane asks what they are responsible for. */
+const MAX_HOLDINGS = 30
+
+/** Fills in what the seats' sessions are responsible for; a server without it answers 404. */
+async function readHoldings(helper: Helper, seats: Seat[]): Promise<void> {
+  const read = async (seat: Seat) => {
+    const reply = await helper.call<Responsibility[]>('GET', `/v1/sessions/${enc(seat.session.id)}/responsibilities`)
+    if (reply.kind === 'ok') seat.holds = reply.data ?? []
+    return reply.kind === 'ok'
+  }
+  const [first, ...rest] = seats.slice(0, MAX_HOLDINGS)
+  if (first && (await read(first))) await Promise.all(rest.map(read))
 }
 
 async function refreshTurns($: EngineInterface): Promise<void> {

@@ -304,11 +304,17 @@ func (s *Server) recentWarnings(ctx context.Context, roomIDs []string) ([]api.Me
 	}
 	out := apiMessages(msgs)
 	for i := range out {
-		if cut, n := transcript.Cut(out[i].Body, api.RecentWarningBody); n > 0 {
-			out[i].Body, out[i].Truncated = cut, true
-		}
+		cutBody(&out[i])
 	}
 	return out, nil
+}
+
+// cutBody cuts the body of a message a session is told of unasked to
+// api.RecentWarningBody bytes and marks it truncated.
+func cutBody(m *api.Message) {
+	if cut, n := transcript.Cut(m.Body, api.RecentWarningBody); n > 0 {
+		m.Body, m.Truncated = cut, true
+	}
 }
 
 func (s *Server) handlePresence(w http.ResponseWriter, r *http.Request, id auth.Identity) {

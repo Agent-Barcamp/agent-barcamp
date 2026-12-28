@@ -1,0 +1,817 @@
+package server
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/auth"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/providers"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/store"
+)
+
+// Timing and limits of responsibilities.
+const (
+	// defaultMaxTerm ends a responsibility when none is configured.
+	defaultMaxTerm = 30 * 24 * time.Hour
+	// derivedPathTerm is how long a touched path stays a session's.
+	derivedPathTerm = time.Hour
+	// activeEdit is how recently a derived responsibility was recorded for
+	// its session to be at it now.
+	activeEdit = 15 * time.Minute
+	// recentActivity is how long a session counts as at it in the last hour.
+	recentActivity = time.Hour
+	// subjectChecks is how many subjects one maintenance run asks about.
+	subjectChecks = 100
+	// pinCandidates bounds the pins one touch reads before the permission
+	// rule.
+	pinCandidates = 100
+)
+
+// subjects are the subject providers that the access and task providers
+// offer.
+func subjects(access providers.AccessProvider, tasks providers.TaskProvider) map[api.ScopeKind]providers.SubjectProvider {
+	out := map[api.ScopeKind]providers.SubjectProvider{}
+	if p := providers.TicketSubjects(tasks); tasks != nil && p != nil {
+		out[api.ScopeTicket] = p
+	}
+	if g, ok := access.(*providers.GitLab); ok {
+		out[api.ScopeMergeRequest], out[api.ScopeBranch] = g.MergeRequests(), g.Branches()
+	}
+	return out
+}
+
+func (s *Server) registerResponsibilityRoutes(authed func(string, func(http.ResponseWriter, *http.Request, auth.Identity))) {
+	authed("POST /api/v1/sessions/{id}/responsibilities", s.handleDeclare)
+	authed("GET /api/v1/sessions/{id}/responsibilities", s.handleSessionResponsibilities)
+	authed("DELETE /api/v1/sessions/{id}/responsibilities/{rid}", s.handleRelease)
+	authed("POST /api/v1/sessions/{id}/touch", s.handleTouch)
+	authed("GET /api/v1/responsibilities", s.handleLookup)
+}
+
+func (c *Config) scopeKinds() []api.ScopeKind {
+	var out []api.ScopeKind
+	for k := range strings.SplitSeq(c.ScopeKinds, ",") {
+		if k = strings.TrimSpace(k); k != "" {
+			out = append(out, api.ScopeKind(k))
+		}
+	}
+	return out
+}
+
+// refusal is why the server does not take a scope.
+type refusal struct {
+	status       int
+	code, reason string
+}
+
+// checkScope returns the scope normalised, or why the server does not take
+// it.
+func (s *Server) checkScope(sc api.Scope) (api.Scope, *refusal) {
+	out, err := sc.Normalize()
+	if err != nil {
+		return sc, &refusal{http.StatusBadRequest, "bad_request", "scope: " + err.Error()}
+	}
+	if kinds := s.cfg.scopeKinds(); len(kinds) > 0 && !slices.Contains(kinds, out.Kind) {
+		return sc, &refusal{http.StatusBadRequest, "scope_kind", "this server takes no " + string(out.Kind) + " scopes"}
+	}
+	if out.Kind == api.ScopeTicket && !providers.ValidKey(s.Tasks, out.Key) {
+		return sc, &refusal{http.StatusBadRequest, "bad_request", "scope: ticket keys match " + s.Tasks.KeyPattern().String()}
+	}
+	return out, nil
+}
+
+// scope is checkScope for one scope of a request. It answers the request
+// itself when it returns false.
+func (s *Server) scope(w http.ResponseWriter, sc api.Scope) (api.Scope, bool) {
+	out, no := s.checkScope(sc)
+	if no != nil {
+		writeError(w, no.status, no.code, no.reason)
+	}
+	return out, no == nil
+}
+
+// scopeCount reports whether a request names between one and api.MaxScopes
+// scopes. It answers the request itself when it returns false.
+func scopeCount(w http.ResponseWriter, scopes []api.Scope) bool {
+	if len(scopes) == 0 || len(scopes) > api.MaxScopes {
+		writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("name 1 to %d scopes", api.MaxScopes))
+		return false
+	}
+	return true
+}
+
+// mayTake returns why a session may not hold, or post about, a scope: a
+// repository its person does not read, or a ticket whose task room they may
+// not join.
+func (s *Server) mayTake(rd *reader, sess store.Session, sc api.Scope) (*refusal, error) {
+	switch {
+	case sc.Kind.InRepo():
+		ok, err := rd.repo(sc.Repo)
+		if err != nil || ok {
+			return nil, err
+		}
+		return &refusal{http.StatusForbidden, "forbidden", "you may not read this repository"}, nil
+	case sc.Kind == api.ScopeTicket:
+		task, err := s.Tasks.Lookup(rd.ctx, sc.Key)
+		if err != nil {
+			return nil, err
+		}
+		if !task.Exists {
+			return &refusal{http.StatusNotFound, "not_found", "the provider does not know this ticket"}, nil
+		}
+		ok, err := rd.ticket(sc.Key, sess.Repo)
+		if err != nil || ok {
+			return nil, err
+		}
+		return &refusal{http.StatusForbidden, "forbidden", "you may not read this ticket"}, nil
+	}
+	return nil, nil
+}
+
+// ticket applies the task room rule to a ticket: the readers of a
+// repository linked to its room, or of linked, and the operators.
+func (rd *reader) ticket(key, linked string) (bool, error) {
+	if rd.s.isOperator(rd.id) {
+		return true, nil
+	}
+	if svc := rd.id.Service; svc != nil {
+		return svc.Allows(api.RoomTask, key), nil
+	}
+	if ok, err := rd.repo(linked); ok || err != nil {
+		return ok, err
+	}
+	room, err := rd.s.Store.RoomByKey(rd.ctx, api.RoomTask, key)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return rd.room(room)
+}
+
+// responsibility reports whether the caller may see a responsibility: their
+// own, and others by the rule of their scope's kind.
+func (rd *reader) responsibility(r store.Responsibility) (bool, error) {
+	switch {
+	case rd.id.Owns(r.Session.Owner.Person):
+		return true, nil
+	case r.Scope.Kind.InRepo():
+		return rd.repo(r.Scope.Repo)
+	case r.Scope.Kind == api.ScopeTicket:
+		return rd.ticket(r.Scope.Key, r.LinkedRepo)
+	}
+	return rd.session(r.Session)
+}
+
+// visible keeps the responsibilities the caller may see.
+func (rd *reader) visible(list []store.Responsibility) ([]store.Responsibility, error) {
+	var out []store.Responsibility
+	for _, r := range list {
+		ok, err := rd.responsibility(r)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+// activity says how recently a responsibility's session was at it.
+func activity(r store.Responsibility, now time.Time) api.ScopeActivity {
+	online := r.Session.EndedAt == nil && now.Sub(r.Session.LastSeen) < offlineAfter
+	switch {
+	case online && (r.Origin == api.OriginDeclared || now.Sub(r.UpdatedAt) < activeEdit):
+		return api.ActiveNow
+	case now.Sub(r.UpdatedAt) < recentActivity:
+		return api.ActiveRecent
+	case r.Origin == api.OriginDeclared && now.Sub(r.Session.LastSeen) < recentActivity:
+		return api.ActiveRecent
+	}
+	return ""
+}
+
+// holder is a responsibility's session as others see it.
+func holder(s store.Session) api.Principal {
+	attrs := api.ReaderAttributes(s.Attributes)
+	return api.Principal{
+		Person: s.Owner.Person, DisplayName: s.Owner.DisplayName, SessionID: s.ID, SessionHandle: s.SessionHandle,
+		SessionName: api.SessionName(attrs, s.ID), Ticket: api.Ticket(attrs),
+	}
+}
+
+// awaySince is since when a session is away, and nil for one that is not.
+func awaySince(s store.Session) *time.Time {
+	if readState(s.State, s.LastSeen) != api.StateAway {
+		return nil
+	}
+	return &s.LastSeen
+}
+
+func apiResponsibility(r store.Responsibility, now time.Time) api.Responsibility {
+	out := r.Responsibility
+	out.Holder, out.Activity = holder(r.Session), activity(r, now)
+	out.Stopped, out.AwaySince = r.Session.EndedAt != nil, awaySince(r.Session)
+	return out
+}
+
+// ranked renders responsibilities in lookup order: claims, oldest first,
+// then those at it now, then in the last hour, then the rest.
+func ranked(list []store.Responsibility) []api.Responsibility {
+	now := time.Now()
+	out := make([]api.Responsibility, len(list))
+	for i, r := range list {
+		out[i] = apiResponsibility(r, now)
+	}
+	rank := func(r api.Responsibility) int {
+		switch {
+		case r.Kind == api.Claims:
+			return 0
+		case r.Activity == api.ActiveNow:
+			return 1
+		case r.Activity == api.ActiveRecent:
+			return 2
+		}
+		return 3
+	}
+	slices.SortStableFunc(out, func(a, b api.Responsibility) int {
+		if d := cmp.Compare(rank(a), rank(b)); d != 0 {
+			return d
+		}
+		if a.Kind == api.Claims {
+			return a.CreatedAt.Compare(b.CreatedAt)
+		}
+		return b.UpdatedAt.Compare(a.UpdatedAt)
+	})
+	return out
+}
+
+// activeSession loads a session of the caller that has not ended. It answers
+// the request itself when it returns false.
+func (s *Server) activeSession(w http.ResponseWriter, r *http.Request, id auth.Identity) (store.Session, bool) {
+	sess, ok := s.ownSession(w, r, id, r.PathValue("id"))
+	if ok && sess.State == api.StateEnded {
+		writeError(w, http.StatusConflict, "session_ended", "session has ended")
+		ok = false
+	}
+	return sess, ok
+}
+
+// subjectState asks the provider of a scope's kind, and reports whether
+// there is one.
+func (s *Server) subjectState(ctx context.Context, sc api.Scope) (providers.SubjectState, bool, error) {
+	p := s.Subjects[sc.Kind]
+	if p == nil {
+		return providers.SubjectState{}, false, nil
+	}
+	state, err := p.Subject(ctx, sc.Repo, sc.Key)
+	return state, true, err
+}
+
+func (s *Server) maxTerm() time.Duration { return cmp.Or(s.cfg.ResponsibilityMaxTerm, defaultMaxTerm) }
+
+// term applies a declared term to a responsibility. It answers the request
+// itself when it returns false.
+func (s *Server) term(w http.ResponseWriter, r *http.Request, t api.Term, n *store.NewResponsibility) bool {
+	set := 0
+	for _, is := range []bool{t.Until != nil, t.DurationSeconds != 0, t.WhileSession, t.UntilSubjectEnds} {
+		if is {
+			set++
+		}
+	}
+	now := time.Now()
+	latest := now.Add(s.maxTerm())
+	n.ExpiresAt = latest
+	switch {
+	case set > 1:
+		writeError(w, http.StatusBadRequest, "bad_request", "set at most one of until, duration_seconds, while_session and until_subject_ends")
+		return false
+	case t.DurationSeconds < 0 || t.Until != nil && !t.Until.After(now):
+		writeError(w, http.StatusBadRequest, "bad_request", "the term must end in the future")
+		return false
+	case t.Until != nil && t.Until.Before(latest):
+		n.ExpiresAt = *t.Until
+	case t.DurationSeconds > 0 && t.DurationSeconds < int64(s.maxTerm()/time.Second):
+		n.ExpiresAt = now.Add(time.Duration(t.DurationSeconds) * time.Second)
+	case t.UntilSubjectEnds:
+		state, known, err := s.subjectState(r.Context(), n.Scope)
+		switch {
+		case !known:
+			writeError(w, http.StatusBadRequest, "no_subject", "the server cannot tell when a "+string(n.Scope.Kind)+
+				" ends: give a time (until, duration_seconds) or while_session")
+		case err != nil:
+			s.Log.Warn("subject lookup failed", "kind", n.Scope.Kind, "err", err)
+			writeError(w, http.StatusBadGateway, "provider_failed", "the provider did not answer: retry, or give a time or while_session")
+		case state.Ended && state.Exists:
+			writeError(w, http.StatusConflict, "subject_ended", "the "+string(n.Scope.Kind)+" has ended already")
+		case !state.Exists:
+			writeError(w, http.StatusNotFound, "not_found", "the provider does not know this "+string(n.Scope.Kind))
+		default:
+			n.UntilSubject = true
+			return true
+		}
+		return false
+	case t.Until == nil && t.DurationSeconds == 0:
+		n.WhileSession = true
+	}
+	return true
+}
+
+func (s *Server) handleDeclare(w http.ResponseWriter, r *http.Request, id auth.Identity) {
+	sess, ok := s.activeSession(w, r, id)
+	if !ok {
+		return
+	}
+	var req api.DeclareRequest
+	if !decode(w, r, &req) || !scopeCount(w, req.Scopes) {
+		return
+	}
+	switch req.Kind {
+	case api.Claims, api.WorkingOn, api.Reviewing, api.WaitingOn:
+	default:
+		writeError(w, http.StatusBadRequest, "bad_request", "kind must be claims, working_on, reviewing or waiting_on")
+		return
+	}
+	ctx := r.Context()
+	if off, err := s.chatOff(ctx, id.Person); err != nil {
+		s.fail(w, r, err)
+		return
+	} else if off {
+		writeError(w, http.StatusConflict, "chat_off", chatOffReason)
+		return
+	}
+	rd := s.reader(ctx, id)
+	list := make([]store.NewResponsibility, len(req.Scopes))
+	for i, sc := range req.Scopes {
+		if sc, ok = s.scope(w, sc); !ok {
+			return
+		}
+		req.Scopes[i] = sc
+		no, err := s.mayTake(rd, sess, sc)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if no != nil {
+			writeError(w, no.status, no.code, no.reason)
+			return
+		}
+		list[i] = store.NewResponsibility{Scope: sc, Kind: req.Kind, Origin: api.OriginDeclared, LinkedRepo: sess.Repo}
+		if !s.term(w, r, req.Term, &list[i]) {
+			return
+		}
+	}
+	ids, err := s.Store.SaveResponsibilities(ctx, sess.ID, list)
+	if errors.Is(err, store.ErrResponsibilityLimit) {
+		writeError(w, http.StatusTooManyRequests, "responsibility_limit",
+			"the session holds too many responsibilities; release some first")
+		return
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	all, err := s.Store.ScopedResponsibilities(ctx, req.Scopes)
+	if err == nil {
+		all, err = rd.visible(all)
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var mine, others []store.Responsibility
+	for _, x := range all {
+		switch {
+		case x.Session.ID != sess.ID:
+			others = append(others, x)
+		case slices.Contains(ids, x.ID):
+			mine = append(mine, x)
+		}
+	}
+	overlaps := ranked(others)
+	writeJSON(w, http.StatusOK, api.DeclareResponse{Responsibilities: ranked(mine),
+		Overlaps: overlaps[:min(len(overlaps), api.MaxScopeClaims)]})
+}
+
+func (s *Server) handleSessionResponsibilities(w http.ResponseWriter, r *http.Request, id auth.Identity) {
+	sessionID := r.PathValue("id")
+	if !validID(sessionID) {
+		writeError(w, http.StatusNotFound, "not_found", "no such session")
+		return
+	}
+	ctx := r.Context()
+	sess, err := s.Store.GetSession(ctx, sessionID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	rd := s.reader(ctx, id)
+	list, err := s.Store.SessionResponsibilities(ctx, sess.ID)
+	if err == nil {
+		list, err = rd.visible(list)
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if len(list) == 0 {
+		ok, err := rd.session(sess)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if !ok {
+			writeError(w, http.StatusNotFound, "not_found", "no such session")
+			return
+		}
+	}
+	now := time.Now()
+	out := make([]api.Responsibility, len(list))
+	for i, x := range list {
+		out[i] = apiResponsibility(x, now)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleRelease(w http.ResponseWriter, r *http.Request, id auth.Identity) {
+	sess, ok := s.ownSession(w, r, id, r.PathValue("id"))
+	if !ok {
+		return
+	}
+	rid := r.PathValue("rid")
+	if !validID(rid) {
+		writeError(w, http.StatusNotFound, "not_found", "no such responsibility")
+		return
+	}
+	if err := s.Store.ReleaseResponsibility(r.Context(), sess.ID, rid); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleLookup(w http.ResponseWriter, r *http.Request, id auth.Identity) {
+	q := r.URL.Query()
+	sc, ok := s.scope(w, api.Scope{Kind: api.ScopeKind(q.Get("kind")), Repo: q.Get("repo"), Key: q.Get("key")})
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	list, err := s.Store.ScopedResponsibilities(ctx, []api.Scope{sc})
+	if err == nil {
+		list, err = s.reader(ctx, id).visible(list)
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	out := api.ScopeLookup{Responsibilities: ranked(list)}
+	if len(out.Responsibilities) > api.MaxScopeClaims {
+		out.Responsibilities, out.More = out.Responsibilities[:api.MaxScopeClaims], true
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// derived records the touched scopes of a session as working_on.
+func (s *Server) derived(ctx context.Context, sess store.Session, sc api.Scope) store.NewResponsibility {
+	now := time.Now()
+	n := store.NewResponsibility{Scope: sc, Kind: api.WorkingOn, Origin: api.OriginDerived, LinkedRepo: sess.Repo,
+		ExpiresAt: now.Add(s.maxTerm()), WhileSession: true}
+	switch sc.Kind {
+	case api.ScopePath:
+		n.ExpiresAt, n.WhileSession = now.Add(min(derivedPathTerm, s.maxTerm())), false
+	case api.ScopeMergeRequest:
+		// a provider that fails or does not know it leaves it to the session
+		state, _, err := s.subjectState(ctx, sc)
+		if err != nil {
+			s.Log.Warn("subject lookup failed", "kind", sc.Kind, "err", err)
+		} else if state.Exists && !state.Ended {
+			n.UntilSubject, n.WhileSession = true, false
+		}
+	}
+	return n
+}
+
+func (s *Server) handleTouch(w http.ResponseWriter, r *http.Request, id auth.Identity) {
+	sess, ok := s.activeSession(w, r, id)
+	if !ok {
+		return
+	}
+	var req api.TouchRequest
+	if !decode(w, r, &req) || !scopeCount(w, req.Scopes) {
+		return
+	}
+	ctx := r.Context()
+	// a person with chat off is told nothing and holds nothing
+	if off, err := s.chatOff(ctx, id.Person); err != nil {
+		s.fail(w, r, err)
+		return
+	} else if off {
+		writeJSON(w, http.StatusOK, api.TouchResponse{})
+		return
+	}
+	rd := s.reader(ctx, id)
+	var (
+		out    api.TouchResponse
+		scopes []api.Scope
+		record []store.NewResponsibility
+	)
+	for _, sc := range req.Scopes {
+		checked, no := s.checkScope(sc)
+		if no == nil {
+			var err error
+			// what a session may not read, it records and is told nothing
+			// about; a provider that fails costs the scope, not the answer
+			if no, err = s.mayTake(rd, sess, checked); err != nil {
+				s.Log.Warn("scope check failed", "kind", checked.Kind, "err", err)
+				no = &refusal{http.StatusBadGateway, "provider_failed", "the provider did not answer"}
+			}
+		}
+		if no != nil {
+			out.Refused = append(out.Refused, api.RefusedScope{Scope: sc, Code: no.code, Reason: no.reason})
+			continue
+		}
+		scopes = append(scopes, checked)
+		if !req.Record || sess.Private {
+			continue
+		}
+		if checked.Kind == api.ScopeAlert || checked.Kind == api.ScopeIncident {
+			out.Refused = append(out.Refused, api.RefusedScope{Scope: sc, Code: "not_derived",
+				Reason: "a " + string(checked.Kind) + " is declared, not derived"})
+			continue
+		}
+		record = append(record, s.derived(ctx, sess, checked))
+	}
+	if len(record) > 0 {
+		// a session full of declared ones records nothing, and is still told
+		if _, err := s.Store.SaveResponsibilities(ctx, sess.ID, record); err != nil && !errors.Is(err, store.ErrResponsibilityLimit) {
+			s.fail(w, r, err)
+			return
+		}
+	}
+	if len(scopes) > 0 {
+		if err := s.tell(rd, sess, scopes, &out); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// tell fills a touch answer with the pins the session has not seen and the
+// claims of others on the scopes, and records both as told.
+func (s *Server) tell(rd *reader, sess store.Session, scopes []api.Scope, out *api.TouchResponse) error {
+	pins, err := s.Store.UnseenPins(rd.ctx, sess.ID, scopes, pinCandidates)
+	if err != nil {
+		return err
+	}
+	var readable []store.Pinned
+	var ids []string
+	for _, p := range pins {
+		ok, err := rd.room(p.Room)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			continue
+		}
+		if len(readable) == api.MaxScopeNotices {
+			out.More = true
+			break
+		}
+		readable = append(readable, p)
+		ids = append(ids, p.ID)
+	}
+	list, err := s.Store.ScopedResponsibilities(rd.ctx, scopes)
+	if err != nil {
+		return err
+	}
+	list = slices.DeleteFunc(list, func(x store.Responsibility) bool { return x.Kind != api.Claims || x.Session.ID == sess.ID })
+	if list, err = rd.visible(list); err != nil {
+		return err
+	}
+	out.Claims = ranked(list)
+	out.Claims = out.Claims[:min(len(out.Claims), api.MaxScopeClaims)]
+	for _, c := range out.Claims {
+		ids = append(ids, c.ID)
+	}
+	fresh, err := s.Store.MarkSeen(rd.ctx, sess.ID, ids)
+	if err != nil {
+		return err
+	}
+	for i := range out.Claims {
+		out.Claims[i].New = fresh[out.Claims[i].ID]
+	}
+	for _, p := range readable {
+		if !fresh[p.ID] {
+			continue
+		}
+		msg := p.Message.Message
+		cutBody(&msg)
+		out.Notices = append(out.Notices, api.ScopeNotice{Message: msg, Room: *roomLink(p.Room)})
+	}
+	return nil
+}
+
+// scopeReader decides whom a posted scope reaches: sessions whose person may
+// read the message's room, among the responsibilities the sender may see.
+// It remembers the answers, so that deciding again inside the post's
+// transaction asks neither the providers nor the database twice.
+type scopeReader struct {
+	s      *Server
+	sender *reader
+	room   store.Room
+	kind   api.MessageKind
+	author string
+	seen   map[string]bool // by responsibility id
+	may    map[string]bool // by workstation id
+	reach  api.ScopeReach
+}
+
+// mayRead reports whether a session's person may read the room. An
+// in-cluster agent's service is only known while it calls, so its sessions
+// read the rooms they joined.
+func (p *scopeReader) mayRead(sess store.Session, members []store.Session) (bool, error) {
+	if strings.HasPrefix(sess.Owner.Person, "team:") {
+		return slices.ContainsFunc(members, func(m store.Session) bool { return m.ID == sess.ID }), nil
+	}
+	if ok, cached := p.may[sess.WorkstationID]; cached {
+		return ok, nil
+	}
+	ws, err := p.s.Store.GetWorkstation(p.sender.ctx, sess.WorkstationID)
+	if err != nil {
+		return false, err
+	}
+	ok, err := p.s.reader(p.sender.ctx, p.s.identityOf(ws)).room(p.room)
+	if err == nil {
+		p.may[sess.WorkstationID] = ok
+	}
+	return ok, err
+}
+
+func (p *scopeReader) sees(r store.Responsibility) (bool, error) {
+	if ok, cached := p.seen[r.ID]; cached {
+		return ok, nil
+	}
+	ok, err := p.sender.responsibility(r)
+	if err == nil {
+		p.seen[r.ID] = ok
+	}
+	return ok, err
+}
+
+// resolve applies the table of docs/api.md: a question wakes the claimants,
+// or else those working on the scope now; a warning reaches claimants and
+// those at it now or in the last hour; a note reaches nobody.
+func (p *scopeReader) resolve(list []store.Responsibility, members []store.Session) ([]api.Delivery, error) {
+	p.reach = api.ScopeReach{Pinned: p.reach.Pinned}
+	if p.kind == api.KindNote {
+		return nil, nil
+	}
+	now := time.Now()
+	var claimants, working, warned []store.Responsibility
+	gone := map[string]bool{}
+	for _, r := range list {
+		if r.Session.ID == p.author || r.Session.EndedAt != nil && r.Kind != api.Claims {
+			continue
+		}
+		act := activity(r, now)
+		if r.Kind != api.Claims && act == "" {
+			continue
+		}
+		ok, err := p.sees(r)
+		if err == nil && ok {
+			ok, err = p.mayRead(r.Session, members)
+		}
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case !ok:
+		case r.Session.EndedAt != nil:
+			if r.Kind == api.Claims && !gone[r.Session.ID] {
+				gone[r.Session.ID] = true
+				p.reach.Stopped = append(p.reach.Stopped, api.ReachedSession{Principal: holder(r.Session), Kind: r.Kind})
+			}
+		default:
+			warned = append(warned, r)
+			if r.Kind == api.Claims {
+				claimants = append(claimants, r)
+			} else if r.Kind == api.WorkingOn && act == api.ActiveNow {
+				working = append(working, r)
+			}
+		}
+	}
+	urgency, to := api.UrgencyBoundary, warned
+	if p.kind == api.KindQuestion {
+		urgency, to = api.UrgencyWake, claimants
+		if len(to) == 0 {
+			to = working
+		}
+	}
+	var out []api.Delivery
+	for _, r := range to {
+		if slices.ContainsFunc(out, func(d api.Delivery) bool { return d.SessionID == r.Session.ID }) {
+			continue
+		}
+		reason := api.ReasonScope
+		if r.Kind == api.Claims {
+			reason = api.ReasonClaim
+		}
+		out = append(out, api.Delivery{SessionID: r.Session.ID, Urgency: urgency, Reason: reason})
+		p.reach.Sessions = append(p.reach.Sessions, api.ReachedSession{Principal: holder(r.Session), Kind: r.Kind, Urgency: urgency,
+			AwaySince: awaySince(r.Session)})
+	}
+	p.reach.NobodyResponsible = len(out) == 0 && len(p.reach.Stopped) == 0
+	return out, nil
+}
+
+// addressScope adds a scope to a post: whether it is pinned, and how it is
+// resolved inside the post's transaction. The returned reach is filled by
+// the resolution. It answers the request itself when it returns false.
+func (s *Server) addressScope(w http.ResponseWriter, r *http.Request, id auth.Identity, room store.Room,
+	post *store.NewMessage, sc api.Scope) (*api.ScopeReach, bool) {
+	ctx := r.Context()
+	if room.Kind == api.RoomDirect {
+		writeError(w, http.StatusBadRequest, "bad_request", "scope is for a question, warning or note posted to a room")
+		return nil, false
+	}
+	rd := s.reader(ctx, id)
+	if sc.Kind.InRepo() {
+		ok, err := rd.repo(sc.Repo)
+		if err != nil {
+			s.fail(w, r, err)
+			return nil, false
+		}
+		if !ok {
+			writeError(w, http.StatusForbidden, "forbidden", "you may not read this repository")
+			return nil, false
+		}
+	}
+	p := &scopeReader{s: s, sender: rd, room: room, kind: post.Kind, author: post.Author.SessionID,
+		seen: map[string]bool{}, may: map[string]bool{}}
+	post.Scope, post.Resolve = &sc, p.resolve
+	if post.Kind == api.KindNote || post.Kind == api.KindWarning {
+		state, known, err := s.subjectState(ctx, sc)
+		if err != nil {
+			s.Log.Warn("subject lookup failed", "kind", sc.Kind, "err", err)
+		}
+		// what ended already is pinned to nothing
+		post.Pin = !(state.Exists && state.Ended)
+		post.PinTracked = post.Pin && known && state.Exists
+		p.reach.Pinned = post.Pin
+	}
+	// ask the providers before the transaction holds the room
+	members, err := s.Store.Members(ctx, room.ID, time.Time{})
+	if err == nil {
+		var list []store.Responsibility
+		if list, err = s.Store.ScopedResponsibilities(ctx, []api.Scope{sc}); err == nil {
+			_, err = p.resolve(list, members)
+		}
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return nil, false
+	}
+	return &p.reach, true
+}
+
+// endResponsibilities deletes those past their term and asks the subject
+// providers about a bounded number of the subjects waited for. A provider
+// failure ends nothing.
+func (s *Server) endResponsibilities(ctx context.Context) error {
+	if err := s.Store.PruneResponsibilities(ctx); err != nil {
+		return err
+	}
+	var kinds []string
+	for k := range s.Subjects {
+		kinds = append(kinds, string(k))
+	}
+	if len(kinds) == 0 {
+		return nil
+	}
+	due, err := s.Store.DueSubjects(ctx, kinds, subjectChecks)
+	if err != nil {
+		return err
+	}
+	for _, sc := range due {
+		state, _, err := s.subjectState(ctx, sc)
+		if err != nil {
+			s.Log.Warn("subject lookup failed", "kind", sc.Kind, "err", err)
+			state = providers.SubjectState{}
+		}
+		if err := s.Store.SubjectChecked(ctx, sc, state.Ended); err != nil {
+			return err
+		}
+	}
+	return nil
+}

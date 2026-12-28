@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -58,6 +59,12 @@ type Config struct {
 	AdminsGroup    string
 	GeneralRoom    string
 	RoomLimit      int
+
+	// ScopeKinds names, comma-separated, the scope kinds the server takes;
+	// empty takes all. ResponsibilityMaxTerm ends every responsibility at
+	// the latest.
+	ScopeKinds            string
+	ResponsibilityMaxTerm time.Duration
 
 	TaskIdleClose      time.Duration
 	TaskRetention      time.Duration
@@ -184,6 +191,10 @@ func NewFlagSet(cfg *Config) *flag.FlagSet {
 	fs.StringVar(&cfg.GeneralRoom, "general-room", "general", "name of the general room")
 	fs.IntVar(&cfg.RoomLimit, "room-limit", 10, "repo and task rooms a session may join")
 
+	fs.StringVar(&cfg.ScopeKinds, "scope-kinds", "", "comma-separated scope kinds of responsibilities and messages; empty takes all of path, ticket, branch, merge_request, alert and incident")
+	cfg.ResponsibilityMaxTerm = defaultMaxTerm
+	fs.Var(days{&cfg.ResponsibilityMaxTerm}, "responsibility-max-term", "end every responsibility after this long at the latest")
+
 	cfg.TaskIdleClose = 14 * 24 * time.Hour
 	cfg.TaskRetention = 30 * 24 * time.Hour
 	cfg.RepoRetention = 90 * 24 * time.Hour
@@ -277,6 +288,14 @@ func (c *Config) Validate() error {
 	}
 	if c.MaintenanceInterval <= 0 {
 		errs = append(errs, errors.New("--maintenance-interval must be positive"))
+	}
+	for _, k := range c.scopeKinds() {
+		if !slices.Contains(api.ScopeKinds, k) {
+			errs = append(errs, fmt.Errorf("--scope-kinds: unknown kind %q", k))
+		}
+	}
+	if c.ResponsibilityMaxTerm < 0 {
+		errs = append(errs, errors.New("--responsibility-max-term must not be negative"))
 	}
 	if c.OIDCIssuer == "" && !c.DevAuth {
 		errs = append(errs, errors.New("--oidc-issuer is required unless --dev-auth is set"))

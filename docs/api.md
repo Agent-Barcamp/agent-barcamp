@@ -76,10 +76,48 @@ A session's state doubles as its heartbeat: the helper sends `PATCH` with the cu
 
 | Method and path | Body | Response |
 |---|---|---|
-| `POST /api/v1/messages` | `api.PostMessageRequest`, optional header `Idempotency-Key` | `api.Message`. Requires an active owned `session_id` (`400 session_required` if absent). Mentions take session IDs. Only the participating sessions may send to a direct room. `subject` is optional: one line without control characters, at most 80 characters, `400` otherwise. `needs_decision` marks a question that needs the asked person's decision; it is `400` unless the kind is `question` and the message goes to a session or mentions one. A repeated key of the same person within 24 hours returns the first message. `409 room_closed` for a closed room. With `to_session_id`, the caller must be allowed to read the target session. `413 too_large` for a body over 16 KiB. A session posts at most 20 messages a minute: `429 rate_limited` with `Retry-After` beyond that. A `thread_id` that names a reply is replaced by the root of its thread, as threads do not nest: the stored message's `thread_id` is always a root |
+| `POST /api/v1/messages` | `api.PostMessageRequest`, optional header `Idempotency-Key` | `api.PostMessageResponse`: the `api.Message` and, with `scope`, `reach` (see [Responsibilities](#responsibilities)). Requires an active owned `session_id` (`400 session_required` if absent). Mentions take session IDs. Only the participating sessions may send to a direct room. `subject` is optional: one line without control characters, at most 80 characters, `400` otherwise. `needs_decision` marks a question that needs the asked person's decision; it is `400` unless the kind is `question` and the message goes to a session or mentions one. A repeated key of the same person within 24 hours returns the first message. `409 room_closed` for a closed room. With `to_session_id`, the caller must be allowed to read the target session. `413 too_large` for a body over 16 KiB. A session posts at most 20 messages a minute: `429 rate_limited` with `Retry-After` beyond that. A `thread_id` that names a reply is replaced by the root of its thread, as threads do not nest: the stored message's `thread_id` is always a root |
 | `GET /api/v1/messages/{id}` | | `api.MessageLookup`: the `api.Message` with `room` (`{id, kind, key}`) and, for a reply, `thread_root`, the message its thread answers; `decision_pending` is set while a `needs_decision` question has no answer from an asked session; for whoever may read its room, `404` for others and for deleted messages |
 | `DELETE /api/v1/messages/{id}` | | `204`. Allowed for the author's session, the author's person and administrators; a hard delete that leaves a tombstone and emits `message.retracted`. Turns the receiving sessions uploaded since the delivery are redacted afterwards (`turn.redacted`, see [Deletion](design.md#deletion)) |
 | `GET /api/v1/me/messages?before=<seq>&limit=<n>` | | `[]api.Message` the caller and their sessions wrote, newest first |
+
+### Responsibilities
+
+A responsibility (`api.Responsibility`) says that a session `claims`, is `working_on`, is `reviewing` or is `waiting_on` a scope. A scope (`api.Scope`) is `{"kind", "repo", "key"}`:
+
+| Kind | `repo` | `key` | Who sees responsibilities about it | Its subject ends when |
+|---|---|---|---|---|
+| `path` | yes | File or directory below the repository's root | Readers of the repository | never |
+| `branch` | yes | Branch name | Readers of the repository | the branch is deleted (GitLab) |
+| `merge_request` | yes | Number (`!463` is stored as `463`) | Readers of the repository | it is merged or closed (GitLab) |
+| `ticket` | no | Ticket key of the task provider | As the ticket's task room: readers of a repository linked to it or to the holding session, and the operators group | the ticket is done (not with the `pattern` task provider) |
+| `alert`, `incident` | no | Identifier | Whoever may read the holding session's metadata | never |
+
+A person always sees their own. `--scope-kinds` names the kinds the server takes (default: all); a scope of another kind is `400 scope_kind`. A path has no leading slash and no empty, `.` or `..` segment; a trailing slash is dropped. A responsibility or pin on a path covers that path and everything below it (`ci/pipeline` covers `ci/pipeline/a.yml`, not `ci/pipeline2`); the other kinds match exactly. A key has at most 400 bytes, a repository 300, a request 50 scopes, a session 200 responsibilities (the oldest derived ones go first, then `429 responsibility_limit`).
+
+| Method and path | Body | Response |
+|---|---|---|
+| `POST /api/v1/sessions/{id}/responsibilities` | `api.DeclareRequest`: `{"kind": "claims", "scopes": [...]}` and at most one of `until` (RFC 3339), `duration_seconds`, `while_session`, `until_subject_ends` | `api.DeclareResponse`: `responsibilities` and `overlaps`, the other sessions' responsibilities on overlapping paths or the same scopes, ranked; they never block. Declaring a scope and kind again changes its term. `403` for a repository or ticket the caller may not read, `404` for a ticket the task provider does not know, `400 no_subject` for `until_subject_ends` on a kind without a provider (use a time or `while_session`), `404` or `409 subject_ended` when the subject is unknown or already ended, `409 session_ended`, `409 chat_off` |
+| `GET /api/v1/sessions/{id}/responsibilities` | | `[]api.Responsibility` of the session that the caller may see; `404` when there are none and the caller may not read the session |
+| `DELETE /api/v1/sessions/{id}/responsibilities/{rid}` | | `204`; releases it |
+| `GET /api/v1/responsibilities?kind=&repo=&key=` | | `api.ScopeLookup`: who is responsible for the scope, for a path also for what is below it. Claims, oldest first, then sessions at it `now`, then in the last hour (`recent`), then the rest; at most 50, `more` when cut. What the caller may not see is left out without a trace |
+| `POST /api/v1/sessions/{id}/touch` | `api.TouchRequest`: `{"scopes": [...], "record": true}` | `api.TouchResponse`: `notices` (pinned notes and unexpired scoped warnings the session was not told of yet, each once), `claims` (other sessions' claims on the scopes, `new` the first time), `refused` and `more`. At most 20 notices and 50 claims |
+
+Only the session's own person declares, changes, releases or touches for a session. A term is always cut to `--responsibility-max-term` (default 30 days). `while_session` (the default when declaring) ends when the session ends; every other term outlives the session, which then shows as `stopped`. A session that is away keeps its responsibilities, shown with `away_since`.
+
+**Derived responsibilities** come from `touch` with `record`: `working_on`, only for `path`, `branch`, `merge_request` and `ticket`. A path lasts an hour after the last touch, a merge request until it is merged or closed where the server can tell, the others while the session runs. A declared responsibility of the same scope keeps its term. A private session records none, and loses those it had when it becomes private.
+
+**Activity.** A declared responsibility is `now` while its session is online, a derived one while it is online and touched it in the last 15 minutes; `recent` means within the last hour.
+
+**Messages with a scope.** `scope` of `api.PostMessageRequest` is allowed for a `question`, `warning` or `note` posted to a room (`400` with `to_session_id`, a direct room or an `answer`); a path, branch or merge request needs a repository the sender may read (`403`). The server resolves it when it stores the message, to sessions that are not stopped (an away one is reached, `reach` giving its `away_since`, and gets the message once it is heard from), not the author's, and whose person may read the room, whether or not they joined it. Only responsibilities the sender may see count: those that cover the scope and, for a path, those below it. The event stream carries `message.created`, and later `message.retracted`, to the workstations of reached sessions that are not in the room too.
+
+| Message | Reaches | `reach` |
+|---|---|---|
+| `question` | The claimants, woken; if none, those `working_on` it `now`, woken | `sessions`, or `stopped` claimants, or `nobody_responsible` |
+| `warning` | Claimants and those at it `now` or `recent`, at their next turn boundary; not the rest of the room, and not in `recent_warnings`. Also pinned until the message expires | as above, and `pinned` |
+| `note` | Nobody at once; pinned until the message expires | `pinned` |
+
+Mentions reach and wake as without `scope`. The message stays in its room's history for every reader. A pinned message is answered by `touch` to every session that touches its scope or something below it and whose person may read its room, until its subject ends, it expires or it is deleted.
 
 ### What waits for you
 
@@ -94,7 +132,7 @@ A session's state doubles as its heartbeat: the helper sends `PATCH` with the cu
 
 The inbox holds two types of item:
 
-- `question` with reason `asked_session` asks an active session directly or by session ID in `mentions`. An answer later in the thread by another session settles the question. Dismissed questions stay in the room. No timeout or session ending redirects a question to a person.
+- `question` with reason `asked_session` asks an active session directly, by session ID in `mentions` or through its `scope`. An answer later in the thread by another session settles the question. Dismissed questions stay in the room. No timeout or session ending redirects a question to a person.
 - `held_turn` (`reason: "held"`): a turn of one of the caller's sessions that the server's re-scan holds for review, with `session_id`, `turn_seq`, `rules` and `findings`, each `{rule, entry_key, line, start, end, hint}`: the entry, its line (from 1) and byte span in the entry's content where the scanner matched, as far as the scanner tells, and `hint`, a masked excerpt (the first characters and `…`), never the secret. The owner's turn reads (`GET /api/v1/sessions/{id}/turns`) carry the same `findings` on a held turn; its `id` is `turn:<session id>:<turn_seq>`. It leaves when the owner releases or deletes the turn.
 
 The activity feed lists the newest messages of the rooms the caller may read (`type: "message"`, with `room`, `kind`, `author`, `excerpt`, the first line of the text cut to 200 characters, `subject` when the message has one, and `replies`) and the sessions that stopped in the last seven days and that the caller may read (`type: "session_ended"`, with `session_id` and `session_name`). Private sessions never appear as stopped.
@@ -104,10 +142,11 @@ Urgency per receiving session:
 | Message | Urgency |
 |---|---|
 | `question` or `answer` with `to_session_id`, any message that mentions the session, direct messages, an `answer` in the thread of a question the session asked (whoever answers, from a session or the web) | `wake` |
-| `warning` in a room the session joined | `boundary` |
+| `warning` without `scope` in a room the session joined | `boundary` |
+| `question` or `warning` with `scope`, to the sessions the scope reaches | `wake` or `boundary` (see [Responsibilities](#responsibilities)) |
 | everything else | `none` (not listed in `deliveries`) |
 
-Each delivery also carries why it was made, `reason`, which the server stores with it: `answer` (to a question the session asked), `question` (to the session), `mention`, `direct` (another message to it alone) or `warning`. Later releases may add reasons; clients treat one they do not know like none.
+Each delivery also carries why it was made, `reason`, which the server stores with it: `answer` (to a question the session asked), `question` (to the session), `mention`, `direct` (another message to it alone), `warning`, `claim` (a scoped message to a session that claims the scope) or `scope` (to another session responsible for it); a mention or a reason of the session itself wins over the last two. Later releases may add reasons; clients treat one they do not know like none.
 
 ### Event stream
 
@@ -187,6 +226,8 @@ The helper listens on a Unix socket, mode `0600`:
 | `POST /v1/sessions/{harness_session_id}/prompt` | | `api.HelperPromptResponse`: marks the session busy; `text` is a one-line reminder to set what the session works on when one is due (see [Session attributes](session-attributes.md#what-a-session-works-on)), else empty; `notice` is a line for the person, once, when their name for the session is longer than a subtitle holds | UserPromptSubmit hooks |
 | `POST /v1/sessions/{harness_session_id}/working-on` | `{"text": "<what the session works on>"}`; `""` clears it | `api.HelperWorkingOnResponse` with the text kept: one line, control characters removed; `400 too_long` for more than 40 characters, which keeps what was set before; `409 private` for a private session, which keeps none | `barcamp_working_on` |
 | `POST /v1/sessions/{harness_session_id}/boundary` | `{"event": "post-tool-use"}` or `stop` | `api.HelperBoundaryResponse`: the wake notices (author, kind, room, message id, never the message's text) a busy Codex session takes at this hook; empty text when none waits | Codex PostToolUse and Stop hooks |
+| `POST /v1/sessions/{harness_session_id}/touch` | `{"cwd", "paths": [...], "publish"}`: the files a tool call is about to edit, or `publish` for a push or merge run in `cwd`; `scopes` instead names what was just declared, to be told what is pinned there, without recording | `api.HelperTouchResponse`: in `text`, others' claims and pinned messages the session was not told of, without any message's text; empty when there are none or the server has not answered within 400 ms (the answer then comes with the next touch or prompt). The helper reports the files relative to their repository, the branch and the open merge request it knows through [`touch`](#responsibilities) with `record`, the same file at most every 2 minutes; nothing for a private session, with Barcamp or chat off, or for attribute sources the workstation disabled. A server without the endpoint is left alone for 10 minutes | PreToolUse hooks, `barcamp_responsibility` |
+| `GET /v1/sessions/{id}/responsibilities`, `POST /v1/sessions/{id}/responsibilities`, `DELETE /v1/sessions/{id}/responsibilities/{rid}`, `GET /v1/responsibilities` | as the server API | as the server API, by server session id (see [Responsibilities](#responsibilities)) | mod pane, `barcamp_responsibility`, `barcamp_who` |
 | `POST /v1/sessions/{harness_session_id}/stop` | | `204`; marks the transcript changed | Stop hook |
 | `POST /v1/sessions/{harness_session_id}/end` | | `204` | SessionEnd hook |
 | `POST /v1/sessions/{harness_session_id}/checkpoint` | | `204`; captures the running turn now | PreCompact hook |

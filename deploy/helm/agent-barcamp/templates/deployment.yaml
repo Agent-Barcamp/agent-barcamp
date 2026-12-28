@@ -99,6 +99,10 @@ spec:
               value: {{ .generalRoom | quote }}
             - name: BARCAMP_ROOM_LIMIT
               value: {{ .roomLimit | quote }}
+            - name: BARCAMP_SCOPE_KINDS
+              value: {{ .scopeKinds | quote }}
+            - name: BARCAMP_RESPONSIBILITY_MAX_TERM
+              value: {{ .responsibilityMaxTerm | quote }}
             - name: BARCAMP_TASK_IDLE_CLOSE
               value: {{ .taskIdleClose | quote }}
             - name: BARCAMP_TASK_RETENTION

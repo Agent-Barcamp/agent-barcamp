@@ -2,7 +2,7 @@
 // under `node --test` against plugins/testdata/statusline.json, the cases the
 // helper's own renderer (Codex, the classic statusLine) must match too.
 
-import type { Attribute, HelperStatus, InboxItem, InboxRoom, Principal, Session, Snapshot, StatusMemory, StatusRoom } from '../types'
+import type { Attribute, HelperStatus, InboxItem, InboxRoom, Principal, Session, Snapshot, StatusMemory, StatusRoom, Responsibility, Scope } from '../types'
 
 /** The colour role of a run of text. `brand` is Agent Barcamp itself, never a state. */
 export type Color = 'brand' | 'ok' | 'error' | 'attention' | 'question' | 'muted'
@@ -243,6 +243,33 @@ export function sessionName(session: Session): string {
   const workingOn = value('working_on')
   if (workingOn) return subtitleOf(workingOn, ticket)
   return value('branch') ?? session.id.slice(0, 8)
+}
+
+/**
+ * A scope as agents write it and people read it (api.Scope.Ref): a path of
+ * the repository is bare, its merge request `!N`.
+ */
+export function scopeRef({ kind, repo = '', key }: Scope, own = ''): string {
+  const inRepo = kind === 'path' || kind === 'branch' || kind === 'merge_request'
+  let ref = `${kind}:${key}`
+  if (inRepo && (repo !== own || key.includes(':'))) ref = `${kind}:${repo}:${key}`
+  else if (kind === 'path') ref = key
+  else if (kind === 'merge_request') ref = `!${key}`
+  return displayLine(ref, 120)
+}
+
+const HOLDS = { claims: 'claims', working_on: 'works on', reviewing: 'reviews', waiting_on: 'waits on' } as const
+
+/** What a session is responsible for on one line, claims first, a few of each. */
+export function holdsText(held: readonly Responsibility[], own = ''): string {
+  return Object.entries(HOLDS)
+    .flatMap(([kind, verb]) => {
+      const refs = [...new Set(held.filter(one => one.kind === kind).map(one => scopeRef(one.scope, own)))]
+      if (refs.length === 0) return []
+      const more = refs.length > 3 ? ` +${refs.length - 3}` : ''
+      return [`${verb} ${refs.slice(0, 3).join(', ')}${more}`]
+    })
+    .join(' · ')
 }
 
 /** A room as the web names it: `#acme/api`, `#PROJ-7`, `direct messages`. */

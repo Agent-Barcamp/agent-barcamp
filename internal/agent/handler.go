@@ -115,6 +115,19 @@ func (a *Agent) Handler() http.Handler {
 		writeJSON(w, 200, resp)
 		return true
 	}))
+	mux.HandleFunc("POST /v1/sessions/{hsid}/touch", session(func(w http.ResponseWriter, r *http.Request, hsid string) bool {
+		var req api.HelperTouchRequest
+		if err := readJSON(r, &req); err != nil {
+			writeError(w, 400, "bad_request", err.Error())
+			return true
+		}
+		resp, err := a.Touch(r.Context(), hsid, req)
+		if errors.Is(err, errUnknownSession) {
+			return false
+		}
+		writeJSON(w, 200, resp)
+		return true
+	}))
 	mux.HandleFunc("POST /v1/sessions/{hsid}/working-on", session(func(w http.ResponseWriter, r *http.Request, hsid string) bool {
 		var req api.HelperWorkingOnRequest
 		if err := readJSON(r, &req); err != nil {
@@ -301,6 +314,11 @@ func (a *Agent) Handler() http.Handler {
 		"GET /v1/sessions/{id}/exchanges",
 		"GET /v1/sessions/{id}/turns",
 		"GET /v1/sessions/{id}/summary",
+		// declared responsibilities, by server session id, and the lookup
+		"GET /v1/sessions/{id}/responsibilities",
+		"POST /v1/sessions/{id}/responsibilities",
+		"DELETE /v1/sessions/{id}/responsibilities/{rid}",
+		"GET /v1/responsibilities",
 		// held turns of any of the person's sessions, by server session id
 		"POST /v1/sessions/{id}/turns/{seq}/release",
 		"DELETE /v1/sessions/{id}/turns/{seq}",

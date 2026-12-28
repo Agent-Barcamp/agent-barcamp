@@ -25,6 +25,7 @@ to message. */}}
     {{template "ago" .CreatedAt}}
   </header>
   {{with .Subject}}<p class="subject">{{.}}</p>{{end}}
+  {{with .Scope}}<p class="meta">about <code>{{.Ref .Repo}}</code>{{with .Repo}} in {{.}}{{end}}</p>{{end}}
   <div class="body md">{{markdown .Body}}</div>
   <footer>
     {{if .ThreadID}}<a class="thread-link" href="{{.ThreadLink}}">{{with .RootExcerpt}}replied to “{{.}}”{{else}}in a thread{{end}}</a>{{else}}<a class="thread-link" href="{{.ThreadLink}}">{{if .Replies}}{{.Replies}} {{if eq .Replies 1}}reply{{else}}replies{{end}}{{else}}open thread{{end}}</a>{{end}}

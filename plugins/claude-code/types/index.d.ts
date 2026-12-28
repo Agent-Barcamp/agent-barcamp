@@ -111,8 +111,16 @@ export type Message = {
   needs_decision?: boolean
   mentions?: string[]
   thread_id?: string
+  /** What the message is about, if its author said. */
+  scope?: Scope
   created_at: string
 }
+
+/** What a responsibility or a message is about (api.Scope). */
+export type Scope = { kind: string; repo?: string; key: string }
+
+/** `GET /v1/sessions/{id}/responsibilities`: what a session holds. */
+export type Responsibility = { kind: 'claims' | 'working_on' | 'reviewing' | 'waiting_on'; scope: Scope }
 
 /**
  * `GET /v1/messages/{id}`: a message with its room and, for a reply, the
@@ -128,7 +136,7 @@ export type MessageLookup = Message & {
 }
 
 /** Why a message was delivered; a newer server may send others. */
-export type DeliveryReason = 'question' | 'mention' | 'answer' | 'warning' | 'direct'
+export type DeliveryReason = 'question' | 'mention' | 'answer' | 'warning' | 'direct' | 'claim' | 'scope'
 
 export type Session = {
   started_at?: string
@@ -248,7 +256,7 @@ export type InboxState = {
 export type DismissedItem = { item: InboxItem; until: number }
 
 /** One session around the fire and the joined rooms it sits in, by name. */
-export type Seat = { session: Session; rooms: string[] }
+export type Seat = { session: Session; rooms: string[]; holds?: Responsibility[] }
 
 /** What the pane shows; the poller fills it while the pane is open. */
 export type PaneData = {

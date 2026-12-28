@@ -42,6 +42,7 @@ import {
   age,
   agentMayAnswer,
   countdown,
+  holdsText,
   namedRooms,
   paneHeader,
   personName,
@@ -253,7 +254,7 @@ function aroundTheFire(
     <Box flexDirection="column">
       {heading($, e, 'fire', seats.length > 0 ? PHRASES.counted(PHRASES.aroundTheFire, seats.length) : PHRASES.aroundTheFire)}
       {!seats.some(s => s.session.id !== mine) && <Text dimColor>Nobody else is here yet.</Text>}
-      {seats.map(({ session }) => (
+      {seats.map(({ session, holds }) => [
         <Text wrap="truncate-end">
           <Text color={THEME[SEAT_COLOR[session.state]]}>{`● ${seatState(session, now)}`}</Text>
           <Text weight="bold">{` ${sessionName(session)}`}</Text>
@@ -267,8 +268,11 @@ function aroundTheFire(
               HARNESS_NAME[session.harness] ?? session.harness,
             ].join(' · ')}`}
           </Text>
-        </Text>
-      ))}
+        </Text>,
+        holdsText(holds ?? [], session.repo) !== '' && (
+          <Text wrap="truncate-end" color={THEME.muted}>{`  ${holdsText(holds ?? [], session.repo)}`}</Text>
+        ),
+      ])}
       {stopped > 0 && <Text dimColor>{PHRASES.stoppedSessions(stopped)}</Text>}
     </Box>
   )

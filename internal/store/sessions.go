@@ -261,6 +261,14 @@ func updateSession(ctx context.Context, tx pgx.Tx, before Session, upd SessionUp
 	if err != nil {
 		return Session{}, err
 	}
+	// a private session keeps nothing derived, and an ended one nothing that
+	// lasts while it runs
+	if ended := upd.State != nil && *upd.State == api.StateEnded; private || ended {
+		if _, err := tx.Exec(ctx, `DELETE FROM responsibilities WHERE session_id = $1
+			AND (($2 AND origin = 'derived') OR ($3 AND while_session))`, before.ID, private, ended); err != nil {
+			return Session{}, err
+		}
+	}
 	return getSession(ctx, tx, before.ID)
 }
 
