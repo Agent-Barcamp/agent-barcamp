@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -298,6 +299,125 @@ func TestScopedDelivery(t *testing.T) {
 		if code := alice.do("POST", "/api/v1/messages", req, nil); code != http.StatusBadRequest {
 			t.Fatalf("%s: %d", name, code)
 		}
+	}
+}
+
+func repoScope(repo string) api.Scope {
+	return api.Scope{Kind: api.ScopeRepo, Repo: repo}
+}
+
+// A repository as a whole is covered by what is about anything in it, and
+// covers it.
+func TestRepositoryScope(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
+	dave := join(t, r, "dev:dave:acme-devs", "acme/api")
+	erin := join(t, r, "dev:erin:acme-devs", "acme/api")
+	frank := join(t, r, "dev:frank:acme-devs", "acme/apix") // starts the same
+	grace := join(t, r, "dev:grace:acme-devs", "acme/web")  // same group
+	whole, file := repoScope("acme/api"), pathScope("acme/api", "cmd/main.go")
+	branch := api.Scope{Kind: api.ScopeBranch, Repo: "acme/api", Key: "feat/x"}
+	mr := api.Scope{Kind: api.ScopeMergeRequest, Repo: "acme/api", Key: "7"}
+
+	got := alice.say(api.KindQuestion, "who owns the repository?", whole)
+	if !got.Reach.NobodyResponsible {
+		t.Fatalf("nobody: %+v", got.Reach)
+	}
+
+	bob.touch(true, file)
+	dave.declare(api.Claims, branch)
+	erin.declare(api.WorkingOn, mr)
+	frank.declare(api.Claims, pathScope("acme/apix", "a"))
+	grace.declare(api.Claims, pathScope("acme/web", "a"))
+	alice.declare(api.Claims, api.Scope{Kind: api.ScopeAlert, Key: "DiskFull"})
+
+	want(t, "everyone in the repository", slices.Sorted(slices.Values(holders(dave.lookup(whole)))),
+		slices.Sorted(slices.Values([]string{bob.id, dave.id, erin.id}))...)
+
+	// a question wakes only who claims the repository as a whole
+	got = alice.say(api.KindQuestion, "may I?", whole)
+	if !got.Reach.NobodyResponsible || len(got.Reach.Sessions) != 0 || len(got.Reach.Stopped) != 0 {
+		t.Fatalf("narrower claims are woken: %+v", got.Reach)
+	}
+
+	warn := alice.say(api.KindWarning, "main moved", whole)
+	want(t, "a warning reaches everyone in it", reached(warn.Reach),
+		slices.Sorted(slices.Values([]string{bob.id + " boundary", dave.id + " boundary", erin.id + " boundary"}))...)
+
+	// whoever comes later is told once, by whatever it touches there
+	note := alice.say(api.KindNote, "2.0 is out", whole)
+	for i, sc := range []api.Scope{pathScope("acme/api", "docs/x.md"), branch, mr} {
+		late := join(t, r, "dev:late"+strconv.Itoa(i)+":acme-devs", "acme/api")
+		var ids []string
+		for _, n := range late.touch(false, sc).Notices {
+			ids = append(ids, n.ID)
+		}
+		want(t, "notices on "+string(sc.Kind), ids, note.ID, warn.ID)
+		if again := late.touch(false, file); len(again.Notices) != 0 {
+			t.Fatalf("told twice: %+v", again.Notices)
+		}
+	}
+	if got := frank.touch(false, pathScope("acme/apix", "a")); len(got.Notices) != 0 {
+		t.Fatalf("another repository: %+v", got.Notices)
+	}
+	if got := grace.touch(false, pathScope("acme/web", "a")); len(got.Notices) != 0 {
+		t.Fatalf("another repository of the group: %+v", got.Notices)
+	}
+
+	// claimed as a whole: never derived, and told once per session
+	if got := erin.touch(true, whole); len(got.Refused) != 1 || got.Refused[0].Code != "not_derived" {
+		t.Fatalf("a derived repository: %+v", got.Refused)
+	}
+	claim := erin.declare(api.Claims, whole)
+	want(t, "overlaps of the whole", slices.Sorted(slices.Values(holders(claim.Overlaps))),
+		slices.Sorted(slices.Values([]string{bob.id, dave.id}))...)
+	c := bob.touch(true, file).Claims
+	if len(c) != 1 || c[0].Scope != whole || !c[0].New {
+		t.Fatalf("first telling %+v", c)
+	}
+	if c = bob.touch(true, pathScope("acme/api", "other")).Claims; len(c) != 1 || c[0].New {
+		t.Fatalf("second telling %+v", c)
+	}
+
+	got = alice.say(api.KindQuestion, "may I now?", whole)
+	want(t, "claimants of the whole", reached(got.Reach), erin.id+" wake")
+	got = alice.say(api.KindQuestion, "may I edit it?", file)
+	want(t, "a file of a claimed repository", reached(got.Reach), erin.id+" wake")
+	got = alice.say(api.KindQuestion, "and the branch?", branch)
+	want(t, "a narrower claim does not hide the wider", reached(got.Reach),
+		slices.Sorted(slices.Values([]string{dave.id + " wake", erin.id + " wake"}))...)
+}
+
+// Narrower claims, however many, do not crowd out those of the whole
+// repository.
+func TestRepositoryClaimantIsNotCrowdedOut(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
+	dave := join(t, r, "dev:dave:acme-devs", "acme/api")
+	sql(t, r, `INSERT INTO responsibilities (session_id, scope_kind, scope_repo, scope_key, kind, origin, expires_at, created_at)
+		SELECT $1, 'path', 'acme/api', 'f' || i, 'claims', 'declared', now() + interval '1 day', now() - interval '1 day'
+		FROM generate_series(1, 600) i`, bob.id)
+	dave.declare(api.Claims, repoScope("acme/api"))
+	got := alice.say(api.KindQuestion, "may I?", repoScope("acme/api"))
+	want(t, "claimants of the whole", reached(got.Reach), dave.id+" wake")
+}
+
+// A repository is one only its readers may claim or post about.
+func TestRepositoryScopeAccess(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	carol := join(t, r, "dev:carol", "secret/x")
+	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
+	secret := repoScope("secret/x")
+	carol.declare(api.Claims, secret, pathScope("secret/x", "k"))
+	want(t, "another sees nothing", holders(bob.lookup(secret)))
+	bob.must(http.StatusForbidden, "POST", "/api/v1/sessions/"+bob.id+"/responsibilities",
+		api.DeclareRequest{Kind: api.Claims, Scopes: []api.Scope{secret}}, nil)
+	bob.must(http.StatusForbidden, "POST", "/api/v1/messages",
+		api.PostMessageRequest{SessionID: bob.id, RoomID: bob.room.ID, Kind: api.KindNote, Body: "x", Scope: &secret}, nil)
+	if got := bob.touch(false, secret); len(got.Claims) != 0 || len(got.Refused) != 1 {
+		t.Fatalf("touch %+v", got)
 	}
 }
 
