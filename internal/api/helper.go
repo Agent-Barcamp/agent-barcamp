@@ -106,6 +106,40 @@ type HelperTouchRequest struct {
 	Scopes  []Scope  `json:"scopes,omitempty"`
 }
 
+// HelperScopesRequest asks the helper to check scopes against the session's
+// checkouts before they are used
+// (POST /v1/sessions/{harness_session_id}/scopes). New says that paths which
+// don't exist are files about to be created.
+type HelperScopesRequest struct {
+	Scopes []Scope `json:"scopes"`
+	New    bool    `json:"new,omitempty"`
+}
+
+// HelperScopesResponse holds one checked scope per scope asked for.
+type HelperScopesResponse struct {
+	Scopes []CheckedScope `json:"scopes"`
+}
+
+// CheckedScope is a scope as the workstation knows it. A path of a
+// repository checked out for the session is relative to the repository's
+// root, spelled as the file system has it.
+type CheckedScope struct {
+	Scope Scope `json:"scope"`
+	// CheckedOut is set when the scope's repository is checked out for the
+	// session.
+	CheckedOut bool `json:"checked_out,omitempty"`
+	// Missing is set for a path that the checkout does not have.
+	Missing bool `json:"missing,omitempty"`
+	// Local is set for a branch that the checkout has.
+	Local bool `json:"local,omitempty"`
+	// Closest is the path or local branch a missing one may misspell.
+	Closest string `json:"closest,omitempty"`
+	// Note says how the path was read, where that may not be obvious.
+	Note string `json:"note,omitempty"`
+	// Problem says why the path is refused whatever else is known.
+	Problem string `json:"problem,omitempty"`
+}
+
 // HelperTouchResponse carries what the agent is told before the call: the
 // claims of others and pinned messages, each once, "" when there is nothing
 // or the server has not answered in time.

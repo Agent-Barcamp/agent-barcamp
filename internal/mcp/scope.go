@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,7 +17,7 @@ import (
 )
 
 // scopeHelp says how a tool takes a scope (api.ParseScope).
-const scopeHelp = "a file or directory of this session's repository (ci/pipeline/), !<number> for a merge request, or branch:<name>, " +
+const scopeHelp = "an existing file or directory of this session's repository (ci/pipeline/), !<number> for a merge request, or branch:<name>, " +
 	"ticket:<key>, alert:<name>, incident:<id>; another repository as path:group/project:<path>, a whole one as repo:group/project"
 
 var errNoResponsibilities = errors.New("the server is older and has no responsibilities: use a room and mentions")
@@ -49,6 +48,7 @@ type ResponsibilityInput struct {
 	Kind   api.ResponsibilityKind `json:"kind,omitempty" jsonschema:"claims (others ask before they change it; the default), working_on, reviewing or waiting_on; release takes every kind without it"`
 	Scopes []string               `json:"scopes,omitempty" jsonschema:"what, for declare and release"`
 	Until  string                 `json:"until,omitempty" jsonschema:"declare only, how long: session (while this session runs, the default), subject_ends (until the merge request merges or the ticket closes), a duration such as 2h or 3d, or an RFC 3339 time"`
+	New    bool                   `json:"new,omitempty" jsonschema:"declare only: the paths that don't exist yet are files you are about to create"`
 }
 
 type scopeRow struct {
@@ -76,6 +76,7 @@ type ResponsibilityOutput struct {
 // WhoInput is barcamp_who's input.
 type WhoInput struct {
 	Scope string `json:"scope" jsonschema:"what you want to know about"`
+	New   bool   `json:"new,omitempty" jsonschema:"the path does not exist yet: it is a file you are about to create"`
 }
 
 // WhoOutput is barcamp_who's structured result: untrusted peer content.
@@ -165,6 +166,10 @@ func (s *server) responsibility(ctx context.Context, _ *mcp.CallToolRequest, in 
 		if err != nil {
 			return nil, none, err
 		}
+		scopes, said, err := s.resolveScopes(ctx, me, scopes, in.New)
+		if err != nil {
+			return nil, none, err
+		}
 		t, err := term(in.Until)
 		if err != nil {
 			return nil, none, err
@@ -178,11 +183,11 @@ func (s *server) responsibility(ctx context.Context, _ *mcp.CallToolRequest, in 
 		}
 		out.Responsibilities, out.Overlaps = scopeRows(resp.Responsibilities, me.Repo), scopeRows(resp.Overlaps, me.Repo)
 		out.ActedAs = actedAs(me)
-		var said []string
+		var declared []string
 		for _, r := range out.Responsibilities {
-			said = append(said, fmt.Sprintf("%s %s %s", r.Kind, r.Scope, r.Until))
+			declared = append(declared, fmt.Sprintf("%s %s %s", r.Kind, r.Scope, r.Until))
 		}
-		text := "Declared: " + strings.Join(said, "; ") + "." + asNote(me)
+		text := "Declared: " + strings.Join(declared, "; ") + "." + said + asNote(me)
 		// what is pinned there; an older helper or server answers nothing
 		var told api.HelperTouchResponse
 		if err := s.o.Helper.Do(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(me.HarnessSessionID)+"/touch",
@@ -207,8 +212,8 @@ func (s *server) responsibility(ctx context.Context, _ *mcp.CallToolRequest, in 
 			return nil, none, err
 		}
 		var released []string
-		for _, r := range list {
-			if !slices.Contains(scopes, r.Scope) || (in.Kind != "" && r.Kind != in.Kind) {
+		for _, r := range s.held(ctx, me, list, scopes) {
+			if in.Kind != "" && r.Kind != in.Kind {
 				continue
 			}
 			if err := s.o.Helper.Do(ctx, http.MethodDelete, path+"/"+url.PathEscape(r.ID), nil, nil); err != nil {
@@ -236,16 +241,19 @@ func (s *server) who(ctx context.Context, _ *mcp.CallToolRequest, in WhoInput) (
 	if err != nil {
 		return nil, none, err
 	}
-	q := url.Values{"kind": {string(sc.Kind)}, "repo": {sc.Repo}, "key": {sc.Key}}
-	var resp api.ScopeLookup
-	if err := s.o.Helper.Do(ctx, http.MethodGet, "/v1/responsibilities?"+q.Encode(), nil, &resp); err != nil {
-		return nil, none, scopeError(err)
+	checked, err := s.checkScopes(ctx, me, []api.Scope{sc}, in.New)
+	if err != nil {
+		return nil, none, err
+	}
+	resp, sc, said, err := s.lookupScope(ctx, me, checked[0], in.New)
+	if err != nil {
+		return nil, none, err
 	}
 	out := WhoOutput{Scope: sc.Ref(me.Repo), Responsibilities: scopeRows(resp.Responsibilities, me.Repo), More: resp.More}
 	if len(out.Responsibilities) == 0 {
-		return textResult("Nobody is responsible for " + out.Scope + "."), out, nil
+		return textResult("Nobody is responsible for " + out.Scope + "." + said), out, nil
 	}
-	return jsonResult("Who is responsible for "+out.Scope+", claims first.\n"+untrusted, out.Responsibilities, out)
+	return jsonResult("Who is responsible for "+out.Scope+", claims first."+said+"\n"+untrusted, out.Responsibilities, out)
 }
 
 // reachFacts says whom the scope of a posted message reached; the stopped

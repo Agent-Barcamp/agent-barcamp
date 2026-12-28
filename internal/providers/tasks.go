@@ -102,6 +102,7 @@ func (j *Jira) Lookup(ctx context.Context, key string) (Task, error) {
 		h.Set("Authorization", "Bearer "+j.cfg.Token)
 	}
 	var issue struct {
+		Key    string `json:"key"`
 		Fields struct {
 			Status struct {
 				StatusCategory struct {
@@ -118,6 +119,9 @@ func (j *Jira) Lookup(ctx context.Context, key string) (Task, error) {
 		return Task{}, fmt.Errorf("jira: %w", err)
 	default:
 		t = Task{Exists: true, Done: issue.Fields.Status.StatusCategory.Key == "done"}
+		if issue.Key != key {
+			t.Key = issue.Key
+		}
 	}
 	j.cache.put(key, t, j.cfg.CacheTTL)
 	return t, nil

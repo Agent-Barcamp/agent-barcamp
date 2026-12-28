@@ -130,6 +130,19 @@ func (a *Agent) Handler() http.Handler {
 		writeJSON(w, 200, resp)
 		return true
 	}))
+	mux.HandleFunc("POST /v1/sessions/{hsid}/scopes", session(func(w http.ResponseWriter, r *http.Request, hsid string) bool {
+		var req api.HelperScopesRequest
+		if err := readJSON(r, &req); err != nil || len(req.Scopes) > api.MaxScopes {
+			writeError(w, 400, "bad_request", "name at most 50 scopes")
+			return true
+		}
+		resp, err := a.ResolveScopes(r.Context(), hsid, req)
+		if errors.Is(err, errUnknownSession) {
+			return false
+		}
+		writeJSON(w, 200, resp)
+		return true
+	}))
 	mux.HandleFunc("POST /v1/sessions/{hsid}/working-on", session(func(w http.ResponseWriter, r *http.Request, hsid string) bool {
 		var req api.HelperWorkingOnRequest
 		if err := readJSON(r, &req); err != nil {

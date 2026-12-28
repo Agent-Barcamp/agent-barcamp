@@ -212,7 +212,7 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request, id au
 	}
 	var reach *api.ScopeReach
 	if req.Scope != nil {
-		if reach, ok = s.addressScope(w, r, id, room, &post, *req.Scope); !ok {
+		if reach, ok = s.addressScope(w, r, id, room, &post, sess.Repo, *req.Scope); !ok {
 			return
 		}
 	}

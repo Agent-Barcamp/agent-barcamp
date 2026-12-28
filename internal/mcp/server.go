@@ -362,6 +362,35 @@ func (s *server) resolveRoom(ctx context.Context, ref string) (roomRef, error) {
 		"(kind repo, key group/project; or kind task, key PROJ-123), or list the rooms with barcamp_rooms", ref)
 }
 
+// repoRoom refers to the room of a repository a scope names, which may be
+// keyed in another spelling, as of the Git remote: the session's own, else
+// the one keyed exactly so, else one the caller is in, else any.
+func (s *server) repoRoom(ctx context.Context, repo, own string) (string, error) {
+	rooms, err := s.readableRooms(ctx)
+	if err != nil {
+		return "", err
+	}
+	ref, best := string(api.RoomRepo)+":"+repo, 0
+	for _, r := range rooms {
+		if r.Kind != api.RoomRepo || !strings.EqualFold(r.Key, repo) {
+			continue
+		}
+		rank := 1
+		switch {
+		case r.Key == own:
+			rank = 4
+		case r.Key == repo:
+			rank = 3
+		case r.Joined:
+			rank = 2
+		}
+		if rank > best {
+			ref, best = r.ID, rank
+		}
+	}
+	return ref, nil
+}
+
 // PostInput is barcamp_post's input.
 type PostInput struct {
 	Kind          api.MessageKind `json:"kind" jsonschema:"question, answer, warning or note"`
@@ -371,7 +400,8 @@ type PostInput struct {
 	Body          string          `json:"body" jsonschema:"the message, at most 16 KiB"`
 	Thread        string          `json:"thread,omitempty" jsonschema:"message id this replies to; it must be in the room posted to (for a question asked in a room, post to that room and mention the asker's session)"`
 	Mentions      []string        `json:"mentions,omitempty" jsonschema:"session ids to wake; only for sessions you already know"`
-	Scope         string          `json:"scope,omitempty" jsonschema:"what the message is about, so that it reaches whoever is responsible: a file or directory of this session's repository, !<merge request>, or branch:, ticket:, alert: or incident: with a name; another repository as path:group/project:<path>, a whole one as repo:group/project. With scope, room is optional; only for question, warning and note"`
+	Scope         string          `json:"scope,omitempty" jsonschema:"what the message is about, so that it reaches whoever is responsible: an existing file or directory of this session's repository, !<merge request>, or branch:, ticket:, alert: or incident: with a name; another repository as path:group/project:<path>, a whole one as repo:group/project. With scope, room is optional; only for question, warning and note"`
+	New           bool            `json:"new,omitempty" jsonschema:"the path in scope does not exist yet: it is a file you are about to create"`
 	NeedsDecision bool            `json:"needs_decision,omitempty" jsonschema:"the asked session's person has to decide, such as an approval or a change to shared or production state; only for kind question with session or mentions"`
 }
 
@@ -430,11 +460,17 @@ func (s *server) post(ctx context.Context, _ *mcp.CallToolRequest, in PostInput)
 	req := api.PostMessageRequest{SessionID: me.SessionID, ToSessionID: in.Session, Kind: in.Kind, Body: in.Body,
 		Subject: subject, NeedsDecision: in.NeedsDecision, ThreadID: stripTag(in.Thread), Mentions: in.Mentions}
 	var room api.Room
+	var said, scopeRepo string
 	if in.Scope != "" {
 		sc, err := api.ParseScope(in.Scope, me.Repo)
 		if err != nil {
 			return nil, none, err
 		}
+		var checked []api.Scope
+		if checked, said, err = s.resolveScopes(ctx, me, []api.Scope{sc}, in.New); err != nil {
+			return nil, none, err
+		}
+		sc = checked[0]
 		req.Scope = &sc
 		if in.Room == "" {
 			// the room of the repository it is about
@@ -443,9 +479,15 @@ func (s *server) post(ctx context.Context, _ *mcp.CallToolRequest, in PostInput)
 				return nil, none, errors.New("set room: this session works in no repository")
 			}
 			in.Room = string(api.RoomRepo) + ":" + repo
+			scopeRepo = repo
 		}
 	}
 	if in.Room != "" {
+		if scopeRepo != "" {
+			if in.Room, err = s.repoRoom(ctx, scopeRepo, me.Repo); err != nil {
+				return nil, none, err
+			}
+		}
 		ref, err := s.resolveRoom(ctx, in.Room)
 		if err != nil {
 			return nil, none, err
@@ -478,7 +520,7 @@ func (s *server) post(ctx context.Context, _ *mcp.CallToolRequest, in PostInput)
 		where = roomName(room)
 		out.Room = where
 	}
-	text := fmt.Sprintf("Posted %s %s in %s. %s", m.Kind, m.ID, where, out.Delivery)
+	text := fmt.Sprintf("Posted %s %s in %s. %s", m.Kind, m.ID, where, out.Delivery) + said
 	if in.NeedsDecision && !m.NeedsDecision {
 		text += " The server is older and did not mark it as needing a decision: say so in a message."
 	}

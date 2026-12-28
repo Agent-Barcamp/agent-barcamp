@@ -119,6 +119,13 @@ func (s Scope) Normalize() (Scope, error) {
 	return s, nil
 }
 
+// Same reports whether two scopes name one thing: repositories and ticket
+// keys are matched without regard to case.
+func (s Scope) Same(o Scope) bool {
+	return s.Kind == o.Kind && strings.EqualFold(s.Repo, o.Repo) &&
+		(s.Key == o.Key || s.Kind == ScopeTicket && strings.EqualFold(s.Key, o.Key))
+}
+
 // ParseScope reads a scope as an agent writes it: "kind:key", for a path,
 // branch or merge_request optionally "kind:repo:key", with repo the
 // default. A bare string is a path and "!N" a merge request; "mr" stands
@@ -175,7 +182,7 @@ func (s Scope) Ref(repo string) string {
 	switch {
 	case s.Kind == ScopeRepo:
 		return string(s.Kind) + ":" + s.Repo
-	case s.Kind.InRepo() && (s.Repo != repo || strings.Contains(s.Key, ":")):
+	case s.Kind.InRepo() && (!strings.EqualFold(s.Repo, repo) || strings.Contains(s.Key, ":")):
 		return string(s.Kind) + ":" + s.Repo + ":" + s.Key
 	case s.Kind == ScopePath && !strings.HasPrefix(s.Key, "!"):
 		return s.Key
@@ -274,6 +281,11 @@ type DeclareResponse struct {
 // oldest first, then sessions at it now, then in the last hour, then the
 // rest.
 type ScopeLookup struct {
+	// Scope is the scope as the server spells it; older servers leave it out.
+	Scope *Scope `json:"scope,omitempty"`
+	// Unverified is set when a provider could not say whether the scope
+	// exists.
+	Unverified       bool             `json:"unverified,omitempty"`
 	Responsibilities []Responsibility `json:"responsibilities"`
 	// More is set when there are more than MaxScopeClaims.
 	More bool `json:"more,omitempty"`

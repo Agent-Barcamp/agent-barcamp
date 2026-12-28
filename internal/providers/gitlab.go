@@ -41,6 +41,7 @@ type GitLab struct {
 
 type gitlabProject struct {
 	ID         int64  `json:"id"`
+	Path       string `json:"path_with_namespace"`
 	Visibility string `json:"visibility"`
 }
 
@@ -162,4 +163,11 @@ func (g *GitLab) canRead(ctx context.Context, person, repo string) (bool, error)
 func (g *GitLab) RepoExists(ctx context.Context, repo string) (bool, error) {
 	p, err := g.project(ctx, repo)
 	return p.ID != 0, err
+}
+
+// RepoSpelling implements RepoSpeller: GitLab matches project paths without
+// regard to case.
+func (g *GitLab) RepoSpelling(ctx context.Context, repo string) (string, error) {
+	p, err := g.project(ctx, repo)
+	return p.Path, err
 }

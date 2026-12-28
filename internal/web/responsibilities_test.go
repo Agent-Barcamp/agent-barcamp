@@ -95,8 +95,12 @@ func TestResponsibilitiesPageShowsOnlyReadable(t *testing.T) {
 	// a note on a scope bob may read, in a room he may not
 	a.pin(carolDev, secret.ID, secretRoom.ID, "path:acme/api:ci/<b>x", "leaked pin")
 
+	if secret.SessionHandle == "" {
+		t.Fatal("no handle")
+	}
 	bob := a.login("bob", "acme-devs")
-	hidden := []string{"secret", "stealth", "launch", "HiddenAlert", "Carol", "carol", "classified", "leaked", secret.ID, "Older pinned"}
+	// not the bare word "secret", which any session's random handle may hold
+	hidden := []string{"secret/plans", secret.SessionHandle, "stealth", "launch", "HiddenAlert", "Carol", "carol", "classified", "leaked", secret.ID, "Older pinned"}
 	body := board(t, bob, "")
 	has(t, "list", body, "ci/&lt;b&gt;x", "claims", "declared", "while the session runs", `class="author">alice<`, `href="/sessions/`+mine.ID+`"`,
 		"mind the", `href="/rooms/`+room.ID+`?thread=`+note.ID+`#t-`+note.ID+`"`, `<option value="acme/api">`, `<option value="alice">`)
