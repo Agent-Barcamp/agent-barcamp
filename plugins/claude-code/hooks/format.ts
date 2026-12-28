@@ -279,7 +279,7 @@ export function agentMayAnswer(item: InboxItem, mySession: string): boolean {
 export function questionSegments(item: InboxItem, now: number, mySession = ''): Segment[] {
   const who = sessionFields(item.author, personName(item.author))
   return [
-    { text: '? ', color: 'question', bold: true },
+    item.needs_decision ? { text: '⚑ ', color: 'attention', bold: true } : { text: '? ', color: 'question', bold: true },
     { text: who[0] ?? '', bold: true },
     { text: who.slice(1).map(one => ` · ${one}`).join(''), color: 'muted' },
     { text: ` · ${asks(item, mySession)} · ${age(item.created_at, now)}`, color: 'muted' },
@@ -299,12 +299,29 @@ export function questionAt(
   selected: string,
   step = 0,
 ): { item: InboxItem | undefined; index: number; count: number } {
-  const questions = items.filter(item => item.type === 'question')
+  // what only the person can decide comes first
+  const questions = items
+    .filter(item => item.type === 'question')
+    .sort((a, b) => Number(!!b.needs_decision) - Number(!!a.needs_decision))
   const count = questions.length
   if (count === 0) return { item: undefined, index: 0, count }
   const at = Math.max(0, questions.findIndex(item => item.id === selected))
   const index = (((at + step) % count) + count) % count
   return { item: questions[index], index, count }
+}
+
+/** The line that says a session waits for the person's decision: `⚑ quiet-heron (Lee) waits for your decision · 6 min · …`. */
+export function decisionLine(item: InboxItem, now: number): string {
+  const owner = [displayLine(personName(item.author), 60), ticketOf(item.author)].filter(Boolean).join(' · ')
+  const who = item.author?.session_handle ? `${displayLine(item.author.session_handle, 40)} (${owner})` : owner
+  const waited = age(item.created_at, now).replace(/ ago$/, '')
+  return `⚑ ${who} waits for your decision · ${waited} · ${displayLine(item.subject || item.body || '', 80)}`
+}
+
+/** The start of the prompt that tells the agent the person's decision, for the person to complete. */
+export function decisionPrompt(item: InboxItem): string {
+  const asker = displayLine(item.author?.session_handle ?? personName(item.author), 60)
+  return `Answer ${asker}'s question in its thread: `
 }
 
 /** Opens and closes the question an agent prompt quotes; a body cannot close it early. */
@@ -398,6 +415,22 @@ function notShown(snapshot: Snapshot): string | null {
 }
 
 /**
+ * The named session's exchanges: `⚑ 1 waits for you  ⇄ 2 talking · 1 waiting`.
+ * Questions the person has to decide are not among the agent's waiting ones.
+ */
+function exchangeSegments(status: HelperStatus): Segment[] {
+  const decisions = status.decisions ?? 0
+  const waiting = Math.max(0, (status.waiting ?? 0) - decisions)
+  const talking = `⇄ ${status.talking ?? 0} talking`
+  if (decisions === 0) return [{ text: `${talking} · ${waiting} waiting` }]
+  return [
+    { text: `⚑ ${decisions} ${decisions === 1 ? 'waits' : 'wait'} for you`, color: 'attention' },
+    { text: '  ' },
+    { text: waiting > 0 ? `${talking} · ${waiting} waiting` : talking },
+  ]
+}
+
+/**
  * The whole line: `▲ barcamp  #acme/api #PROJ-319 #general  ●●●● 4 around the fire  memory ✓ 14:02`.
  * `now` is when it is drawn, in milliseconds, to count a pending turn down.
  */
@@ -448,7 +481,7 @@ export function statusSegments(
     ...names.flatMap((name): Segment[] => [{ text: ' ' }, { text: '#', color: 'muted' }, { text: name }]),
     { text: '  ' },
     ...(status.session_handle ? [
-      { text: `⇄ ${status.talking ?? 0} talking · ${status.waiting ?? 0} waiting` },
+      ...exchangeSegments(status),
       ...(held ? [{text: `  ⚠ ${held} to review`, color: 'attention'} as Segment] : []),
     ] : middle),
     ...memoryPart,

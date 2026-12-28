@@ -43,6 +43,8 @@ export type HelperStatus = {
   subtitle_limit?: number
   talking?: number
   waiting?: number
+  /** Questions to this session that need the person's decision. */
+  decisions?: number
   connected: boolean
   server?: string
   session_id?: string
@@ -93,7 +95,7 @@ export type Principal = {
   ticket?: string
 }
 
-export type Exchange = Message & { room: InboxRoom; peer_id?: string; peer_handle?: string; waiting?: boolean; mentions?: string[] }
+export type Exchange = Message & { room: InboxRoom; peer_id?: string; peer_handle?: string; waiting?: boolean }
 
 export type Message = {
   id: string
@@ -103,6 +105,11 @@ export type Message = {
   author: Principal
   kind: MessageKind
   body: string
+  /** The author's one line for people; absent from older helpers and servers. */
+  subject?: string
+  /** A question the asked session's person has to decide. */
+  needs_decision?: boolean
+  mentions?: string[]
   thread_id?: string
   created_at: string
 }
@@ -111,7 +118,17 @@ export type Message = {
  * `GET /v1/messages/{id}`: a message with its room and, for a reply, the
  * message its thread answers.
  */
-export type MessageLookup = Message & { room?: InboxRoom; thread_root?: Message }
+export type MessageLookup = Message & {
+  room?: InboxRoom
+  thread_root?: Message
+  /** For a question that needs a decision: no asked session answered yet. */
+  decision_pending?: boolean
+  /** How the helper delivered it into this session; absent where it did not. */
+  delivery?: { reason?: DeliveryReason; arrived_at: string }
+}
+
+/** Why a message was delivered; a newer server may send others. */
+export type DeliveryReason = 'question' | 'mention' | 'answer' | 'warning' | 'direct'
 
 export type Session = {
   started_at?: string
@@ -184,6 +201,8 @@ export type InboxItem = {
   thread_id?: string
   author?: Principal
   body?: string
+  subject?: string
+  needs_decision?: boolean
   to_session_id?: string
   session_id?: string
   turn_seq?: number

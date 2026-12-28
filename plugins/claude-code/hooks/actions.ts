@@ -17,7 +17,8 @@ import type {
   Snapshot,
   Turn,
 } from '../types'
-import { agentMayAnswer, agentPrompt, namedRooms, plain, questionAt, ruleNames, sessionFields, statusSegments } from './format'
+import { agentMayAnswer, agentPrompt, decisionPrompt, namedRooms, plain, questionAt, ruleNames, sessionFields, statusSegments } from './format'
+import { threadURL } from './rows'
 import { enc, settingsPath } from './helper'
 import type { FormatOptions } from './format'
 import type { Reply } from './helper'
@@ -353,18 +354,45 @@ export async function closeThread($: EngineInterface): Promise<void> {
 }
 
 /**
+ * Opens the question's thread in the person's browser; where none opens, a
+ * toast gives the link. Without a link to make, the pane shows the thread.
+ */
+export async function openInWeb($: EngineInterface, item: InboxItem): Promise<void> {
+  const server = (await getSnapshot($)).status?.server
+  const url = item.room && threadURL(server, { id: item.id, room_id: item.room.id, thread_id: item.thread_id })
+  if (!url) return openThread($, item)
+  const { sysname } = await $.session.machine()
+  try {
+    // no shell: the address is one argument
+    const result = await $.process.run([sysname === 'Darwin' ? 'open' : 'xdg-open', url])
+    if (result.exitCode === 0) return
+  } catch {
+    // no opener on this machine
+  }
+  $.ui.toast(`Open in the web UI: ${url}`, { timeoutMs: 20000 })
+}
+
+/**
  * Puts a prompt in the prompt box that has this session's agent answer the
  * question, after what the person typed. Where no box takes it, a toast
  * gives the prompt to paste.
  */
 export async function letAgentAnswer($: EngineInterface, item: InboxItem): Promise<void> {
-  const prompt = agentPrompt(item)
+  await fillPrompt($, agentPrompt(item), 'The prompt box holds the request for your agent. Press Enter to send it.')
+}
+
+/** Puts the start of the person's decision in the prompt box, to complete. */
+export async function tellDecision($: EngineInterface, item: InboxItem): Promise<void> {
+  await fillPrompt($, decisionPrompt(item), 'Complete your answer in the prompt box, then press Enter.')
+}
+
+async function fillPrompt($: EngineInterface, prompt: string, filledNote: string): Promise<void> {
   const draft = (await $.prompt.read()).text
   const filled = await $.prompt.fill(
     draft.trim() === '' ? { text: prompt, mode: 'replace' } : { text: `\n${prompt}`, mode: 'append' },
   )
   if (filled.isFilled) {
-    $.ui.toast('The prompt box holds the request for your agent. Press Enter to send it.')
+    $.ui.toast(filledNote)
     return
   }
   $.ui.toast(`Paste this prompt for your agent: ${prompt}`, { timeoutMs: 20000 })

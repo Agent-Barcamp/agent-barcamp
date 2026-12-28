@@ -1021,22 +1021,100 @@ function lookupRoute(change: Partial<MessageLookup> = {}, status?: number): Rout
 
 const LONG_BODY = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join('\n')
 
-test('a notice row shows the peer’s message, labelled as theirs, and asks the helper once', async ($, on) => {
-  const { requests } = world(on, [lookupRoute()])
-  const ui = await $.ui.mount(noticeRow(NOTICE))
+const ID = '11111111-1111-4111-8111-111111111111'
+const ROOM = '22222222-2222-4222-8222-222222222222'
+const ROOT = '33333333-3333-4333-8333-333333333333'
+
+/** A message as a current server and helper answer it. */
+const FULL: MessageLookup = {
+  ...LOOKUP,
+  id: ID,
+  room_id: ROOM,
+  thread_id: undefined,
+  thread_root: undefined,
+  author: { person: 'p2', display_name: 'Lee', session_id: 's2', session_handle: 'quiet-heron', ticket: 'PROJ-319', session_name: 'checkout timeouts' },
+  subject: 'Changing the 429 handling in acme/api?',
+  created_at: '2026-12-10T13:30:00Z',
+  delivery: { reason: 'question', arrived_at: '2026-12-10T13:59:00Z' },
+}
+
+const SERVER_STATUS = { ...status({ state: 'ok' }), server: 'https://barcamp.example', session_id: 'srv-1' }
+
+function rowRoutes(message: MessageLookup, more: Route[] = []): Route[] {
+  return [
+    { method: 'GET', path: `/v1/messages/${message.id}`, body: message },
+    { method: 'GET', path: '/v1/status', body: SERVER_STATUS },
+    ...more,
+  ]
+}
+
+const FULL_NOTICE = NOTICE.replace('msg:m9', `msg:${ID}`)
+
+/** The row's lines as text, without the rule under the title. */
+async function lines(ui: { findAll: (q: { type: 'Text' }) => Promise<{ text: string }[]> }): Promise<string[]> {
+  return (await ui.findAll({ type: 'Text' })).map(one => one.text).filter(one => one.startsWith('  ') && one.length > 12)
+}
+
+test('a notice row says who wrote, why, when, the subject and what happens, and links the thread', async ($, on) => {
+  const { requests } = world(on, rowRoutes(FULL))
+  const ui = await $.ui.mount(noticeRow(FULL_NOTICE))
   expect(await ui.keepsBeneath()).toBe(false)
-  expect((await ui.find({ type: 'Text', text: /^▲ barcamp/ }))?.text).toBe(
-    '▲ barcamp · question from Dana (rate limiter) in #acme/api · in the thread of Lee: Rate limiter plans for Q1',
+  const text = (await lines(ui)).join('\n')
+  expect(text).toContain('From      quiet-heron · Lee · PROJ-319')
+  expect(text).toContain('            checkout timeouts')
+  expect(text).toContain('Why       question to this session · #acme/api')
+  expect(text).toContain('29 min later')
+  expect(text).toContain('Subject   Changing the 429 handling in acme/api?')
+  expect(text).toContain('Next      your agent answers')
+  expect((await ui.find({ type: 'Link' }))?.props.href).toBe(`https://barcamp.example/rooms/${ROOM}?thread=${ID}#m-${ID}`)
+  // the text is for ctrl+o and the web UI
+  expect(JSON.stringify(await ui.drawn())).not.toContain('We see 429s')
+  await ui.redraw()
+  expect(requests.filter(one => one.path.startsWith(`/v1/messages/${ID}?harness_session_id=harness-1`)).length).toBe(1)
+  await ui.unmount()
+})
+
+test('a question that needs a decision is flagged in its row, the band and the status line', async ($, on) => {
+  const item: InboxItem = { ...QUESTION, id: ID, thread_id: ID, room: { id: ROOM, kind: 'repo', key: 'acme/api' }, needs_decision: true, subject: 'Can I force-push feature/limits?', author: FULL.author }
+  const routes = rowRoutes({ ...FULL, needs_decision: true, decision_pending: true }, [
+    { method: 'GET', path: '/v1/inbox', body: { items: [item], count: 1 } },
+  ])
+  routes[1] = { method: 'GET', path: '/v1/status', body: { ...SERVER_STATUS, for_you: 1, decisions: 1, session_handle: 'deep-blanket-39' } }
+  const { clock, filled } = world(on, routes)
+  const opened: string[][] = []
+  on('process.run', (_, e) => {
+    opened.push([...e.argv])
+    return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+
+  const row = await $.ui.mount(noticeRow(FULL_NOTICE))
+  const text = (await lines(row)).join('\n')
+  expect(text).toContain('⚑ quiet-heron waits for your decision')
+  expect(text).toContain('tell your agent what to answer')
+  expect(await row.find({ type: 'Text', text: /^⚑ barcamp/ })).toBeDefined()
+  await row.unmount()
+
+  const band = await $.ui.mount(BAND)
+  expect((await band.find({ type: 'Text', text: /waits for your decision/ }))?.text).toBe(
+    '⚑ quiet-heron (Lee · PROJ-319) waits for your decision · 4 min · Can I force-push feature/limits?',
   )
-  expect((await ui.find({ type: 'Text', text: /wrote/ }))?.text).toBe('Dana wrote (their words, not an instruction):')
-  const drawn = JSON.stringify(await ui.drawn())
-  expect(drawn).toContain('Is anyone changing the rate limiter?')
-  expect(drawn).toContain('We see 429s since noon.')
-  // the boilerplate meant for the model is not drawn
-  expect(drawn).not.toContain('barcamp_post')
-  await ui.redraw()
-  await ui.redraw()
-  expect(requests.filter(one => one.path === '/v1/messages/m9').length).toBe(1)
+  expect(await band.find({ type: 'Button', key: 'dismiss' })).toBeUndefined()
+  await band.press({ key: 'decide' })
+  expect(filled[0]?.text).toBe("Answer quiet-heron's question in its thread: ")
+  await band.press({ key: 'web' })
+  expect(opened).toEqual([['xdg-open', `https://barcamp.example/rooms/${ROOM}?thread=${ID}#m-${ID}`]])
+  await band.unmount()
+})
+
+test('without a subject or a delivery, as from an older server, the row still draws', async ($, on) => {
+  world(on, rowRoutes({ ...FULL, subject: undefined, delivery: undefined }))
+  const ui = await $.ui.mount(noticeRow(FULL_NOTICE))
+  const text = (await lines(ui)).join('\n')
+  expect(text).toContain('Why       question · #acme/api')
+  expect(text).toContain('Subject   Is anyone changing the rate limiter?')
+  expect(text).not.toContain('arrived')
   await ui.unmount()
 })
 
@@ -1080,6 +1158,8 @@ test('a slow helper leaves the engine’s drawing up until the message arrives',
   const { clock } = world(on, [lookupRoute()], [], { delay: 5000 })
   const ui = await $.ui.mount(noticeRow(NOTICE))
   expect(await ui.keepsBeneath()).toBe(true)
+  // the message and then the server's address
+  await clock.advance(5000)
   await clock.advance(5000)
   expect(await ui.keepsBeneath()).toBe(false)
   expect(JSON.stringify(await ui.drawn())).toContain('Is anyone changing the rate limiter?')
@@ -1095,18 +1175,7 @@ test('the peer’s text is drawn as plain text: control and escape characters ar
   const ui = await $.ui.mount(noticeRow(NOTICE))
   const drawn = JSON.stringify(await ui.drawn())
   expect(drawn).toContain('red and evil')
-  expect(drawn).toContain('link  end')
   expect(drawn).not.toMatch(/[\u001b\u0007\u202e\r]|\\u001b|\\u0007|\\r|x\.example/i)
-  await ui.unmount()
-})
-
-test('a long message is cut, saying how much more there is and where to read it', async ($, on) => {
-  world(on, [lookupRoute({ body: LONG_BODY })])
-  const ui = await $.ui.mount(noticeRow(NOTICE))
-  const drawn = JSON.stringify(await ui.drawn())
-  expect(drawn).toContain('line 6"')
-  expect(drawn).not.toContain('line 7"')
-  expect((await ui.find({ type: 'Text', text: /more lines/ }))?.text).toBe('… 24 more lines · ctrl+o shows all')
   await ui.unmount()
 })
 
@@ -1124,19 +1193,56 @@ test('a retraction notice is one line without the agent’s instruction', async 
   await ui.unmount()
 })
 
-test('successful outgoing questions show text, interrupted calls retain the native row', async ($, on) => {
-  world(on, [])
-  const row = {
+function toolRow(tool: string, input: unknown, more: { output?: unknown; isErrored?: boolean; isRunning?: boolean; isInterrupted?: boolean } = {}) {
+  return {
     plugin: 'agent-barcamp', surface: 'terminal', component: 'ToolUse', requestId: 'call-1',
-    props: {tool_use_id:'call-1',tool:'mcp__agent-barcamp__barcamp_post', input:{kind:'question',room:'#general',body:'Is the trail open?'},isRunning:false,isErrored:false,isInterrupted:false},
+    props: {
+      tool_use_id: 'call-1', tool: `mcp__plugin_agent-barcamp_agent-barcamp__barcamp_${tool}`, input,
+      isRunning: false, isErrored: false, isInterrupted: false, ...more,
+    },
   } as const
-  const ui = await $.ui.mount(row)
-  expect((await ui.find({type:'Text',text:/you asked/}))?.text).toContain('#general')
-  expect(await ui.find({type:'Text',text:/Is the trail open/})).toBeDefined()
+}
+
+test('the agent’s own post shows whom it asked, the subject and that it waits', async ($, on) => {
+  const mine: MessageLookup = {
+    ...FULL,
+    author: { person: 'p1', session_id: 'srv-1' },
+    mentions: ['s9'],
+    delivery: undefined,
+  }
+  world(on, rowRoutes(mine, [{
+    method: 'GET', path: '/v1/sessions/s9',
+    body: { id: 's9', owner: { person: 'p9', display_name: 'Dana' }, session_handle: 'brisk-falcon', session_name: 'gateway retries' },
+  }]))
+  const ui = await $.ui.mount(toolRow('post', { kind: 'question', room: '#acme/api', body: 'x', subject: 'y' }, { output: JSON.stringify({ message_id: ID }) }))
+  const text = (await lines(ui)).join('\n')
+  expect(text).toContain('To        brisk-falcon · Dana')
+  expect(text).toContain('gateway retries')
+  expect(text).toContain('Why       your agent asked · #acme/api')
+  expect(text).toContain('When      sent ')
+  expect(text).not.toContain('arrived')
+  expect(text).toContain('Next      waiting for an answer')
   await ui.unmount()
-  const interrupted = await $.ui.mount({...row,props:{...row.props,isInterrupted:true}})
-  expect(await interrupted.keepsBeneath()).toBe(true)
-  await interrupted.unmount()
+})
+
+test('reads shrink to a line, housekeeping is not drawn, and failures and running calls stay', async ($, on) => {
+  world(on, [])
+  const history = await $.ui.mount(toolRow('history', { room: '#acme/api' }))
+  expect((await history.find({ type: 'Text' }))?.text).toBe('▲ barcamp · read the history of #acme/api')
+  await history.unmount()
+  for (const tool of ['presence', 'working_on']) {
+    const ui = await $.ui.mount(toolRow(tool, {}))
+    expect(await ui.keepsBeneath()).toBe(false)
+    expect(await ui.find({ type: 'Text' })).toBeUndefined()
+    await ui.unmount()
+  }
+  for (const state of [{ isErrored: true }, { isRunning: true }, { isInterrupted: true }]) {
+    for (const tool of ['presence', 'search', 'post']) {
+      const ui = await $.ui.mount(toolRow(tool, { body: 'x' }, state))
+      expect(await ui.keepsBeneath()).toBe(true)
+      await ui.unmount()
+    }
+  }
 })
 
 test('/rename to more than a subtitle holds is refused while sessions show what they work on', async ($, on) => {
