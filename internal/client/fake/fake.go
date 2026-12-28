@@ -66,6 +66,7 @@ type Server struct {
 	heldAt            map[string]time.Time
 
 	dismissed   map[string]map[string]time.Time // person -> inbox item id -> dismissal
+	askedTo     map[string]string               // message id -> to_session_id
 	inboxCounts map[string]int                  // person -> inbox size last told
 	inboxPerson map[int64]string                // inbox.changed seq -> its person
 	inboxReads  int
@@ -188,6 +189,7 @@ func New(t testing.TB) *Server {
 		quarantined:  map[string]bool{},
 		heldAt:       map[string]time.Time{},
 		dismissed:    map[string]map[string]time.Time{},
+		askedTo:      map[string]string{},
 		inboxCounts:  map[string]int{},
 		inboxPerson:  map[int64]string{},
 		subs:         map[*subscriber]struct{}{},
@@ -853,6 +855,7 @@ func (s *Server) postLocked(author api.Principal, req api.PostMessageRequest) (a
 		CreatedAt: now, ExpiresAt: now.Add(90 * 24 * time.Hour),
 	}
 	s.messages[m.ID] = &m
+	s.askedTo[m.ID] = req.ToSessionID
 	var deliveries []api.Delivery
 	for id, sess := range s.sessions {
 		if id == author.SessionID || sess.State == api.StateEnded {

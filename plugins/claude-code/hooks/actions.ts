@@ -25,7 +25,6 @@ import type { FormatOptions } from './format'
 import type { Helper, Reply } from './helper'
 import {
   bind,
-  emptyInbox,
   getDismissed,
   getInbox,
   getRoom,
@@ -161,15 +160,14 @@ async function ensureRegistered($: EngineInterface, status: HelperStatus | null)
 
 /**
  * Keeps the band's copy of the inbox in step with the status's `for_you`:
- * read again when the count changed or the copy grew old, emptied at zero.
+ * read again when the count changed or the copy grew old. Only the inbox
+ * itself empties the copy: a helper of 0.12.1 counts the person's inbox,
+ * which can miss what waits for this session.
  */
 async function syncInbox($: EngineInterface, status: HelperStatus | null): Promise<void> {
   const count = status?.for_you ?? 0
   const held = await getInbox($)
-  if (count === 0) {
-    if (held.count !== 0 || held.items.length > 0) await setInbox($, emptyInbox())
-    return
-  }
+  if (count === 0 && held.count === 0 && held.items.length === 0) return
   const fresh = (await $.clock.now()) - held.at < INBOX_MAX_AGE
   // a copy without items is still current: the questions may ask other sessions
   if (count === held.count && fresh) return
