@@ -68,6 +68,22 @@ func TestQuestionLeavesWhenAskerStops(t *testing.T) {
 	}
 }
 
+// A stopped session has no delivery of the question, yet it counts once the
+// session is back.
+func TestQuestionToAStoppedSessionCountsWhenItIsBack(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
+	bob.end()
+	direct := alice.ask(bob, false)
+	mention := alice.post(api.PostMessageRequest{SessionID: alice.id, RoomID: alice.room.ID, Kind: api.KindQuestion, Body: "?",
+		Mentions: []string{bob.id}})
+	bob.register("bobacme/api", "acme/api", "")
+	if !bob.waits(direct.ID) || !bob.waits(mention.ID) {
+		t.Fatal("the questions do not wait")
+	}
+}
+
 func TestQuestionExpiresAfterADay(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
 	// the month the questions are moved back into may be the previous one
