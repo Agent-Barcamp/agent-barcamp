@@ -649,3 +649,150 @@ func TestResponsibilityLimitsAndOptOut(t *testing.T) {
 		t.Fatalf("after purge: %d %v", n, err)
 	}
 }
+
+// openMergeRequests knows every merge request as open, and counts what it is
+// asked about.
+func openMergeRequests(asked *sync.Map) func(*Deps) {
+	return func(d *Deps) {
+		d.Subjects = map[api.ScopeKind]providers.SubjectProvider{
+			api.ScopeMergeRequest: providers.SubjectFunc(func(_ context.Context, _, key string) (providers.SubjectState, error) {
+				asked.Store(key, true)
+				return providers.SubjectState{Exists: true}, nil
+			}),
+		}
+	}
+}
+
+func (a actor) holds() []string {
+	a.t.Helper()
+	var list []api.Responsibility
+	a.must(http.StatusOK, "GET", "/api/v1/sessions/"+a.id+"/responsibilities", nil, &list)
+	var out []string
+	for _, x := range list {
+		s := string(x.Origin) + " " + x.Scope.Key
+		if x.Stopped {
+			s += " stopped"
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func rows(t *testing.T, r *replica, sessionID string) int {
+	t.Helper()
+	var n int
+	if err := r.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM responsibilities WHERE session_id = $1`, sessionID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+var (
+	derivedFile   = pathScope("acme/api", "Makefile")
+	derivedBranch = api.Scope{Kind: api.ScopeBranch, Repo: "acme/api", Key: "fix/x"}
+	derivedMR     = api.Scope{Kind: api.ScopeMergeRequest, Repo: "acme/api", Key: "7"}
+	claimedMR     = api.Scope{Kind: api.ScopeMergeRequest, Repo: "acme/api", Key: "8"}
+)
+
+// working is a session that touched a file, a branch and a merge request, and
+// claimed another merge request until it merges.
+func working(t *testing.T, r *replica) (alice, bob actor) {
+	t.Helper()
+	alice = join(t, r, "dev:alice:acme-devs", "acme/api")
+	bob = join(t, r, "dev:bob:acme-devs", "acme/api")
+	alice.touch(true, derivedFile, derivedBranch, derivedMR)
+	alice.must(http.StatusOK, "POST", "/api/v1/sessions/"+alice.id+"/responsibilities", api.DeclareRequest{
+		Kind: api.Claims, Scopes: []api.Scope{claimedMR}, Term: api.Term{UntilSubjectEnds: true}}, nil)
+	return alice, bob
+}
+
+// gone reports whether nothing alice touched counts any more.
+func gone(t *testing.T, alice, bob actor) {
+	t.Helper()
+	for _, sc := range []api.Scope{derivedFile, derivedBranch, derivedMR} {
+		want(t, "lookup of the "+string(sc.Kind), holders(bob.lookup(sc)))
+		got := bob.say(api.KindQuestion, "who has it?", sc).Reach
+		if !got.NobodyResponsible || len(got.Sessions) != 0 || len(got.Stopped) != 0 {
+			t.Fatalf("reach of the %s: %+v", sc.Kind, got)
+		}
+	}
+	want(t, "its own list", alice.holds(), "declared 8 stopped")
+	if got := bob.lookup(claimedMR); len(got) != 1 || !got[0].Stopped {
+		t.Fatalf("the claim: %+v", got)
+	}
+}
+
+func TestDerivedResponsibilitiesEndWithTheirSession(t *testing.T) {
+	var asked sync.Map
+	r := newClusterWith(t, 1, nil, openMergeRequests(&asked))[0]
+	alice, bob := working(t, r)
+	for _, sc := range []api.Scope{derivedFile, derivedBranch, derivedMR} {
+		want(t, "while it runs", holders(bob.lookup(sc)), alice.id)
+	}
+	alice.end()
+	gone(t, alice, bob)
+	if n := rows(t, r, alice.id); n != 1 {
+		t.Fatalf("%d rows kept", n)
+	}
+}
+
+func TestDerivedResponsibilitiesComeBackWithASilentlyStoppedSession(t *testing.T) {
+	var asked sync.Map
+	r := newClusterWith(t, 1, nil, openMergeRequests(&asked))[0]
+	alice, bob := working(t, r)
+	silence(t, r, alice.id, "25 hours")
+	maintain(t, r)
+	gone(t, alice, bob)
+	// nothing waits for the merge request of a hidden one
+	asked.Clear()
+	maintain(t, r)
+	if _, ok := asked.Load(derivedMR.Key); ok {
+		t.Fatal("asked about the merge request of a stopped session")
+	}
+	if _, ok := asked.Load(claimedMR.Key); !ok {
+		t.Fatal("not asked about the claimed merge request")
+	}
+
+	sql(t, r, `UPDATE responsibilities SET expires_at = now() - interval '1 second' WHERE scope_kind = 'branch'`)
+	alice.beat(api.StateIdle)
+	want(t, "the file is back", holders(bob.lookup(derivedFile)), alice.id)
+	want(t, "the merge request is back", holders(bob.lookup(derivedMR)), alice.id)
+	want(t, "past its term", holders(bob.lookup(derivedBranch)))
+}
+
+// The released server stores derived paths and merge requests as outliving
+// their session, and deletes none of them when it ends one.
+func TestDerivedRowsOfTheReleasedServer(t *testing.T) {
+	var asked sync.Map
+	r := newClusterWith(t, 1, nil, openMergeRequests(&asked))[0]
+	alice, bob := working(t, r)
+	sql(t, r, `UPDATE responsibilities SET while_session = false WHERE origin = 'derived'`)
+	sql(t, r, `UPDATE sessions SET state = 'ended', ended_at = now() WHERE id = $1`, alice.id)
+	gone(t, alice, bob)
+	maintain(t, r)
+	if n := rows(t, r, alice.id); n != 1 {
+		t.Fatalf("%d rows kept", n)
+	}
+}
+
+func TestDeclaredAndDerivedOfOneScope(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
+	before, after := pathScope("acme/api", "declared-first"), pathScope("acme/api", "touched-first")
+	declare := func(sc api.Scope) {
+		alice.must(http.StatusOK, "POST", "/api/v1/sessions/"+alice.id+"/responsibilities", api.DeclareRequest{
+			Kind: api.WorkingOn, Scopes: []api.Scope{sc}, Term: api.Term{DurationSeconds: 7200}}, nil)
+	}
+	declare(before)
+	alice.touch(true, before, after)
+	declare(after)
+	alice.end()
+	for _, sc := range []api.Scope{before, after} {
+		got := bob.lookup(sc)
+		if len(got) != 1 || got[0].Origin != api.OriginDeclared || got[0].WhileSession || time.Until(got[0].ExpiresAt) < 90*time.Minute {
+			t.Fatalf("%s: %+v", sc.Key, got)
+		}
+	}
+}

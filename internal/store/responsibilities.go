@@ -37,12 +37,19 @@ const responsibilitySelect = `SELECT r.id, r.scope_kind, r.scope_repo, r.scope_k
 	r.expires_at, r.while_session, r.until_subject, r.created_at, r.updated_at, ` + sessionColumns + `
 	FROM responsibilities r JOIN sessions s ON s.id = r.session_id`
 
+// endsWithSession holds the responsibilities, named r, that end with their
+// session: those declared while it runs, and every derived one, whatever its
+// while_session says, as older servers store some as outliving it.
+const endsWithSession = `(r.while_session OR r.origin = 'derived')`
+
+// heldSQL holds the responsibilities whose session, named s, did not take
+// them along. A silent session is away, not ended: its claims stand, until
+// the server stops it (EndSilentSessions).
+const heldSQL = `(NOT ` + endsWithSession + ` OR s.ended_at IS NULL)`
+
 // activeSQL holds the responsibilities that count: those within their term,
-// of people with chat on, and, for those that last while the session runs,
-// of sessions that did not end. A silent session is away, not ended: its
-// claims stand, until the server stops it (EndSilentSessions).
-const activeSQL = `r.expires_at > now()
-	AND (NOT r.while_session OR s.ended_at IS NULL)
+// held by their session, of people with chat on.
+const activeSQL = `r.expires_at > now() AND ` + heldSQL + `
 	AND NOT EXISTS (SELECT 1 FROM preferences p WHERE p.person = s.person AND NOT p.chat)`
 
 func collectResponsibilities(rows pgx.Rows, err error) ([]Responsibility, error) {
@@ -263,7 +270,8 @@ func (s *Store) MarkSeen(ctx context.Context, sessionID string, itemIDs []string
 // responsibilities or pins wait for, those checked longest ago first.
 func (s *Store) DueSubjects(ctx context.Context, kinds []string, limit int) ([]api.Scope, error) {
 	rows, err := s.pool.Query(ctx, `SELECT scope_kind, scope_repo, scope_key FROM (
-			SELECT scope_kind, scope_repo, scope_key, checked_at FROM responsibilities WHERE until_subject
+			SELECT r.scope_kind, r.scope_repo, r.scope_key, r.checked_at FROM responsibilities r
+				JOIN sessions s ON s.id = r.session_id WHERE r.until_subject AND `+heldSQL+`
 			UNION ALL SELECT scope_kind, scope_repo, scope_key, pin_checked_at FROM messages
 				WHERE pinned AND pin_tracked AND retracted_at IS NULL) d
 		WHERE scope_kind = ANY($1)
@@ -302,12 +310,12 @@ func (s *Store) SubjectChecked(ctx context.Context, sc api.Scope, ended bool) er
 }
 
 // PruneResponsibilities deletes responsibilities past their term, those
-// whose session ended and took them along, and the records of what was told
-// about items that are gone. A session stopped for its silence may come
-// back, so it takes nothing along.
+// whose session ended and took them along (endsWithSession), and the records
+// of what was told about items that are gone. A session stopped for its
+// silence may come back, so it takes nothing along.
 func (s *Store) PruneResponsibilities(ctx context.Context) error {
 	for _, q := range []string{
-		`DELETE FROM responsibilities r WHERE r.expires_at <= now() OR (r.while_session
+		`DELETE FROM responsibilities r WHERE r.expires_at <= now() OR (` + endsWithSession + `
 			AND EXISTS (SELECT 1 FROM sessions s WHERE s.id = r.session_id AND s.ended_at IS NOT NULL
 				AND s.ended_at IS DISTINCT FROM s.silent_end))`,
 		`DELETE FROM scope_seen v WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = v.item_id)
