@@ -103,6 +103,8 @@ type sessionPage struct {
 	Page    turnPage
 	Summary *api.Summary
 	Pin     *api.Pin
+	// Holds is what the session is responsible for.
+	Holds []api.Responsibility
 	// Owner may release held turns; Manage (owner or administrator) may
 	// delete, pin and purge.
 	Owner  bool
@@ -257,6 +259,10 @@ func (w *Web) handleSession(rw http.ResponseWriter, r *http.Request, v *viewer) 
 		if ok {
 			p.Summary = &s
 		}
+	}
+	if _, err := optional(c.do(ctx, "GET", base+"/responsibilities", nil, nil, &p.Holds)); err != nil {
+		w.fail(rw, r, v, err)
+		return
 	}
 	var pin api.Pin
 	ok, err := optional(c.do(ctx, "GET", base+"/pin", nil, nil, &pin))
