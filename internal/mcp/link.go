@@ -117,7 +117,7 @@ func readLink(u *url.URL) (webLink, error) {
 		l.Before, _ = strconv.ParseInt(q.Get("before"), 10, 64)
 	case len(parts) == 1 && parts[0] == "search":
 		l.Page = "search"
-	case len(parts) == 1 && (parts[0] == "sessions" || parts[0] == "rooms" || parts[0] == "me" || parts[0] == "admin"):
+	case len(parts) == 1 && (parts[0] == "sessions" || parts[0] == "rooms" || parts[0] == "responsibilities" || parts[0] == "me" || parts[0] == "admin"):
 		l.Page = parts[0]
 	case len(parts) == 1 && parts[0] == "":
 		l.Page = "home"
@@ -136,6 +136,8 @@ func pageHint(page string) error {
 		return errors.New("that is a link to the session list: search with barcamp_search, or list a room's sessions with barcamp_presence")
 	case "rooms":
 		return errors.New("that is a link to the room list: list the rooms with barcamp_rooms")
+	case "responsibilities":
+		return errors.New("that is a link to the responsibilities page: ask who is responsible for a scope with barcamp_who")
 	default:
 		return errors.New("that is a link to a person's overview: list what waits for you with barcamp_inbox, and rooms with barcamp_rooms")
 	}

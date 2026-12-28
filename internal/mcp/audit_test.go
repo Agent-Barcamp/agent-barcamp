@@ -75,6 +75,10 @@ func TestRefsAndLinks(t *testing.T) {
 	if text := must(t, callTool, "barcamp_history", map[string]any{"room": site + "/rooms/" + roomID + "?thread=" + rootID}); !strings.Contains(text, "thread "+rootID) {
 		t.Fatalf("history of a thread link %q", text)
 	}
+	// a page that is no one thing says which tool reads it
+	if text, isErr := callTool("barcamp_message", map[string]any{"message": site + "/responsibilities?scope=repo:acme/api"}); !isErr || !strings.Contains(text, "barcamp_who") {
+		t.Fatalf("responsibilities page: %q", text)
+	}
 	for _, room := range []string{"#platform", "platform", "#acme/platform", "repo:acme/platform", roomID} {
 		if text := must(t, callTool, "barcamp_history", map[string]any{"room": room}); !strings.Contains(text, "carol does") {
 			t.Fatalf("room %q: %q", room, text)

@@ -211,6 +211,63 @@ func (s *Store) PurgeResponsibilities(ctx context.Context, sessionID, person str
 	return err
 }
 
+// accessKey names what decides who may read a responsibility, named r, of a
+// session s besides its owner: the repository of a scope within one, the
+// ticket and the linked repository of a ticket, and else the repositories of
+// the session.
+const accessKey = `jsonb_build_array(s.person, r.scope_kind, r.scope_repo,
+	CASE WHEN r.scope_kind = 'ticket' THEN r.scope_key END, CASE WHEN r.scope_kind = 'ticket' THEN r.linked_repo END,
+	CASE WHEN r.scope_kind NOT IN ('path', 'branch', 'merge_request', 'repo', 'ticket')
+		THEN jsonb_build_array(s.repo, s.repos) END)::text`
+
+// ResponsibilityGroup are the active responsibilities that share who may
+// read them. Of its Responsibility only Scope.Kind, Scope.Repo, Scope.Key
+// (which counts for a ticket only), LinkedRepo and the session's
+// Owner, Repo and Repos are set.
+type ResponsibilityGroup struct {
+	Responsibility
+	Access string
+}
+
+// ResponsibilityGroups returns the groups of all active responsibilities,
+// so that the caller checks each once.
+func (s *Store) ResponsibilityGroups(ctx context.Context) ([]ResponsibilityGroup, error) {
+	rows, err := s.pool.Query(ctx, `SELECT DISTINCT ON (access) `+accessKey+` AS access, r.scope_kind, r.scope_repo, r.scope_key,
+		r.linked_repo, s.person, s.display_name, s.repo, s.repos
+		FROM responsibilities r JOIN sessions s ON s.id = r.session_id WHERE `+activeSQL+` ORDER BY access`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (ResponsibilityGroup, error) {
+		var g ResponsibilityGroup
+		err := row.Scan(&g.Access, &g.Scope.Kind, &g.Scope.Repo, &g.Scope.Key, &g.LinkedRepo,
+			&g.Session.Owner.Person, &g.Session.Owner.DisplayName, &g.Session.Repo, &g.Session.Repos)
+		return g, err
+	})
+}
+
+// ResponsibilityFilter selects responsibilities; empty fields match
+// everything.
+type ResponsibilityFilter struct {
+	// Access are the groups to select from; none selects nothing.
+	Access    []string
+	Repo      string
+	ScopeKind api.ScopeKind
+	Kind      api.ResponsibilityKind
+	Person    string
+	SessionID string
+}
+
+// ListResponsibilities returns the active responsibilities matching the
+// filter, by scope, the claims on each first, oldest first.
+func (s *Store) ListResponsibilities(ctx context.Context, f ResponsibilityFilter, offset, limit int) ([]Responsibility, error) {
+	return collectResponsibilities(s.pool.Query(ctx, responsibilitySelect+` WHERE `+activeSQL+` AND `+accessKey+` = ANY($1)
+		AND ($2 = '' OR r.scope_repo = $2) AND ($3 = '' OR r.scope_kind = $3) AND ($4 = '' OR r.kind = $4)
+		AND ($5 = '' OR s.person = $5) AND ($6 = '' OR r.session_id::text = $6)
+		ORDER BY r.scope_repo, r.scope_kind, r.scope_key, (r.kind = 'claims') DESC, r.created_at, r.id
+		OFFSET $7 LIMIT $8`, f.Access, f.Repo, string(f.ScopeKind), string(f.Kind), f.Person, f.SessionID, offset, limit))
+}
+
 // Pinned is a pinned message with its room.
 type Pinned struct {
 	Message
@@ -226,11 +283,57 @@ const pinLive = `messages.pinned AND messages.retracted_at IS NULL
 // of the scopes that another wrote and the session was not told of.
 func (s *Store) UnseenPins(ctx context.Context, sessionID string, scopes []api.Scope, limit int) ([]Pinned, error) {
 	kinds, repos, keys, prefixes, every := scopeArrays(scopes, false)
-	rows, err := s.pool.Query(ctx, `SELECT `+messageColumns+`, `+roomColumns+`
+	return collectPinned(s.pool.Query(ctx, `SELECT `+messageColumns+`, `+roomColumns+`
 		FROM messages JOIN rooms r ON r.id = messages.room_id
 		WHERE `+pinLive+` AND messages.author_session IS DISTINCT FROM $1 AND `+scopeMatch("messages", "messages", "pinned AND retracted_at IS NULL")+`
 			AND NOT EXISTS (SELECT 1 FROM scope_seen v WHERE v.session_id = $1 AND v.item_id = messages.id)
-		ORDER BY messages.seq DESC LIMIT $7`, sessionID, kinds, repos, keys, prefixes, every, limit)
+		ORDER BY messages.seq DESC LIMIT $7`, sessionID, kinds, repos, keys, prefixes, every, limit))
+}
+
+// PinScopes selects pinned messages by scope: those about exactly one of
+// Scopes, or with Related those that cover one or, for paths and
+// repositories, are about something below it.
+type PinScopes struct {
+	Scopes  []api.Scope
+	Related bool
+}
+
+// match is the condition and its parameters $2 to $6.
+func (p PinScopes) match() (string, []any) {
+	var kinds, repos, keys, prefixes []string
+	var every []bool
+	if p.Related {
+		kinds, repos, keys, prefixes, every = scopeArrays(p.Scopes, true)
+	} else {
+		for _, sc := range p.Scopes {
+			kinds, repos, keys = append(kinds, string(sc.Kind)), append(repos, sc.Repo), append(keys, sc.Key)
+			prefixes, every = append(prefixes, ""), append(every, false)
+		}
+	}
+	return pinLive + ` AND ` + scopeMatch("messages", "messages", "pinned AND retracted_at IS NULL"),
+		[]any{kinds, repos, keys, prefixes, every}
+}
+
+// PinRooms returns the rooms with a live pin of the selection, for the
+// caller to filter by permission before it reads the pins.
+func (s *Store) PinRooms(ctx context.Context, p PinScopes) ([]Room, error) {
+	cond, args := p.match()
+	return collectRooms(s.pool.Query(ctx, `SELECT `+roomColumns+` FROM rooms r WHERE r.id IN (
+		SELECT messages.room_id FROM messages JOIN rooms r ON r.id = messages.room_id WHERE `+cond+`) LIMIT $1`,
+		append([]any{candidateLimit}, args...)...))
+}
+
+// LivePins returns, newest first, up to limit live pinned messages of the
+// selection in the rooms.
+func (s *Store) LivePins(ctx context.Context, p PinScopes, roomIDs []string, limit int) ([]Pinned, error) {
+	cond, args := p.match()
+	return collectPinned(s.pool.Query(ctx, `SELECT `+messageColumns+`, `+roomColumns+`
+		FROM messages JOIN rooms r ON r.id = messages.room_id
+		WHERE messages.room_id = ANY($1::uuid[]) AND `+cond+`
+		ORDER BY messages.seq DESC LIMIT $7`, append(append([]any{roomIDs}, args...), limit)...))
+}
+
+func collectPinned(rows pgx.Rows, err error) ([]Pinned, error) {
 	if err != nil {
 		return nil, err
 	}

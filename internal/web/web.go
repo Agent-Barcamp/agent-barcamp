@@ -97,7 +97,7 @@ type Web struct {
 
 // pageNames are the templates in templates/ besides layout.html and
 // partials.html.
-var pageNames = []string{"home", "rooms", "room", "sessions", "session", "search", "me", "admin", "message"}
+var pageNames = []string{"home", "rooms", "room", "sessions", "session", "responsibilities", "search", "me", "admin", "message"}
 
 // New parses the templates and returns the UI.
 func New(cfg Config) (*Web, error) {
@@ -145,23 +145,25 @@ var funcs = template.FuncMap{
 		}
 		return id
 	},
-	"glyph":    func(k api.MessageKind) string { return kindGlyphs[k] },
-	"kindWord": func(k api.MessageKind) string { return kindWords[k] },
-	"agent":    agentName,
-	"who":      who,
-	"state":    stateWord,
-	"holds":    holdsWord,
-	"ticket":   api.Ticket,
-	"room":     roomName,
-	"marks":    marks,
-	"markdown": markdown,
-	"plain":    plain,
-	"counts":   counts,
-	"duration": duration,
-	"preview":  preview,
-	"rest":     rest,
-	"lines":    lines,
-	"add":      func(a, b int) int { return a + b },
+	"glyph":     func(k api.MessageKind) string { return kindGlyphs[k] },
+	"kindWord":  func(k api.MessageKind) string { return kindWords[k] },
+	"agent":     agentName,
+	"who":       who,
+	"state":     stateWord,
+	"holds":     holdsWord,
+	"relation":  func(k api.ResponsibilityKind) string { return relationWords[k] },
+	"scopeWord": func(k api.ScopeKind) string { return scopeWords[k] },
+	"ticket":    api.Ticket,
+	"room":      roomName,
+	"marks":     marks,
+	"markdown":  markdown,
+	"plain":     plain,
+	"counts":    counts,
+	"duration":  duration,
+	"preview":   preview,
+	"rest":      rest,
+	"lines":     lines,
+	"add":       func(a, b int) int { return a + b },
 	"msgctx": func(m messageView, csrf, ret string, prefix ...string) msgCtx {
 		c := msgCtx{messageView: m, CSRF: csrf, Return: ret, Prefix: "m-"}
 		if len(prefix) > 0 && prefix[0] != "" {
@@ -352,6 +354,7 @@ func (w *Web) Handler() http.Handler {
 	page("POST /sessions/{id}/pin", w.sessionAction("PUT", "/pin", pinBody))
 	page("POST /sessions/{id}/unpin", w.sessionAction("DELETE", "/pin", nil))
 	page("POST /sessions/{id}/purge", w.handlePurgeSession)
+	page("GET /responsibilities", w.handleResponsibilities)
 	page("GET /search", w.handleSearch)
 	page("GET /me", w.handleMe)
 	page("POST /me/purge", w.handleMyPurge)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -53,6 +54,7 @@ func (s *Server) registerResponsibilityRoutes(authed func(string, func(http.Resp
 	authed("DELETE /api/v1/sessions/{id}/responsibilities/{rid}", s.handleRelease)
 	authed("POST /api/v1/sessions/{id}/touch", s.handleTouch)
 	authed("GET /api/v1/responsibilities", s.handleLookup)
+	authed("GET /api/v1/responsibilities/overview", s.handleOverview)
 }
 
 func (c *Config) scopeKinds() []api.ScopeKind {
@@ -459,26 +461,225 @@ func (s *Server) handleRelease(w http.ResponseWriter, r *http.Request, id auth.I
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) handleLookup(w http.ResponseWriter, r *http.Request, id auth.Identity) {
+// requestedScope reads the scope of a lookup from the kind, repo and key
+// parameters. It answers the request itself when it returns false.
+func (s *Server) requestedScope(w http.ResponseWriter, r *http.Request) (api.Scope, bool) {
 	q := r.URL.Query()
-	sc, ok := s.scope(w, api.Scope{Kind: api.ScopeKind(q.Get("kind")), Repo: q.Get("repo"), Key: q.Get("key")})
-	if !ok {
-		return
-	}
-	ctx := r.Context()
-	list, err := s.Store.ScopedResponsibilities(ctx, []api.Scope{sc})
+	return s.scope(w, api.Scope{Kind: api.ScopeKind(q.Get("kind")), Repo: q.Get("repo"), Key: q.Get("key")})
+}
+
+// lookup returns who is responsible for a scope as far as the caller may
+// see, ranked and cut to api.MaxScopeClaims, whether there are more, and the
+// stored responsibilities the caller may see.
+func (s *Server) lookup(rd *reader, sc api.Scope) (api.ScopeLookup, []store.Responsibility, error) {
+	list, err := s.Store.ScopedResponsibilities(rd.ctx, []api.Scope{sc})
 	if err == nil {
-		list, err = s.reader(ctx, id).visible(list)
+		list, err = rd.visible(list)
 	}
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return api.ScopeLookup{}, nil, err
 	}
 	out := api.ScopeLookup{Responsibilities: ranked(list)}
 	if len(out.Responsibilities) > api.MaxScopeClaims {
 		out.Responsibilities, out.More = out.Responsibilities[:api.MaxScopeClaims], true
 	}
+	return out, list, nil
+}
+
+func (s *Server) handleLookup(w http.ResponseWriter, r *http.Request, id auth.Identity) {
+	sc, ok := s.requestedScope(w, r)
+	if !ok {
+		return
+	}
+	out, _, err := s.lookup(s.reader(r.Context(), id), sc)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// Sizes of a page of the overview.
+const (
+	overviewRows = 100
+	overviewPins = 100
+)
+
+// handleOverview answers what the web UI shows of responsibilities: with a
+// scope (kind, repo, key) the answer of handleLookup and the pins about it,
+// else a page of all the caller may see, by scope, with the pins of its
+// scopes and what it can be filtered by.
+func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request, id auth.Identity) {
+	q := r.URL.Query()
+	rd := s.reader(r.Context(), id)
+	var (
+		out      api.ResponsibilityOverview
+		list     []api.Responsibility
+		sessions = map[string]store.Session{}
+		pins     store.PinScopes
+	)
+	if q.Get("kind") != "" {
+		sc, ok := s.requestedScope(w, r)
+		if !ok {
+			return
+		}
+		found, stored, err := s.lookup(rd, sc)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		list, out.More = found.Responsibilities, found.More
+		for _, x := range stored {
+			sessions[x.Session.ID] = x.Session
+		}
+		pins = store.PinScopes{Scopes: []api.Scope{sc}, Related: true}
+	} else {
+		offset := 0
+		if v := q.Get("offset"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 {
+				writeError(w, http.StatusBadRequest, "bad_request", "offset must be a number")
+				return
+			}
+			offset = n
+		}
+		f := store.ResponsibilityFilter{
+			Repo: strings.Trim(q.Get("repo"), "/"), ScopeKind: api.ScopeKind(q.Get("scope_kind")),
+			Kind: api.ResponsibilityKind(q.Get("holds")), Person: q.Get("person"), SessionID: q.Get("session"),
+		}
+		var err error
+		if f.Access, err = s.readableGroups(rd, &out); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		stored, err := s.Store.ListResponsibilities(r.Context(), f, offset, overviewRows+1)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if len(stored) > overviewRows {
+			stored, out.NextOffset = stored[:overviewRows], offset+overviewRows
+		}
+		now := time.Now()
+		for _, x := range stored {
+			sessions[x.Session.ID] = x.Session
+			list = append(list, apiResponsibility(x, now))
+			pins.Scopes = append(pins.Scopes, x.Scope)
+		}
+	}
+	out.Responsibilities = make([]api.ListedResponsibility, len(list))
+	for i, x := range list {
+		out.Responsibilities[i] = api.ListedResponsibility{Responsibility: x}
+		// busy or idle is the session's metadata, for those who may read it
+		sess := sessions[x.Holder.SessionID]
+		ok, err := rd.session(sess)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if ok {
+			out.Responsibilities[i].State = visibleSession(id, sess).State
+		}
+	}
+	if len(pins.Scopes) > 0 {
+		if err := s.overviewPins(rd, pins, &out); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// readableGroups returns the groups of responsibilities the caller may see,
+// and names their repositories and holders in out.
+func (s *Server) readableGroups(rd *reader, out *api.ResponsibilityOverview) ([]string, error) {
+	groups, err := s.Store.ResponsibilityGroups(rd.ctx)
+	if err != nil {
+		return nil, err
+	}
+	// ask for all repositories at once, which prefetch does concurrently
+	var repos []string
+	for _, g := range groups {
+		if g.Scope.Kind.InRepo() && !rd.id.Owns(g.Session.Owner.Person) {
+			repos = append(repos, g.Scope.Repo)
+		}
+	}
+	if err := rd.prefetch(repos); err != nil {
+		return nil, err
+	}
+	var access []string
+	tickets := map[[2]string]bool{}
+	holders := map[string]bool{}
+	for _, g := range groups {
+		ticket := [2]string{g.Scope.Key, g.LinkedRepo}
+		ok, cached := tickets[ticket]
+		if g.Scope.Kind != api.ScopeTicket || rd.id.Owns(g.Session.Owner.Person) || !cached {
+			if ok, err = rd.responsibility(g.Responsibility); err != nil {
+				return nil, err
+			}
+			if g.Scope.Kind == api.ScopeTicket && !rd.id.Owns(g.Session.Owner.Person) {
+				tickets[ticket] = ok
+			}
+		}
+		if !ok {
+			continue
+		}
+		access = append(access, g.Access)
+		if g.Scope.Kind.InRepo() {
+			out.Repos = append(out.Repos, g.Scope.Repo)
+		}
+		if p := g.Session.Owner; !holders[p.Person] {
+			holders[p.Person] = true
+			out.Holders = append(out.Holders, api.Principal{Person: p.Person, DisplayName: p.DisplayName})
+		}
+	}
+	slices.Sort(out.Repos)
+	out.Repos = slices.Compact(out.Repos)
+	slices.SortFunc(out.Holders, func(a, b api.Principal) int {
+		return cmp.Or(strings.Compare(a.DisplayName, b.DisplayName), strings.Compare(a.Person, b.Person))
+	})
+	return access, nil
+}
+
+// overviewPins adds the live pins of the selection from rooms the caller may
+// read. The rooms are checked first, so that pins of others never crowd out
+// readable ones.
+func (s *Server) overviewPins(rd *reader, p store.PinScopes, out *api.ResponsibilityOverview) error {
+	rooms, err := s.Store.PinRooms(rd.ctx, p)
+	if err != nil {
+		return err
+	}
+	var readable []string
+	for _, room := range rooms {
+		ok, err := rd.room(room)
+		if err != nil {
+			return err
+		}
+		if ok {
+			readable = append(readable, room.ID)
+		}
+	}
+	if len(readable) == 0 {
+		return nil
+	}
+	pins, err := s.Store.LivePins(rd.ctx, p, readable, overviewPins+1)
+	if err != nil {
+		return err
+	}
+	if len(pins) > overviewPins {
+		pins, out.MorePins = pins[:overviewPins], true
+	}
+	for _, pin := range pins {
+		out.Pins = append(out.Pins, scopeNotice(pin))
+	}
+	return nil
+}
+
+// scopeNotice is a pinned message as an answer carries it, its body cut.
+func scopeNotice(p store.Pinned) api.ScopeNotice {
+	msg := p.Message.Message
+	cutBody(&msg)
+	return api.ScopeNotice{Message: msg, Room: *roomLink(p.Room)}
 }
 
 // derived records the touched scopes of a session as working_on.
@@ -615,9 +816,7 @@ func (s *Server) tell(rd *reader, sess store.Session, scopes []api.Scope, out *a
 		if !fresh[p.ID] {
 			continue
 		}
-		msg := p.Message.Message
-		cutBody(&msg)
-		out.Notices = append(out.Notices, api.ScopeNotice{Message: msg, Room: *roomLink(p.Room)})
+		out.Notices = append(out.Notices, scopeNotice(p))
 	}
 	return nil
 }

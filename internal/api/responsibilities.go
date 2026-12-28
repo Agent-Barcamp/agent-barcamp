@@ -279,6 +279,34 @@ type ScopeLookup struct {
 	More bool `json:"more,omitempty"`
 }
 
+// ListedResponsibility is a responsibility in an overview.
+type ListedResponsibility struct {
+	Responsibility
+	// State is the holder's state, empty when the caller may not read the
+	// session.
+	State SessionState `json:"state,omitempty"`
+}
+
+// ResponsibilityOverview is the answer of
+// GET /api/v1/responsibilities/overview.
+type ResponsibilityOverview struct {
+	// Responsibilities are those of the scope asked for, ranked as in
+	// ScopeLookup, or else a page of all, by scope.
+	Responsibilities []ListedResponsibility `json:"responsibilities"`
+	// More is set when a scope has more than MaxScopeClaims.
+	More bool `json:"more,omitempty"`
+	// NextOffset is the offset of the next page, 0 on the last.
+	NextOffset int `json:"next_offset,omitempty"`
+	// Pins are the live pinned messages about the scopes, newest first;
+	// MorePins is set when there are older ones.
+	Pins     []ScopeNotice `json:"pins,omitempty"`
+	MorePins bool          `json:"more_pins,omitempty"`
+	// Repos and Holders are those of all responsibilities the caller may
+	// see, to filter the list by.
+	Repos   []string    `json:"repos,omitempty"`
+	Holders []Principal `json:"holders,omitempty"`
+}
+
 // TouchRequest reports what a session is about to change or changed
 // (POST /api/v1/sessions/{id}/touch).
 type TouchRequest struct {

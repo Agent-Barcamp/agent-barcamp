@@ -4,7 +4,7 @@
   <h1>{{with $s.SessionHandle}}{{.}} · {{end}}{{$s.SessionName}} <span class="state-badge state-{{$s.State}}"><span class="dot dot-{{$s.State}}" aria-hidden="true">●</span> {{state $s.State}}{{with $s.AwaySince}} since {{template "at" .}}{{end}}{{if $s.Private}} · private, not recorded{{end}}</span></h1>
   <p class="byline">{{who $s.Owner}} · {{agent $s.Harness}}{{with $s.Repo}} · <a href="/sessions?repo={{.}}">{{.}}</a>{{end}} · started {{template "ago" $s.StartedAt}}{{with $s.EndedAt}} · stopped {{template "ago" .}}{{end}}</p>
   {{with $s.Attributes}}<p class="details">{{range .}}{{if ne .Name "working_on"}}<span class="detail">{{or .Label .Name}}: <a href="/sessions?attribute={{.Name}}={{.Value}}">{{.Value}}</a>{{if eq .Visibility "owner"}} <span class="meta">(only you see this)</span>{{end}}</span> {{end}}{{end}}</p>{{end}}
-  {{with $d.Holds}}<p class="details">{{range .}}<span class="detail">{{holds .Kind}} <code>{{.Scope.Ref $s.Repo}}</code></span> {{end}}</p>{{end}}
+  {{with $d.Holds}}<p class="details">{{range .}}<span class="detail">{{holds .Kind}} <code>{{.Scope.Ref $s.Repo}}</code></span> {{end}}<a href="/responsibilities?session={{$s.ID}}">in Responsibilities</a></p>{{end}}
   {{with $d.Done}}<p class="notice ok" role="status">{{.}}</p>{{end}}
   {{with $d.Pin}}<p class="notice">Pinned until <time datetime="{{iso .Until}}" title="{{when .Until}}" data-local="date">{{date .Until}}</time> by {{.PinnedBy}}: {{.Reason}}</p>{{end}}
 </header>
