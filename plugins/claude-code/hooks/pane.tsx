@@ -52,7 +52,10 @@ import {
   roomLabel,
   ruleNames,
   seatState,
+  sessionFields,
   sessionName,
+  subtitleOf,
+  ticketOf,
   statusSegments,
   THEME,
 } from './format'
@@ -95,7 +98,8 @@ export async function drawPane($: EngineInterface, e: RenderInput) {
   const data = await getPane($)
   const inbox = (await getInbox($)).items
   const mine = current.status?.session_id ?? ''
-  const subtitle = data.seats.find(s => s.session.id === mine)?.session.session_name
+  const own = data.seats.find(s => s.session.id === mine)?.session
+  const subtitle = subtitleOf(own?.session_name, ticketOf(own))
   // the keys act on the selected question; n and p move them
   const selected = questionAt(inbox, await getSelected($))
   const first = selected.item
@@ -256,6 +260,8 @@ function aroundTheFire(
           <Text color={THEME.muted}>
             {` ${[
               session.id === mine ? 'this session' : personName(session.owner),
+              ...(ticketOf(session) ? [ticketOf(session)] : []),
+              ...(session.session_handle && session.session_name ? [subtitleOf(session.session_name, ticketOf(session))] : []),
               ...(session.repo ? [session.repo] : []),
               ...(exchanges.some(m => m.peer_id === session.id || m.mentions?.includes(session.id)) ? ['talked'] : []),
               HARNESS_NAME[session.harness] ?? session.harness,
@@ -298,7 +304,7 @@ function conversations($: EngineInterface, e: RenderInput, messages: Exchange[],
 /** A message's author: the person, and the session's name when a session wrote it. */
 function author(who: Message['author'] | undefined): string {
   if (!who?.session_id) return personName(who)
-  return [who.session_handle, who.session_name, personName(who)].filter(Boolean).join(' · ')
+  return sessionFields(who, personName(who)).join(' · ')
 }
 
 async function rooms($: EngineInterface, e: RenderInput, current: Snapshot, messages: Message[], now: number) {

@@ -3,11 +3,13 @@ package hook
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/agent"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
@@ -84,5 +86,86 @@ func TestPromptHookRemindsOnceToSetWorkingOn(t *testing.T) {
 	// an unknown session stays silent
 	if text := promptContext(t, paths, "claude-code", "never"); text != "" {
 		t.Fatalf("output for an unknown session: %q", text)
+	}
+}
+
+// A name set with /rename that is longer than a subtitle may be is shortened
+// for others; the person is told so once, not the agent.
+func TestPromptHookTellsOfATooLongName(t *testing.T) {
+	paths := startHelper(t, fake.New(t))
+	if err := os.WriteFile(filepath.Join(paths.Config, "config.json"), []byte(`{"attributes": [
+		{"name": "working_on", "source": {"type": "working_on"}}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	transcript := filepath.Join(t.TempDir(), "c.jsonl")
+	name := "checkout service fails to export OpenTelemetry traces"
+	lines := `{"type":"user","uuid":"u1","timestamp":"2026-12-10T14:00:00Z","message":{"role":"user","content":"look"}}` + "\n" +
+		`{"type":"custom-title","customTitle":"` + name + `","sessionId":"r-1"}` + "\n"
+	if err := os.WriteFile(transcript, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run(t, paths, "claude-code", "SessionStart", map[string]string{"session_id": "r-1", "transcript_path": transcript}, nil)
+	run(t, paths, "claude-code", "PreCompact", map[string]string{"session_id": "r-1", "transcript_path": transcript}, nil)
+	// the name is known once the transcript was captured; until then only
+	// the agent is reminded
+	var got struct{ SystemMessage string }
+	deadline := time.Now().Add(10 * time.Second)
+	for got.SystemMessage == "" && time.Now().Before(deadline) {
+		if out := run(t, paths, "claude-code", "UserPromptSubmit", map[string]string{"session_id": "r-1"}, nil); out != "" {
+			if err := json.Unmarshal([]byte(out), &got); err != nil {
+				t.Fatalf("prompt hook output %q (%v)", out, err)
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	for _, want := range []string{"53 characters", "at most 40", `"checkout service fails to export"`, "/rename"} {
+		if !strings.Contains(got.SystemMessage, want) {
+			t.Errorf("notice %q lacks %q", got.SystemMessage, want)
+		}
+	}
+	if again := run(t, paths, "claude-code", "UserPromptSubmit", map[string]string{"session_id": "r-1"}, nil); again != "" {
+		t.Errorf("told twice: %q", again)
+	}
+	var st api.Status
+	if err := agent.Dial(paths.Socket).Do(context.Background(), "GET", "/v1/status?harness_session_id=r-1", nil, &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.SubtitleLimit != api.MaxWorkingOn {
+		t.Errorf("subtitle limit %d", st.SubtitleLimit)
+	}
+}
+
+// Text the agent sets that is too long is refused; what was set stays.
+func TestTooLongWorkingOnKeepsThePreviousOne(t *testing.T) {
+	paths := startHelper(t, fake.New(t))
+	if err := os.WriteFile(filepath.Join(paths.Config, "config.json"), []byte(`{"attributes": [
+		{"name": "working_on", "source": {"type": "working_on"}}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run(t, paths, "codex", "SessionStart", map[string]string{"session_id": "w-1"}, nil)
+	local := agent.Dial(paths.Socket)
+	set := func(text string) error {
+		return local.Do(context.Background(), "POST", "/v1/sessions/w-1/working-on", api.HelperWorkingOnRequest{Text: text}, nil)
+	}
+	if err := set("Parser rewrite"); err != nil {
+		t.Fatal(err)
+	}
+	var le *agent.LocalError
+	if err := set(strings.Repeat("x", 41)); !errors.As(err, &le) || le.Status != 400 {
+		t.Fatalf("too long: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var hs api.HelperSession
+		if err := local.Do(context.Background(), "GET", "/v1/sessions/resolve?harness_session_id=w-1", nil, &hs); err != nil {
+			t.Fatal(err)
+		}
+		if api.AttributeValue(hs.Attributes, "working_on") == "Parser rewrite" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("attributes %v", hs.Attributes)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

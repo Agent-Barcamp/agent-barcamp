@@ -8,7 +8,7 @@ import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
 
 import type { MessageLookup, Session } from '../types'
 import type { Segment } from './format'
-import { displayLine, displayLines, headLines, noticeTag, personName, roomLabel, THEME } from './format'
+import { displayLine, displayLines, headLines, noticeTag, personName, roomLabel, subtitleOf, THEME, ticketOf } from './format'
 import { enc } from './helper'
 import { segmentsText } from './pane'
 import { bind, getPane } from './session'
@@ -101,7 +101,10 @@ export async function drawNotice(
 
 /** `question from Dana (rate limiter) in #acme/api · in the thread of Lee: …`, after the brand. */
 function messageHeader(message: MessageLookup): string {
-  const session = message.author.session_name ? ` (${displayLine(message.author.session_name, 40)})` : ''
+  const ticket = ticketOf(message.author)
+  const subtitle = subtitleOf(message.author.session_name, ticket)
+  const session = subtitle ? ` (${subtitle})` : ''
+  const person = [displayLine(personName(message.author), 60), ticket].filter(Boolean).join(' · ')
   let where = ''
   if (message.room?.kind === 'direct') where = ' in a direct message'
   else if (message.room) where = ` in ${displayLine(roomLabel(message.room), 80)}`
@@ -111,8 +114,8 @@ function messageHeader(message: MessageLookup): string {
   } else if (message.thread_id) {
     thread = ' · in a thread'
   }
-  if (message.author.session_handle) return `${message.kind} from ${message.author.session_handle}${where}${session} · ${displayLine(personName(message.author),60)}${thread}`
-  return `${displayLine(message.kind, 20)} from ${displayLine(personName(message.author), 60)}${session}${where}${thread}`
+  if (message.author.session_handle) return `${message.kind} from ${message.author.session_handle} · ${person}${session}${where}${thread}`
+  return `${displayLine(message.kind, 20)} from ${person}${session}${where}${thread}`
 }
 
 /** The brand in its colour, then the rest of a header line, which may start with the brand itself. */

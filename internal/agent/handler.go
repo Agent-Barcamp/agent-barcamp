@@ -108,11 +108,11 @@ func (a *Agent) Handler() http.Handler {
 		return true
 	}))
 	mux.HandleFunc("POST /v1/sessions/{hsid}/prompt", session(func(w http.ResponseWriter, r *http.Request, hsid string) bool {
-		text, err := a.Prompt(r.Context(), hsid)
+		resp, err := a.Prompt(r.Context(), hsid)
 		if errors.Is(err, errUnknownSession) {
 			return false
 		}
-		writeJSON(w, 200, api.HelperPromptResponse{Text: text})
+		writeJSON(w, 200, resp)
 		return true
 	}))
 	mux.HandleFunc("POST /v1/sessions/{hsid}/working-on", session(func(w http.ResponseWriter, r *http.Request, hsid string) bool {
@@ -122,9 +122,13 @@ func (a *Agent) Handler() http.Handler {
 			return true
 		}
 		text, err := a.SetWorkingOn(r.Context(), hsid, req.Text)
+		var tooLong tooLongError
 		switch {
 		case errors.Is(err, errUnknownSession):
 			return false
+		case errors.As(err, &tooLong):
+			writeError(w, 400, "too_long", err.Error())
+			return true
 		case errors.Is(err, errPrivateSession):
 			writeError(w, 409, "private", err.Error())
 			return true

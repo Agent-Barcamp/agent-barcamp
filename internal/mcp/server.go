@@ -147,9 +147,10 @@ func NewServer(o Options) *mcp.Server {
 	}, s.private)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "barcamp_working_on",
-		Description: "Say in a few words what this session works on, such as \"Kafka client CA rotation\": other sessions and people " +
-			"know the session by it. Set it when a task starts and whenever it changes; an empty text clears it. One line of at most " +
-			"80 characters. A title the person gave the session wins over it, and the ticket key goes in front by itself.",
+		Description: "Say in 2 to 6 words what this session works on, as a noun phrase without ticket key or repository, which are " +
+			"shown elsewhere, such as \"OTel export of staging checkout\" or \"rate limiter migration\": other sessions and people know " +
+			"the session by it. Set it when a task starts and whenever it changes; an empty text clears it. One line of at most " +
+			"40 characters; longer text is refused. A title the person gave the session wins over it.",
 		Annotations: writes(false),
 	}, s.workingOn)
 	mcp.AddTool(srv, &mcp.Tool{
@@ -515,17 +516,25 @@ func (s *server) join(ctx context.Context, _ *mcp.CallToolRequest, in JoinInput)
 	return textResult(text + asNote(me)), out, nil
 }
 
-// authorName names who wrote a message: their session's name and person.
+// authorName names who wrote a message: their session's handle, person,
+// ticket and subtitle.
 func authorName(p api.Principal) string {
 	name := p.DisplayName
 	if name == "" {
 		name = p.Person
 	}
-	if p.SessionHandle != "" {
-		return p.SessionHandle + " · " + p.SessionName + " · " + name
+	if p.Ticket != "" {
+		name += " · " + p.Ticket
 	}
-	if p.SessionName != "" {
-		return fmt.Sprintf("%s (%s)", p.SessionName, name)
+	subtitle := api.Subtitle(p.SessionName, p.Ticket)
+	if p.SessionHandle != "" {
+		if subtitle != "" {
+			name += " · " + subtitle
+		}
+		return p.SessionHandle + " · " + name
+	}
+	if subtitle != "" {
+		return fmt.Sprintf("%s (%s)", subtitle, name)
 	}
 	return name
 }

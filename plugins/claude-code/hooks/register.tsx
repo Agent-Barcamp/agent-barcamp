@@ -9,7 +9,7 @@ import type { Section } from '../types'
 import { enrol, flip, HELPER_DOWN, SWITCHED_OFF, join, openPane, PANE_ID, poll, refreshPane, setPrivate, statusText, waiting } from './actions'
 import { drawBand } from './band'
 import { drawNotice, drawPost } from './notice'
-import { plain, statusSegments } from './format'
+import { cleanName, plain, statusSegments } from './format'
 import { drawPane, segmentsText } from './pane'
 import { getSnapshot } from './session'
 
@@ -69,6 +69,20 @@ export const register: Register = on => {
       })
     }
     return next(e)
+  })
+
+  // Claude Code's /rename names the session for others too, within the limit
+  // the helper keeps: refused here, before the name is recorded.
+  on('command.run', { command: 'rename' }, async ($, e, next) => {
+    const { status, opt_out } = await getSnapshot($)
+    const limit = opt_out?.off || status?.enrolment?.state === 'not_enrolled' ? undefined : status?.subtitle_limit
+    const length = [...cleanName(e.args)].length
+    if (limit === undefined || length <= limit) return next(e)
+    return {
+      text: `Not renamed: the name is ${length} characters. Other sessions know this one by it, so it has at most ${limit}. ` +
+        'Use a short noun phrase: /rename <2 to 6 words>.',
+      isTextDisplayOnly: true as const,
+    }
   })
 
   on('command.run', { command: 'barcamp' }, async ($, e) => {

@@ -239,7 +239,11 @@ func Segments(s Snapshot, now time.Time, o Options) []Segment {
 func line(names []string, st *api.Status, memory []Segment) []Segment {
 	line := []Segment{{Text: fireLit + " barcamp", Color: Brand, Bold: true}, {Text: " "}}
 	if st.SessionHandle != "" {
-		line = append(line, Segment{Text: " " + st.SessionHandle + " "})
+		who := st.SessionHandle
+		if st.SessionTicket != "" {
+			who += " · " + st.SessionTicket
+		}
+		line = append(line, Segment{Text: " " + who + " "})
 	}
 	if len(names) == 0 {
 		line = append(line, Segment{Text: " no rooms", Color: Muted})

@@ -20,7 +20,10 @@ import {
   roomLabel,
   ruleName,
   ruleNames,
-  sessionName, ticketOf,
+  sessionFields,
+  sessionName,
+  subtitleOf,
+  ticketOf,
 } from '../claude-code/hooks/format.ts'
 import type { InboxItem } from '../claude-code/types/index.d.ts'
 
@@ -94,6 +97,19 @@ test('the ticket is the author\'s field or the session\'s attribute', () => {
   assert.equal(ticketOf({ ticket: 'PROJ\u001b[31m-1\n' }), 'PROJ-1')
   assert.equal(ticketOf({}), '')
   assert.equal(ticketOf(undefined), '')
+})
+
+test('a subtitle stored by an older helper leaves room for the other fields', () => {
+  const old = 'PROJ-319 · checkout service fails to export OpenTelemetry traces in staging (read-'
+  assert.equal(subtitleOf(old, 'PROJ-319'), 'checkout service fails to export')
+  assert.equal(subtitleOf('x'.repeat(50), ''), 'x'.repeat(40))
+  assert.equal(subtitleOf('checkout service fails to export traces of staging', ''), 'checkout service fails to export traces')
+  assert.deepEqual(
+    sessionFields({ session_handle: 'quiet-heron', session_name: old, ticket: 'PROJ-319' }, 'Lee'),
+    ['quiet-heron', 'Lee', 'PROJ-319', 'checkout service fails to export'],
+  )
+  const session = { id: 'abcdef0123456789', owner: { person: 'p' }, harness: 'codex', state: 'idle' } as const
+  assert.equal(sessionName({ ...session, session_name: old }), 'PROJ-319 · checkout service fails to')
 })
 
 test('a question for you names the asking session and where it asks, as the web does', () => {

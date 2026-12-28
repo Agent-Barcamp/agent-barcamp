@@ -37,6 +37,10 @@ export type EnrolStatus = {
 /** `GET /v1/status`. */
 export type HelperStatus = {
   session_handle?: string
+  /** The session's ticket key; absent without one and from older helpers. */
+  session_ticket?: string
+  /** How long a `/rename` may be, while sessions show what they work on; absent from older helpers. */
+  subtitle_limit?: number
   talking?: number
   waiting?: number
   connected: boolean

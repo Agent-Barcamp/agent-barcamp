@@ -200,15 +200,49 @@ export function ticketOf(who: { ticket?: string; attributes?: Attribute[] } | un
   return displayLine(who?.ticket ?? who?.attributes?.find(a => a.name === 'ticket')?.value ?? '', 40)
 }
 
-/** A session by what it works on, else its branch, else the start of its id. */
+/** What a session works on fits into this many characters (api.MaxWorkingOn). */
+const MAX_SUBTITLE = 40
+
+/** A name on one printable line, as the helper counts it (api.CleanWorkingOn). */
+export function cleanName(text: string): string {
+  return text.replace(/[\p{Cc}\p{Cf}]/gu, ' ').split(/\s+/).filter(Boolean).join(' ')
+}
+
+/**
+ * A session's subtitle beside its handle and ticket (api.Subtitle): without
+ * the ticket older helpers put in front, and cut at a word boundary.
+ */
+export function subtitleOf(name: string | undefined, ticket: string): string {
+  let line = displayLine(name ?? '', 500)
+  if (ticket !== '' && line.startsWith(`${ticket} · `)) line = line.slice(ticket.length + 3)
+  const chars = [...line]
+  if (chars.length <= MAX_SUBTITLE) return line
+  const head = chars.slice(0, MAX_SUBTITLE).join('')
+  const space = head.lastIndexOf(' ')
+  return (space > 0 && chars[MAX_SUBTITLE] !== ' ' ? head.slice(0, space) : head).trimEnd()
+}
+
+/**
+ * Who a session is, in fields: its handle, its person where one is named,
+ * its ticket and its subtitle.
+ */
+export function sessionFields(who: { session_handle?: string; session_name?: string; ticket?: string } | undefined, person = ''): string[] {
+  const ticket = ticketOf(who)
+  return [who?.session_handle ?? '', person, ticket, subtitleOf(who?.session_name, ticket)].filter(Boolean)
+}
+
+/**
+ * A session by its handle, else what it works on, else its branch, else the
+ * start of its id.
+ */
 export function sessionName(session: Session): string {
-  if (session.session_handle) return [session.session_handle, session.session_name].filter(Boolean).join(" · ")
-  if (session.session_name) return session.session_name
-  for (const name of ['working_on', 'branch']) {
-    const value = session.attributes?.find(a => a.name === name)?.value
-    if (value) return value
-  }
-  return session.id.slice(0, 8)
+  if (session.session_handle) return session.session_handle
+  const ticket = ticketOf(session)
+  if (session.session_name) return subtitleOf(session.session_name, ticket)
+  const value = (name: string) => session.attributes?.find(a => a.name === name)?.value
+  const workingOn = value('working_on')
+  if (workingOn) return subtitleOf(workingOn, ticket)
+  return value('branch') ?? session.id.slice(0, 8)
 }
 
 /** A room as the web names it: `#acme/api`, `#PROJ-7`, `direct messages`. */
@@ -243,7 +277,7 @@ export function agentMayAnswer(item: InboxItem, mySession: string): boolean {
  * `? Dana · rate limiter · asks this session in #acme/api · 4 min ago · no answer yet  Is anyone changing the rate limiter?`.
  */
 export function questionSegments(item: InboxItem, now: number, mySession = ''): Segment[] {
-  const who = item.author?.session_handle ? [item.author.session_handle, item.author.session_name ?? "", personName(item.author)].filter(Boolean) : [personName(item.author), ...(item.author?.session_name ? [item.author.session_name] : [])]
+  const who = sessionFields(item.author, personName(item.author))
   return [
     { text: '? ', color: 'question', bold: true },
     { text: who[0] ?? '', bold: true },
@@ -340,6 +374,11 @@ export function fitRoomNames(rooms: readonly Pick<StatusRoom, 'kind' | 'key'>[],
   })
 }
 
+/** This session on the line: `quiet-heron · PROJ-319`. */
+function handleAndTicket(status: HelperStatus): string {
+  return [status.session_handle, displayLine(status.session_ticket ?? '', 40)].filter(Boolean).join(' · ')
+}
+
 /** The head of the line when the fire is out: muted, or in the error colour while disconnected. */
 function fireOut(why: string, color: Color = 'muted', name = 'barcamp'): Segment[] {
   return [
@@ -404,7 +443,7 @@ export function statusSegments(
   const line = (names: string[]): Segment[] => [
     { text: `${FIRE_LIT} barcamp`, color: 'brand', bold: true },
     { text: ' ' },
-    ...(status.session_handle ? [{text: ' ' + status.session_handle + ' '}] : []),
+    ...(status.session_handle ? [{text: ' ' + handleAndTicket(status) + ' '}] : []),
     ...(names.length === 0 ? [{ text: ' no rooms', color: 'muted' } as Segment] : []),
     ...names.flatMap((name): Segment[] => [{ text: ' ' }, { text: '#', color: 'muted' }, { text: name }]),
     { text: '  ' },
@@ -435,7 +474,7 @@ export function paneHeader(snapshot: Snapshot, roomId: string): Segment[] {
   const index = Math.max(0, rooms.findIndex(room => room.id === roomId))
   const room = rooms[index]
   const head: Segment = { text: `${FIRE_LIT} Agent Barcamp`, color: 'brand', bold: true }
-  if (snapshot.status.session_handle) return [head, {text: "  " + snapshot.status.session_handle}]
+  if (snapshot.status.session_handle) return [head, {text: "  " + handleAndTicket(snapshot.status)}]
   if (room === undefined) return [head, { text: '  no rooms yet', color: 'muted' }]
   return [
     head,
