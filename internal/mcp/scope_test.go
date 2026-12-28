@@ -102,3 +102,38 @@ func TestResponsibilityAndWhoTools(t *testing.T) {
 		t.Fatalf("older server: %q", text)
 	}
 }
+
+func TestRepositoryScopeTools(t *testing.T) {
+	answers := scopeAnswers()
+	whole := api.Scope{Kind: api.ScopeRepo, Repo: "acme/platform"}
+	answers["POST /v1/messages"] = api.PostMessageResponse{
+		Message: api.Message{ID: "new", RoomID: roomID, Kind: api.KindQuestion, Scope: &whole},
+		Reach:   &api.ScopeReach{NobodyResponsible: true}}
+	h, callTool := stubTools(t, answers)
+	text := must(t, callTool, "barcamp_post",
+		map[string]any{"subject": "gist", "kind": "question", "scope": "path:acme/platform:/", "body": "may I?"})
+	for _, want := range []string{"Nobody is responsible for the whole repository", "narrower scope", "mention"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("%q lacks %q", text, want)
+		}
+	}
+	if req := h.bodies["POST /v1/messages"].(api.PostMessageRequest); *req.Scope != whole {
+		t.Fatalf("request %+v", req.Scope)
+	}
+
+	// an older server does not know the kind
+	older := &agent.LocalError{Status: http.StatusBadRequest,
+		Body: api.Error{Code: "bad_request", Message: `scope: unknown scope kind "repo"`}}
+	answers["POST /v1/messages"] = older
+	answers["POST /v1/sessions/"+sessID+"/responsibilities"] = older
+	answers["/v1/responsibilities?key=&kind=repo&repo=acme%2Fplatform"] = older
+	for tool, args := range map[string]map[string]any{
+		"barcamp_post":           {"subject": "gist", "kind": "note", "scope": "repo:", "body": "x"},
+		"barcamp_who":            {"scope": "repo:"},
+		"barcamp_responsibility": {"action": "declare", "scopes": []string{"repo:"}},
+	} {
+		if text, isErr := callTool(tool, args); !isErr || !strings.Contains(text, "server is older") {
+			t.Fatalf("%s: %q", tool, text)
+		}
+	}
+}

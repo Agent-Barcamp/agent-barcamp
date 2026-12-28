@@ -29,6 +29,9 @@ func TestNormalizeScope(t *testing.T) {
 		{Scope{ScopeMergeRequest, "acme/api", "x"}, Scope{}, false},
 		{Scope{ScopeBranch, "acme/api", "feat/a b"}, Scope{}, false},
 		{Scope{ScopeAlert, "", "DiskFull"}, Scope{ScopeAlert, "", "DiskFull"}, true},
+		{Scope{ScopeRepo, "/acme/api/", ""}, Scope{ScopeRepo, "acme/api", ""}, true},
+		{Scope{ScopeRepo, "", ""}, Scope{}, false},
+		{Scope{ScopeRepo, "acme/api", "x"}, Scope{}, false},
 		{Scope{"other", "", "x"}, Scope{}, false},
 	} {
 		got, err := c.in.Normalize()
@@ -53,6 +56,12 @@ func TestParseScope(t *testing.T) {
 		"ticket:ACME-1":             {Kind: ScopeTicket, Key: "ACME-1"},
 		"alert:KubePodCrashLooping": {Kind: ScopeAlert, Key: "KubePodCrashLooping"},
 		"incident:42":               {Kind: ScopeIncident, Key: "42"},
+		"repo:acme/web":             {Kind: ScopeRepo, Repo: "acme/web"},
+		"repo:":                     {Kind: ScopeRepo, Repo: repo},
+		"path:acme/web:/":           {Kind: ScopeRepo, Repo: "acme/web"},
+		"path:acme/web:.":           {Kind: ScopeRepo, Repo: "acme/web"},
+		"path:/":                    {Kind: ScopeRepo, Repo: repo},
+		"path:.":                    {Kind: ScopeRepo, Repo: repo},
 	} {
 		got, err := ParseScope(text, repo)
 		if err != nil || got != want {
@@ -66,7 +75,7 @@ func TestParseScope(t *testing.T) {
 	if got, err := ParseScope(colon.Ref(repo), repo); err != nil || got != colon {
 		t.Errorf("colon: %q %+v %v", colon.Ref(repo), got, err)
 	}
-	for _, bad := range []string{"", "tickets:ACME-1", "/etc/passwd", "path:../x", "mr:abc"} {
+	for _, bad := range []string{"", "tickets:ACME-1", "/etc/passwd", "path:../x", "mr:abc", ".", "/", "path:acme/web:", "repo:acme/web:x"} {
 		if got, err := ParseScope(bad, repo); err == nil {
 			t.Errorf("%q: %+v", bad, got)
 		}

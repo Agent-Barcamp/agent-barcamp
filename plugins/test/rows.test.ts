@@ -117,6 +117,12 @@ test('a delivery by scope says whom the message is for', () => {
   const warning: MessageLookup = { ...question, kind: 'warning', scope: { kind: 'merge_request', repo: 'acme/web', key: '7' } }
   assert.equal(why({ ...warning, delivery: delivered('scope') }), 'Why|! warning to whoever is responsible for merge_request:acme/web:7 · #acme/gateway')
   assert.equal(text(outgoingRow(question, [], AT))[0], 'To|whoever is responsible for ci/pipeline')
+  // a whole repository is named with it, its own room or not
+  const whole: MessageLookup = { ...question, scope: { kind: 'repo', repo: 'acme/gateway', key: '' } }
+  assert.equal(text(outgoingRow(whole, [], AT))[0], 'To|whoever is responsible for repo:acme/gateway')
+  // a kind of a newer server is shown as it comes
+  const newer: MessageLookup = { ...question, scope: { kind: 'later', key: 'x' } }
+  assert.equal(text(outgoingRow(newer, [], AT))[0], 'To|whoever is responsible for later:x')
 })
 
 test('a question sent while this session was stopped says so', () => {

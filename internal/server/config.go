@@ -193,7 +193,7 @@ func NewFlagSet(cfg *Config) *flag.FlagSet {
 	fs.StringVar(&cfg.GeneralRoom, "general-room", "general", "name of the general room")
 	fs.IntVar(&cfg.RoomLimit, "room-limit", 10, "repo and task rooms a session may join")
 
-	fs.StringVar(&cfg.ScopeKinds, "scope-kinds", "", "comma-separated scope kinds of responsibilities and messages; empty takes all of path, ticket, branch, merge_request, alert and incident")
+	fs.StringVar(&cfg.ScopeKinds, "scope-kinds", "", "comma-separated scope kinds of responsibilities and messages; empty takes all of path, ticket, branch, merge_request, alert, incident and repo")
 	cfg.ResponsibilityMaxTerm = defaultMaxTerm
 	fs.Var(days{&cfg.ResponsibilityMaxTerm}, "responsibility-max-term", "end every responsibility after this long at the latest")
 

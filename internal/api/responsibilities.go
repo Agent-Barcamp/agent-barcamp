@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -21,26 +22,29 @@ const (
 	ScopeMergeRequest ScopeKind = "merge_request"
 	ScopeAlert        ScopeKind = "alert"
 	ScopeIncident     ScopeKind = "incident"
+	// ScopeRepo is a repository as a whole: what is about anything in it
+	// covers it, and it covers that.
+	ScopeRepo ScopeKind = "repo"
 )
 
 // ScopeKinds are every known scope kind.
-var ScopeKinds = []ScopeKind{ScopePath, ScopeTicket, ScopeBranch, ScopeMergeRequest, ScopeAlert, ScopeIncident}
+var ScopeKinds = []ScopeKind{ScopePath, ScopeTicket, ScopeBranch, ScopeMergeRequest, ScopeAlert, ScopeIncident, ScopeRepo}
 
 // InRepo reports whether scopes of the kind belong to a repository, whose
 // readers see them.
 func (k ScopeKind) InRepo() bool {
-	return k == ScopePath || k == ScopeBranch || k == ScopeMergeRequest
+	return k == ScopePath || k == ScopeBranch || k == ScopeMergeRequest || k == ScopeRepo
 }
 
 // Scope names what a responsibility or a message is about.
 type Scope struct {
 	Kind ScopeKind `json:"kind"`
-	// Repo is the repository of a path, branch or merge_request, and empty
-	// for the other kinds.
+	// Repo is the repository of a path, branch, merge_request or repo, and
+	// empty for the other kinds.
 	Repo string `json:"repo,omitempty"`
 	// Key is the path below the repository's root, the ticket key, the
 	// branch name, the merge request's number or the alert's or incident's
-	// identifier.
+	// identifier; empty for a repo.
 	Key string `json:"key"`
 }
 
@@ -103,6 +107,11 @@ func (s Scope) Normalize() (Scope, error) {
 		if strings.ContainsFunc(s.Key, unicode.IsSpace) {
 			return s, errors.New("a branch name has no spaces")
 		}
+	case ScopeRepo:
+		if s.Key != "" {
+			return s, errors.New("a repo scope is the repository alone")
+		}
+		return s, nil
 	}
 	if s.Key == "" {
 		return s, errors.New("key is empty")
@@ -113,7 +122,8 @@ func (s Scope) Normalize() (Scope, error) {
 // ParseScope reads a scope as an agent writes it: "kind:key", for a path,
 // branch or merge_request optionally "kind:repo:key", with repo the
 // default. A bare string is a path and "!N" a merge request; "mr" stands
-// for merge_request.
+// for merge_request. A whole repository is "repo:group/project", "repo:" for
+// the default one, or its path "/" or ".": "path:group/project:/".
 func ParseScope(text, repo string) (Scope, error) {
 	text = strings.TrimSpace(text)
 	s := Scope{Kind: ScopePath, Key: text}
@@ -125,18 +135,29 @@ func ParseScope(text, repo string) (Scope, error) {
 	case found && slices.Contains(ScopeKinds, ScopeKind(kind)):
 		s.Kind, s.Key = ScopeKind(kind), rest
 	case found:
-		return s, fmt.Errorf("scope %q: unknown kind %q; write kind:key with path, ticket, branch, merge_request, alert or incident "+
+		return s, fmt.Errorf("scope %q: unknown kind %q; write kind:key with path, ticket, branch, merge_request, alert, incident or repo "+
 			"(a file with a colon in its name as path:<repo>:<file>)", text, kind)
 	case text == "":
 		return s, errors.New("scope is empty")
 	}
 	if s.Kind.InRepo() {
-		if r, key, found := strings.Cut(s.Key, ":"); found {
+		r, key, named := strings.Cut(s.Key, ":")
+		switch {
+		case named:
 			s.Repo, s.Key = r, key
-		} else {
+		case s.Kind == ScopeRepo:
+			s.Repo, s.Key = cmp.Or(s.Key, repo), ""
+		default:
 			s.Repo = repo
 		}
+		// a bare "/" or "." stays an error: it may mean a directory at hand
+		if s.Kind == ScopePath && strings.HasPrefix(text, "path:") && (s.Key == "/" || s.Key == ".") {
+			s.Kind, s.Key = ScopeRepo, ""
+		}
 		if s.Repo == "" {
+			if s.Kind == ScopeRepo {
+				return s, fmt.Errorf("scope %q: say the repository, as repo:group/project", text)
+			}
 			return s, fmt.Errorf("scope %q: say the repository, as %s:group/project:%s", text, s.Kind, s.Key)
 		}
 	}
@@ -152,6 +173,8 @@ func ParseScope(text, repo string) (Scope, error) {
 // request "!N".
 func (s Scope) Ref(repo string) string {
 	switch {
+	case s.Kind == ScopeRepo:
+		return string(s.Kind) + ":" + s.Repo
 	case s.Kind.InRepo() && (s.Repo != repo || strings.Contains(s.Key, ":")):
 		return string(s.Kind) + ":" + s.Repo + ":" + s.Key
 	case s.Kind == ScopePath && !strings.HasPrefix(s.Key, "!"):

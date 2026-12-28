@@ -285,10 +285,10 @@ func updateSession(ctx context.Context, tx pgx.Tx, before Session, upd SessionUp
 		return Session{}, err
 	}
 	// a private session keeps nothing derived, and an ended one nothing that
-	// lasts while it runs
+	// ends with it
 	if ended := upd.State != nil && *upd.State == api.StateEnded; private || ended {
-		if _, err := tx.Exec(ctx, `DELETE FROM responsibilities WHERE session_id = $1
-			AND (($2 AND origin = 'derived') OR ($3 AND while_session))`, before.ID, private, ended); err != nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM responsibilities r WHERE session_id = $1
+			AND (($2 AND origin = 'derived') OR ($3 AND `+endsWithSession+`))`, before.ID, private, ended); err != nil {
 			return Session{}, err
 		}
 	}
@@ -332,8 +332,7 @@ const silentBatch = 100
 
 // EndSilentSessions stops the sessions not heard from for silence, as of
 // when they were last heard from. Unlike an end by its helper, a session
-// keeps what lasts while it runs, hidden until a heartbeat or a resume
-// revives it.
+// keeps what ends with it, hidden until a heartbeat or a resume revives it.
 func (s *Store) EndSilentSessions(ctx context.Context, silence time.Duration) error {
 	for {
 		var ids []string

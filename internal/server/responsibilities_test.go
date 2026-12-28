@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -301,6 +302,125 @@ func TestScopedDelivery(t *testing.T) {
 	}
 }
 
+func repoScope(repo string) api.Scope {
+	return api.Scope{Kind: api.ScopeRepo, Repo: repo}
+}
+
+// A repository as a whole is covered by what is about anything in it, and
+// covers it.
+func TestRepositoryScope(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
+	dave := join(t, r, "dev:dave:acme-devs", "acme/api")
+	erin := join(t, r, "dev:erin:acme-devs", "acme/api")
+	frank := join(t, r, "dev:frank:acme-devs", "acme/apix") // starts the same
+	grace := join(t, r, "dev:grace:acme-devs", "acme/web")  // same group
+	whole, file := repoScope("acme/api"), pathScope("acme/api", "cmd/main.go")
+	branch := api.Scope{Kind: api.ScopeBranch, Repo: "acme/api", Key: "feat/x"}
+	mr := api.Scope{Kind: api.ScopeMergeRequest, Repo: "acme/api", Key: "7"}
+
+	got := alice.say(api.KindQuestion, "who owns the repository?", whole)
+	if !got.Reach.NobodyResponsible {
+		t.Fatalf("nobody: %+v", got.Reach)
+	}
+
+	bob.touch(true, file)
+	dave.declare(api.Claims, branch)
+	erin.declare(api.WorkingOn, mr)
+	frank.declare(api.Claims, pathScope("acme/apix", "a"))
+	grace.declare(api.Claims, pathScope("acme/web", "a"))
+	alice.declare(api.Claims, api.Scope{Kind: api.ScopeAlert, Key: "DiskFull"})
+
+	want(t, "everyone in the repository", slices.Sorted(slices.Values(holders(dave.lookup(whole)))),
+		slices.Sorted(slices.Values([]string{bob.id, dave.id, erin.id}))...)
+
+	// a question wakes only who claims the repository as a whole
+	got = alice.say(api.KindQuestion, "may I?", whole)
+	if !got.Reach.NobodyResponsible || len(got.Reach.Sessions) != 0 || len(got.Reach.Stopped) != 0 {
+		t.Fatalf("narrower claims are woken: %+v", got.Reach)
+	}
+
+	warn := alice.say(api.KindWarning, "main moved", whole)
+	want(t, "a warning reaches everyone in it", reached(warn.Reach),
+		slices.Sorted(slices.Values([]string{bob.id + " boundary", dave.id + " boundary", erin.id + " boundary"}))...)
+
+	// whoever comes later is told once, by whatever it touches there
+	note := alice.say(api.KindNote, "2.0 is out", whole)
+	for i, sc := range []api.Scope{pathScope("acme/api", "docs/x.md"), branch, mr} {
+		late := join(t, r, "dev:late"+strconv.Itoa(i)+":acme-devs", "acme/api")
+		var ids []string
+		for _, n := range late.touch(false, sc).Notices {
+			ids = append(ids, n.ID)
+		}
+		want(t, "notices on "+string(sc.Kind), ids, note.ID, warn.ID)
+		if again := late.touch(false, file); len(again.Notices) != 0 {
+			t.Fatalf("told twice: %+v", again.Notices)
+		}
+	}
+	if got := frank.touch(false, pathScope("acme/apix", "a")); len(got.Notices) != 0 {
+		t.Fatalf("another repository: %+v", got.Notices)
+	}
+	if got := grace.touch(false, pathScope("acme/web", "a")); len(got.Notices) != 0 {
+		t.Fatalf("another repository of the group: %+v", got.Notices)
+	}
+
+	// claimed as a whole: never derived, and told once per session
+	if got := erin.touch(true, whole); len(got.Refused) != 1 || got.Refused[0].Code != "not_derived" {
+		t.Fatalf("a derived repository: %+v", got.Refused)
+	}
+	claim := erin.declare(api.Claims, whole)
+	want(t, "overlaps of the whole", slices.Sorted(slices.Values(holders(claim.Overlaps))),
+		slices.Sorted(slices.Values([]string{bob.id, dave.id}))...)
+	c := bob.touch(true, file).Claims
+	if len(c) != 1 || c[0].Scope != whole || !c[0].New {
+		t.Fatalf("first telling %+v", c)
+	}
+	if c = bob.touch(true, pathScope("acme/api", "other")).Claims; len(c) != 1 || c[0].New {
+		t.Fatalf("second telling %+v", c)
+	}
+
+	got = alice.say(api.KindQuestion, "may I now?", whole)
+	want(t, "claimants of the whole", reached(got.Reach), erin.id+" wake")
+	got = alice.say(api.KindQuestion, "may I edit it?", file)
+	want(t, "a file of a claimed repository", reached(got.Reach), erin.id+" wake")
+	got = alice.say(api.KindQuestion, "and the branch?", branch)
+	want(t, "a narrower claim does not hide the wider", reached(got.Reach),
+		slices.Sorted(slices.Values([]string{dave.id + " wake", erin.id + " wake"}))...)
+}
+
+// Narrower claims, however many, do not crowd out those of the whole
+// repository.
+func TestRepositoryClaimantIsNotCrowdedOut(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
+	dave := join(t, r, "dev:dave:acme-devs", "acme/api")
+	sql(t, r, `INSERT INTO responsibilities (session_id, scope_kind, scope_repo, scope_key, kind, origin, expires_at, created_at)
+		SELECT $1, 'path', 'acme/api', 'f' || i, 'claims', 'declared', now() + interval '1 day', now() - interval '1 day'
+		FROM generate_series(1, 600) i`, bob.id)
+	dave.declare(api.Claims, repoScope("acme/api"))
+	got := alice.say(api.KindQuestion, "may I?", repoScope("acme/api"))
+	want(t, "claimants of the whole", reached(got.Reach), dave.id+" wake")
+}
+
+// A repository is one only its readers may claim or post about.
+func TestRepositoryScopeAccess(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	carol := join(t, r, "dev:carol", "secret/x")
+	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
+	secret := repoScope("secret/x")
+	carol.declare(api.Claims, secret, pathScope("secret/x", "k"))
+	want(t, "another sees nothing", holders(bob.lookup(secret)))
+	bob.must(http.StatusForbidden, "POST", "/api/v1/sessions/"+bob.id+"/responsibilities",
+		api.DeclareRequest{Kind: api.Claims, Scopes: []api.Scope{secret}}, nil)
+	bob.must(http.StatusForbidden, "POST", "/api/v1/messages",
+		api.PostMessageRequest{SessionID: bob.id, RoomID: bob.room.ID, Kind: api.KindNote, Body: "x", Scope: &secret}, nil)
+	if got := bob.touch(false, secret); len(got.Claims) != 0 || len(got.Refused) != 1 {
+		t.Fatalf("touch %+v", got)
+	}
+}
+
 // A claimant silent for longer than an hour is away: it is still asked and
 // warned, and the post says it is away.
 func TestAwayClaimantIsReached(t *testing.T) {
@@ -527,5 +647,152 @@ func TestResponsibilityLimitsAndOptOut(t *testing.T) {
 	var n int
 	if err := r.pool.QueryRow(context.Background(), `SELECT count(*) FROM responsibilities`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("after purge: %d %v", n, err)
+	}
+}
+
+// openMergeRequests knows every merge request as open, and counts what it is
+// asked about.
+func openMergeRequests(asked *sync.Map) func(*Deps) {
+	return func(d *Deps) {
+		d.Subjects = map[api.ScopeKind]providers.SubjectProvider{
+			api.ScopeMergeRequest: providers.SubjectFunc(func(_ context.Context, _, key string) (providers.SubjectState, error) {
+				asked.Store(key, true)
+				return providers.SubjectState{Exists: true}, nil
+			}),
+		}
+	}
+}
+
+func (a actor) holds() []string {
+	a.t.Helper()
+	var list []api.Responsibility
+	a.must(http.StatusOK, "GET", "/api/v1/sessions/"+a.id+"/responsibilities", nil, &list)
+	var out []string
+	for _, x := range list {
+		s := string(x.Origin) + " " + x.Scope.Key
+		if x.Stopped {
+			s += " stopped"
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func rows(t *testing.T, r *replica, sessionID string) int {
+	t.Helper()
+	var n int
+	if err := r.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM responsibilities WHERE session_id = $1`, sessionID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+var (
+	derivedFile   = pathScope("acme/api", "Makefile")
+	derivedBranch = api.Scope{Kind: api.ScopeBranch, Repo: "acme/api", Key: "fix/x"}
+	derivedMR     = api.Scope{Kind: api.ScopeMergeRequest, Repo: "acme/api", Key: "7"}
+	claimedMR     = api.Scope{Kind: api.ScopeMergeRequest, Repo: "acme/api", Key: "8"}
+)
+
+// working is a session that touched a file, a branch and a merge request, and
+// claimed another merge request until it merges.
+func working(t *testing.T, r *replica) (alice, bob actor) {
+	t.Helper()
+	alice = join(t, r, "dev:alice:acme-devs", "acme/api")
+	bob = join(t, r, "dev:bob:acme-devs", "acme/api")
+	alice.touch(true, derivedFile, derivedBranch, derivedMR)
+	alice.must(http.StatusOK, "POST", "/api/v1/sessions/"+alice.id+"/responsibilities", api.DeclareRequest{
+		Kind: api.Claims, Scopes: []api.Scope{claimedMR}, Term: api.Term{UntilSubjectEnds: true}}, nil)
+	return alice, bob
+}
+
+// gone reports whether nothing alice touched counts any more.
+func gone(t *testing.T, alice, bob actor) {
+	t.Helper()
+	for _, sc := range []api.Scope{derivedFile, derivedBranch, derivedMR} {
+		want(t, "lookup of the "+string(sc.Kind), holders(bob.lookup(sc)))
+		got := bob.say(api.KindQuestion, "who has it?", sc).Reach
+		if !got.NobodyResponsible || len(got.Sessions) != 0 || len(got.Stopped) != 0 {
+			t.Fatalf("reach of the %s: %+v", sc.Kind, got)
+		}
+	}
+	want(t, "its own list", alice.holds(), "declared 8 stopped")
+	if got := bob.lookup(claimedMR); len(got) != 1 || !got[0].Stopped {
+		t.Fatalf("the claim: %+v", got)
+	}
+}
+
+func TestDerivedResponsibilitiesEndWithTheirSession(t *testing.T) {
+	var asked sync.Map
+	r := newClusterWith(t, 1, nil, openMergeRequests(&asked))[0]
+	alice, bob := working(t, r)
+	for _, sc := range []api.Scope{derivedFile, derivedBranch, derivedMR} {
+		want(t, "while it runs", holders(bob.lookup(sc)), alice.id)
+	}
+	alice.end()
+	gone(t, alice, bob)
+	if n := rows(t, r, alice.id); n != 1 {
+		t.Fatalf("%d rows kept", n)
+	}
+}
+
+func TestDerivedResponsibilitiesComeBackWithASilentlyStoppedSession(t *testing.T) {
+	var asked sync.Map
+	r := newClusterWith(t, 1, nil, openMergeRequests(&asked))[0]
+	alice, bob := working(t, r)
+	silence(t, r, alice.id, "25 hours")
+	maintain(t, r)
+	gone(t, alice, bob)
+	// nothing waits for the merge request of a hidden one
+	asked.Clear()
+	maintain(t, r)
+	if _, ok := asked.Load(derivedMR.Key); ok {
+		t.Fatal("asked about the merge request of a stopped session")
+	}
+	if _, ok := asked.Load(claimedMR.Key); !ok {
+		t.Fatal("not asked about the claimed merge request")
+	}
+
+	sql(t, r, `UPDATE responsibilities SET expires_at = now() - interval '1 second' WHERE scope_kind = 'branch'`)
+	alice.beat(api.StateIdle)
+	want(t, "the file is back", holders(bob.lookup(derivedFile)), alice.id)
+	want(t, "the merge request is back", holders(bob.lookup(derivedMR)), alice.id)
+	want(t, "past its term", holders(bob.lookup(derivedBranch)))
+}
+
+// The released server stores derived paths and merge requests as outliving
+// their session, and deletes none of them when it ends one.
+func TestDerivedRowsOfTheReleasedServer(t *testing.T) {
+	var asked sync.Map
+	r := newClusterWith(t, 1, nil, openMergeRequests(&asked))[0]
+	alice, bob := working(t, r)
+	sql(t, r, `UPDATE responsibilities SET while_session = false WHERE origin = 'derived'`)
+	sql(t, r, `UPDATE sessions SET state = 'ended', ended_at = now() WHERE id = $1`, alice.id)
+	gone(t, alice, bob)
+	maintain(t, r)
+	if n := rows(t, r, alice.id); n != 1 {
+		t.Fatalf("%d rows kept", n)
+	}
+}
+
+func TestDeclaredAndDerivedOfOneScope(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
+	before, after := pathScope("acme/api", "declared-first"), pathScope("acme/api", "touched-first")
+	declare := func(sc api.Scope) {
+		alice.must(http.StatusOK, "POST", "/api/v1/sessions/"+alice.id+"/responsibilities", api.DeclareRequest{
+			Kind: api.WorkingOn, Scopes: []api.Scope{sc}, Term: api.Term{DurationSeconds: 7200}}, nil)
+	}
+	declare(before)
+	alice.touch(true, before, after)
+	declare(after)
+	alice.end()
+	for _, sc := range []api.Scope{before, after} {
+		got := bob.lookup(sc)
+		if len(got) != 1 || got[0].Origin != api.OriginDeclared || got[0].WhileSession || time.Until(got[0].ExpiresAt) < 90*time.Minute {
+			t.Fatalf("%s: %+v", sc.Key, got)
+		}
 	}
 }
