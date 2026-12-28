@@ -7,17 +7,19 @@ import type {
   InboxItem,
   Message,
   MessageKind,
+  PaneData,
+  RoomFeed,
   SearchHit,
   Seat,
   Section,
   Session,
   Snapshot,
+  StatusRoom,
   ThreadView,
   Turn,
 } from '../types'
 import {
   closeThread,
-  currentRoom,
   deleteHeld,
   deleteSession,
   deleteSince,
@@ -34,6 +36,8 @@ import {
   releaseTurn,
   scrollTo,
   search,
+  selectedRoom,
+  MESSAGES_SHOWN,
   stepQuestion,
   waiting,
 } from './actions'
@@ -42,6 +46,8 @@ import {
   age,
   agentMayAnswer,
   countdown,
+  displayLine,
+  displayLines,
   holdsText,
   namedRooms,
   paneHeader,
@@ -53,6 +59,7 @@ import {
   roomLabel,
   ruleNames,
   seatState,
+  stamp,
   sessionFields,
   sessionName,
   subtitleOf,
@@ -60,6 +67,7 @@ import {
   statusSegments,
   THEME,
 } from './format'
+import { sessionURL, subjectOf } from './rows'
 import { getInbox, getPane, getSelected, getSnapshot, getThread, updatePane } from './session'
 
 /** The sections a key jumps to, in the order the pane shows them. */
@@ -83,8 +91,6 @@ const KIND_MARK: Record<MessageKind, { mark: string; color: Color }> = {
 const SEAT_COLOR: Record<Session['state'], Color> = { busy: 'brand', idle: 'ok', away: 'muted', ended: 'muted' }
 
 const HARNESS_NAME: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex' }
-
-const MESSAGES_SHOWN = 30
 
 export async function drawPane($: EngineInterface, e: RenderInput) {
   const { Box, Text, Button } = $.ui.resolve(e)
@@ -114,7 +120,7 @@ export async function drawPane($: EngineInterface, e: RenderInput) {
   return (
     <Box flexDirection="column" gap={1}>
       <Box flexDirection="column">
-        {segmentsText($, e, paneHeader(current, await currentRoom($, current.status)))}
+        {segmentsText($, e, paneHeader(current, await selectedRoom($, current.status)))}
         {subtitle && <Text dimColor>{subtitle}</Text>}
         <Box flexDirection="row" gap={1}>
           {JUMPS.map(one => (
@@ -132,8 +138,8 @@ export async function drawPane($: EngineInterface, e: RenderInput) {
           {forYou($, e, inbox, first?.id ?? '', selected.count, now, mine, data.exchanges.filter(m => m.waiting && m.author.session_id === mine))}
           {conversations($, e, data.exchanges, data.conversation, now)}
           {aroundTheFire($, e, data.seats, data.stopped, mine, data.exchanges, now)}
-          {await rooms($, e, current, data.messages, now)}
-          {memory($, e, current, data.turns, now, inbox)}
+          {await rooms($, e, current, data, now)}
+          {memory($, e, current, data, now, inbox)}
           {searchSection($, e, data.query, data.hits)}
         </Box>
       )}
@@ -311,7 +317,26 @@ function author(who: Message['author'] | undefined): string {
   return sessionFields(who, personName(who)).join(' · ')
 }
 
-async function rooms($: EngineInterface, e: RenderInput, current: Snapshot, messages: Message[], now: number) {
+/**
+ * The newest messages of the rooms `ids` as one list, newest first, ending
+ * where a cut answer of one of them would leave a gap.
+ */
+function newestMessages(feeds: Record<string, RoomFeed>, ids: readonly string[]): Message[] {
+  const floor = Math.max(0, ...ids.map(id => feeds[id]?.floor ?? 0))
+  return ids
+    .flatMap(id => feeds[id]?.messages ?? [])
+    .filter(message => message.seq >= floor)
+    .sort((a, b) => b.seq - a.seq)
+    .slice(0, MESSAGES_SHOWN)
+}
+
+/** `3 here · 2 unread`; the server counts unread messages up to 100. */
+function roomCounts(online: number, unread: number): string {
+  if (unread === 0) return `${online} here`
+  return `${online} here · ${unread >= 100 ? '100+' : unread} unread`
+}
+
+async function rooms($: EngineInterface, e: RenderInput, current: Snapshot, data: PaneData, now: number) {
   const { Box, Text, Button } = $.ui.resolve(e)
   const joined = namedRooms(current.status)
   const thread = await getThread($)
@@ -323,45 +348,78 @@ async function rooms($: EngineInterface, e: RenderInput, current: Snapshot, mess
       </Box>
     )
   }
-  const open = await currentRoom($, current.status)
+  const selected = await selectedRoom($, current.status)
+  const width = Math.max(0, ...joined.map(one => one.key.length))
+  const listed = newestMessages(data.rooms, selected ? [selected] : joined.map(one => one.id))
   return (
     <Box flexDirection="column">
       {heading($, e, 'rooms', 'Rooms')}
-      <Box flexDirection="row" gap={1} flexWrap="wrap">
-        {joined.map(one => (
-          <Button
-            key={`room-${one.id}`}
-            plain
-            variant={thread === null && one.id === open ? 'primary' : 'secondary'}
-            onPress={() => pickRoom($, one.id)}
-          >
-            {`#${one.key} `}
-            <Text color={THEME.muted}>{`· ${one.online} here`}</Text>
-          </Button>
-        ))}
-      </Box>
-      {thread !== null && threadHead($, e, thread)}
-      {messages.length === 0 && <Text dimColor>No messages yet.</Text>}
-      {messages.slice(-MESSAGES_SHOWN).map(message => (
-        <Text>
-          <Text color={THEME[KIND_MARK[message.kind]?.color ?? 'muted']}>{KIND_MARK[message.kind]?.mark ?? '·'}</Text>
-          <Text color={THEME.muted}>{` ${age(message.created_at, now)} `}</Text>
-          <Text weight="bold">{author(message.author)}</Text>
-          {message.mention_handles?.map(handle => ' @' + handle)}
-          {`: ${message.body}`}
-        </Text>
+      {joined.map(one => (
+        <Button
+          key={`room-${one.id}`}
+          plain
+          variant={thread === null && one.id === selected ? 'primary' : 'secondary'}
+          onPress={() => pickRoom($, one.id)}
+        >
+          {`#${one.key.padEnd(width)}  `}
+          <Text color={THEME.muted}>{roomCounts(one.online, data.rooms[one.id]?.unread ?? 0)}</Text>
+        </Button>
       ))}
-
+      {thread !== null && threadHead($, e, thread, selected)}
+      {(thread === null ? listed : data.messages).length === 0 && <Text dimColor>No messages yet.</Text>}
+      {thread === null
+        ? listed.map(message => messageRow($, e, message, joined.find(one => one.id === message.room_id)!, width, now))
+        : data.messages.slice(-MESSAGES_SHOWN).map(message => (
+            <Text>
+              <Text color={THEME[KIND_MARK[message.kind]?.color ?? 'muted']}>{KIND_MARK[message.kind]?.mark ?? '·'}</Text>
+              <Text color={THEME.muted}>{` ${age(message.created_at, now)} `}</Text>
+              <Text weight="bold">{displayLine(author(message.author), 160)}</Text>
+              {message.mention_handles?.map(handle => ' @' + displayLine(handle, 40))}
+              {`: ${message.subject ? `${subjectOf(message)} · ` : ''}${displayLines(message.body).join('\n')}`}
+            </Text>
+          ))}
     </Box>
   )
 }
 
-function threadHead($: EngineInterface, e: RenderInput, thread: ThreadView) {
+/** A message on one line: when, where, who and its subject; opening it shows it whole, with its thread. */
+function messageRow(
+  $: EngineInterface,
+  e: RenderInput,
+  message: Message,
+  room: StatusRoom,
+  width: number,
+  now: number,
+) {
+  const { Box, Text, Button } = $.ui.resolve(e)
+  const who = displayLine(message.author.session_handle || personName(message.author), 40)
+  return (
+    <Box key={`row-${message.id}`} flexDirection="row" gap={1}>
+      <Box flexShrink={1}>
+        <Text wrap="truncate-end">
+          <Text color={THEME.muted}>{`${stamp(message.created_at, { now })} `}</Text>
+          {`#${displayLine(room.key, width).padEnd(width)} `}
+          <Text color={THEME[KIND_MARK[message.kind]?.color ?? 'muted']}>{KIND_MARK[message.kind]?.mark ?? '·'}</Text>
+          <Text weight="bold">{` ${who}`}</Text>
+          {` · ${subjectOf(message) || '(no text)'}`}
+        </Text>
+      </Box>
+      <Button
+        key={`read-${message.id}`}
+        plain
+        label="open ↗"
+        onPress={() => openThread($, { ...message, room: { id: room.id, kind: room.kind, key: room.key } })}
+      />
+    </Box>
+  )
+}
+
+function threadHead($: EngineInterface, e: RenderInput, thread: ThreadView, selected: string) {
   const { Box, Text, Button } = $.ui.resolve(e)
   return (
     <Box flexDirection="row" gap={1}>
       <Text color={THEME.muted}>{`Thread in ${roomLabel(thread.room)}`}</Text>
-      <Button key="thread-back" label="back to the room" onPress={() => closeThread($)} />
+      <Button key="thread-back" label={selected ? 'back to the room' : 'back to all rooms'} onPress={() => closeThread($)} />
     </Box>
   )
 }
@@ -376,8 +434,11 @@ const TURN_LABEL: Record<Turn['state'], string> = {
   quarantined: 'held for review',
 }
 
-function memory($: EngineInterface, e: RenderInput, current: Snapshot, turns: Turn[], now: number, inbox: InboxItem[]) {
-  const { Box, Text, Button } = $.ui.resolve(e)
+/** How many of the newest parts Memory lists whatever their state. */
+const PARTS_SHOWN = 3
+
+function memory($: EngineInterface, e: RenderInput, current: Snapshot, data: PaneData, now: number, inbox: InboxItem[]) {
+  const { Box, Text, Button, Link } = $.ui.resolve(e)
   const state = current.status?.memory?.state ?? 'off'
   if (state === 'off') {
     return (
@@ -391,14 +452,21 @@ function memory($: EngineInterface, e: RenderInput, current: Snapshot, turns: Tu
   const mine = current.status?.session_id ?? ''
   const rules = (seq: number) =>
     inbox.find(item => item.type === 'held_turn' && item.session_id === mine && item.turn_seq === seq)?.rules ?? []
+  const newest = [...data.turns].sort((a, b) => b.turn_seq - a.turn_seq)
+  // the web UI knows uploaded parts only, so any other stays listed however old
+  const listed = newest.filter((turn, i) => i < PARTS_SHOWN || turn.state !== 'uploaded')
+  const older = newest.length - listed.length
+  const olderText = `${older} older ${older === 1 ? 'part' : 'parts'}`
+  const web = sessionURL(current.status?.server, mine)
+  const shown = web === undefined && data.allParts ? newest : listed
   return (
     <Box flexDirection="column">
       {heading($, e, 'memory', 'Memory')}
       {state === 'private' && (
         <Text dimColor>This session is private: nothing more of it is captured. /barcamp private off resumes.</Text>
       )}
-      {turns.length === 0 && <Text dimColor>Nothing of this session is captured yet.</Text>}
-      {turns.map(turn => (
+      {data.turns.length === 0 && <Text dimColor>Nothing of this session is captured yet.</Text>}
+      {shown.map(turn => (
         <Box flexDirection="row" gap={1}>
           <Text>
             {`part ${turn.turn_seq} `}
@@ -423,6 +491,20 @@ function memory($: EngineInterface, e: RenderInput, current: Snapshot, turns: Tu
           <Button key={`delete-${turn.turn_seq}`} label="delete" onPress={() => deleteTurn($, turn.turn_seq)} />
         </Box>
       ))}
+      {older > 0 && web !== undefined && (
+        <Text dimColor>
+          {`${olderText} · `}
+          <Link href={web}>manage in web UI ↗</Link>
+        </Text>
+      )}
+      {older > 0 && web === undefined && (
+        <Button
+          key="older-parts"
+          plain
+          label={`${olderText} · ${data.allParts ? 'hide' : 'show'}`}
+          onPress={() => updatePane($, { allParts: !data.allParts })}
+        />
+      )}
       <Box flexDirection="row" gap={1}>
         <Button key="delete-since" label="Delete since…" onPress={() => deleteSince($)} />
         <Button key="delete-session" label="Delete this session" onPress={() => deleteSession($)} />
