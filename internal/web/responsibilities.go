@@ -64,7 +64,7 @@ type pinView struct{ api.ScopeNotice }
 
 // Link opens the message in its thread, beside its room's conversation.
 func (p pinView) Link() string {
-	return threadLink(p.Room.ID, cmp.Or(p.ThreadID, p.ID)) + "#t-" + url.PathEscape(p.ID)
+	return messageLink(p.Room.ID, p.ThreadID, p.ID)
 }
 
 // Text is the message's subject, or else its first words.

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -39,6 +40,12 @@ func (m messageView) ThreadLink() string {
 
 func threadLink(room, thread string) string {
 	return "/rooms/" + url.PathEscape(room) + "?" + url.Values{"thread": {thread}}.Encode()
+}
+
+// messageLink opens a message in its thread; a message that starts one
+// has no threadID.
+func messageLink(room, threadID, id string) string {
+	return threadLink(room, cmp.Or(threadID, id)) + "#t-" + url.PathEscape(id)
 }
 
 func (v *viewer) messages(msgs []api.Message) []messageView {

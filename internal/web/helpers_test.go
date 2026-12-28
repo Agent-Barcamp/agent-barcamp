@@ -51,29 +51,6 @@ func TestCount(t *testing.T) {
 	}
 }
 
-// One person's routine notes fold into their newest; warnings and
-// questions go first and never fold.
-func TestFold(t *testing.T) {
-	bob := api.Principal{Person: "bob"}
-	items := []api.ActivityItem{
-		{Type: api.ActivityMessage, Kind: api.KindNote, Author: bob, Excerpt: "n1"},
-		{Type: api.ActivitySessionEnded, Author: bob},
-		{Type: api.ActivityMessage, Kind: api.KindNote, Author: bob, Excerpt: "n2"},
-		{Type: api.ActivityMessage, Kind: api.KindWarning, Author: bob, Excerpt: "w"},
-		{Type: api.ActivityMessage, Kind: api.KindQuestion, Author: bob, Excerpt: "q1"},
-		{Type: api.ActivityMessage, Kind: api.KindQuestion, Author: bob, Excerpt: "q2"},
-		{Type: api.ActivitySessionEnded, Author: bob},
-	}
-	got := fold(items, 4)
-	var b strings.Builder
-	for _, f := range got {
-		fmt.Fprintf(&b, "%s%s+%d ", f.Kind, f.Excerpt, f.More)
-	}
-	if b.String() != "warningw+0 questionq1+0 questionq2+0 noten1+1 " {
-		t.Fatalf("folded %s", b.String())
-	}
-}
-
 func TestLocate(t *testing.T) {
 	turn := api.Turn{Entries: []api.TranscriptEntry{{Key: "a", Content: "first\nexport X=sk-123 now"}}}
 	if got := locate(turn, finding{EntryKey: "a", Line: 2, Start: 15, End: 21}); got != "sk-123" {
@@ -96,6 +73,19 @@ func TestMarkFirstUnread(t *testing.T) {
 	markFirstUnread(msgs, 2, v)
 	if !msgs[1].FirstUnread || msgs[0].FirstUnread || msgs[3].FirstUnread {
 		t.Fatalf("divider at %+v", msgs)
+	}
+}
+
+func TestStamp(t *testing.T) {
+	now := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+	for at, want := range map[time.Time]string{
+		now.Add(-time.Hour):      "08:00 UTC",
+		now.Add(-10 * time.Hour): "27 Dec 23:00 UTC",
+		now.AddDate(-1, 0, 0):    "28 Dec 2025 09:00 UTC",
+	} {
+		if got := stamp(now, at); got != want {
+			t.Errorf("stamp(%v) = %q, want %q", at, got, want)
+		}
 	}
 }
 

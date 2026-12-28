@@ -337,6 +337,12 @@ func TestActivity(t *testing.T) {
 		t.Fatalf("limited %+v", act)
 	}
 	alice.must(http.StatusBadRequest, "GET", "/api/v1/me/activity?limit=x", nil, nil)
+	// Stopped sessions left out take no place within the limit.
+	alice.must(http.StatusOK, "GET", "/api/v1/me/activity?type=message&limit=2", nil, &act)
+	if len(act.Items) != 2 || act.Items[0].Type != api.ActivityMessage || act.Items[1].ID != q.ID {
+		t.Fatalf("messages only %+v", act)
+	}
+	alice.must(http.StatusBadRequest, "GET", "/api/v1/me/activity?type=session_ended", nil, nil)
 }
 
 func TestSessionNameEverywhere(t *testing.T) {

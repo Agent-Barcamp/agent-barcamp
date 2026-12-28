@@ -376,7 +376,7 @@ func (h searchHit) MatchLabel() string { return matchLabels[h.Match] }
 // RoomLink opens a message hit in its room, beside the conversation in its
 // thread; the room page moves a reply to its thread.
 func (h searchHit) RoomLink() string {
-	return threadLink(h.RoomID, h.ID) + "#t-" + url.PathEscape(h.ID)
+	return messageLink(h.RoomID, "", h.ID)
 }
 
 // searchErrors put the API's refusals of a query in words.

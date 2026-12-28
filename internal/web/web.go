@@ -135,10 +135,11 @@ func holdsWord(k api.ResponsibilityKind) string {
 }
 
 var funcs = template.FuncMap{
-	"when": when,
-	"iso":  func(t time.Time) string { return t.UTC().Format(time.RFC3339) },
-	"date": func(t time.Time) string { return t.UTC().Format("2006-01-02") },
-	"ago":  func(t time.Time) string { return ago(time.Now(), t) },
+	"when":  when,
+	"iso":   func(t time.Time) string { return t.UTC().Format(time.RFC3339) },
+	"date":  func(t time.Time) string { return t.UTC().Format("2006-01-02") },
+	"ago":   func(t time.Time) string { return ago(time.Now(), t) },
+	"stamp": func(t time.Time) string { return stamp(time.Now(), t) },
 	"short": func(id string) string {
 		if len(id) > 8 {
 			return id[:8]
@@ -146,7 +147,6 @@ var funcs = template.FuncMap{
 		return id
 	},
 	"glyph":     func(k api.MessageKind) string { return kindGlyphs[k] },
-	"kindWord":  func(k api.MessageKind) string { return kindWords[k] },
 	"agent":     agentName,
 	"who":       who,
 	"state":     stateWord,
@@ -222,14 +222,21 @@ var kindGlyphs = map[api.MessageKind]string{
 	api.KindQuestion: "?", api.KindAnswer: "=", api.KindWarning: "!", api.KindNote: "·",
 }
 
-// kindWords say what a message of a kind does, in plain words.
-var kindWords = map[api.MessageKind]string{
-	api.KindQuestion: "asks", api.KindAnswer: "answers", api.KindWarning: "warns everyone", api.KindNote: "note",
-}
-
 // when is the absolute time people see on hover; the page's script
 // replaces it with the reader's local time.
 func when(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") }
+
+// stamp is the time of day in UTC, with the day when it is not today.
+func stamp(now, t time.Time) string {
+	now, t = now.UTC(), t.UTC()
+	switch {
+	case t.Format(time.DateOnly) == now.Format(time.DateOnly):
+		return t.Format("15:04 UTC")
+	case t.Year() == now.Year():
+		return t.Format("2 Jan 15:04 UTC")
+	}
+	return t.Format("2 Jan 2006 15:04 UTC")
+}
 
 // ago says how long before now t was, in words: "4 min ago", "yesterday";
 // beyond a month, the date.

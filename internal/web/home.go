@@ -8,29 +8,27 @@ import (
 	"strconv"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/transcript"
 )
 
 // The home page, "Now": what waits for the viewer, what just happened and
 // who is around the fire.
 
-// Sizes of "Just happened".
-const (
-	// activityItems is how many items it shows.
-	activityItems = 15
-	// activityRead is how many items it reads to fold runs into, the
-	// API's most.
-	activityRead = 100
-)
+// activityItems is how many messages "Just happened" lists.
+const activityItems = 15
 
 type homePage struct {
 	ForYou []inboxView
 	// Aside are the items the viewer put aside, to take back.
 	Aside    []inboxView
-	Happened []feedItem
+	Happened []activityRow
 	// AllRooms widens Just happened from the viewer's rooms to every room
 	// they may read.
 	AllRooms bool
 	Fire     []seat
+	// Stopped counts the stopped sessions the viewer may read, of all
+	// time.
+	Stopped int
 	// Rooms are the rooms with someone around their fire, to filter by.
 	Rooms []api.Room
 	// Room is the room the fire is filtered by.
@@ -92,57 +90,23 @@ type seat struct {
 	Rooms []api.Room
 }
 
-// feedItem is an entry of Just happened, standing for More similar ones
-// that were folded into it.
-type feedItem struct {
+// activityRow is the one line of a message in Just happened.
+type activityRow struct {
 	api.ActivityItem
-	More int
+	// Sent says that the viewer or a session of theirs wrote it, also to
+	// another of their sessions; all else they received.
+	Sent bool
 }
 
-// foldKey groups the routine items of one person: their notes, and the
-// endings of their sessions. Questions, warnings and answers never fold.
-func foldKey(it api.ActivityItem) string {
-	switch {
-	case it.Type == api.ActivitySessionEnded:
-		return "ended\x00" + it.Author.Person
-	case it.Kind == api.KindNote:
-		return "note\x00" + it.Author.Person
-	}
-	return ""
+// Link opens the message in its thread.
+func (a activityRow) Link() string {
+	return messageLink(a.Room.ID, a.ThreadID, a.ID)
 }
 
-// activityRank puts what may need the viewer first.
-func activityRank(it api.ActivityItem) int {
-	switch {
-	case it.Kind == api.KindWarning || it.Kind == api.KindQuestion:
-		return 0
-	case it.Kind == api.KindAnswer:
-		return 1
-	case it.Type == api.ActivitySessionEnded:
-		return 3
-	}
-	return 2
-}
-
-// fold folds the routine items of a person into their newest, puts
-// warnings and questions first and keeps n.
-func fold(items []api.ActivityItem, n int) []feedItem {
-	var out []feedItem
-	at := map[string]int{}
-	for _, it := range items {
-		if k := foldKey(it); k != "" {
-			if i, ok := at[k]; ok {
-				out[i].More++
-				continue
-			}
-			at[k] = len(out)
-		}
-		out = append(out, feedItem{ActivityItem: it})
-	}
-	slices.SortStableFunc(out, func(a, b feedItem) int {
-		return cmp.Compare(activityRank(a.ActivityItem), activityRank(b.ActivityItem))
-	})
-	return out[:min(n, len(out))]
+// Title is the subject, else the start of the text's first line, as typed
+// where that line is only markup.
+func (a activityRow) Title() string {
+	return cmp.Or(a.Subject, transcript.Ellipsis(cmp.Or(plain(a.Excerpt), a.Excerpt), api.MaxSubject))
 }
 
 func (w *Web) handleHome(rw http.ResponseWriter, r *http.Request, v *viewer) {
@@ -179,11 +143,14 @@ func (w *Web) handleHome(rw http.ResponseWriter, r *http.Request, v *viewer) {
 	if p.AllRooms {
 		scope = "all"
 	}
-	if err := c.do(ctx, "GET", "/api/v1/me/activity", url.Values{"limit": {strconv.Itoa(activityRead)}, "scope": {scope}}, nil, &act); err != nil {
+	aq := url.Values{"type": {api.ActivityMessage}, "limit": {strconv.Itoa(activityItems)}, "scope": {scope}}
+	if err := c.do(ctx, "GET", "/api/v1/me/activity", aq, nil, &act); err != nil {
 		w.fail(rw, r, v, err)
 		return
 	}
-	p.Happened = fold(act.Items, activityItems)
+	for _, it := range act.Items {
+		p.Happened = append(p.Happened, activityRow{ActivityItem: it, Sent: it.Author.Person == v.ID.Person})
+	}
 	if err := c.do(ctx, "GET", "/api/v1/rooms", url.Values{"scope": {"all"}}, nil, &rooms); err != nil {
 		w.fail(rw, r, v, err)
 		return
@@ -224,6 +191,15 @@ func (w *Web) handleHome(rw http.ResponseWriter, r *http.Request, v *viewer) {
 		}
 		return b.LastSeen.Compare(a.LastSeen)
 	})
+	// a room's fire goes without: sessions are not counted by room
+	if p.Room == "" {
+		var stopped api.SessionCount
+		if err := c.do(ctx, "GET", "/api/v1/sessions/count", url.Values{"state": {string(api.StateEnded)}}, nil, &stopped); err != nil {
+			w.fail(rw, r, v, err)
+			return
+		}
+		p.Stopped = stopped.Count
+	}
 	var workstations []api.Workstation
 	if err := c.do(ctx, "GET", "/api/v1/workstations", nil, nil, &workstations); err != nil {
 		w.fail(rw, r, v, err)

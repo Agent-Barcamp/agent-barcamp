@@ -76,21 +76,17 @@
 <section class="happened" aria-labelledby="happened-h">
   <h2 id="happened-h">Just happened <span class="meta scope-switch">· {{if $d.AllRooms}}in every room · <a href="/">only my rooms</a>{{else}}in my rooms · <a href="/?scope=all">every room</a>{{end}}</span></h2>
   {{if $d.Happened}}
-  <ol class="feed">
-  {{range $d.Happened}}{{$h := .}}
-    <li class="kind-{{or .Kind "ended"}}">
-      {{if eq .Type "message"}}
-      <span class="glyph" aria-hidden="true">{{glyph .Kind}}</span>
-      <span class="line">{{template "author" .Author}}{{if ne .Kind "note"}} <span class="verb">{{kindWord .Kind}}</span>{{end}}
-        in <a href="/rooms/{{.Room.ID}}{{if .ThreadID}}?thread={{.ThreadID}}{{else if .Replies}}?thread={{.ID}}{{end}}">{{if eq .Room.Kind "direct"}}direct messages{{else}}#{{.Room.Key}}{{end}}</a>:
-        {{with .Subject}}<strong class="subject">{{.}}</strong> · {{end}}<span class="excerpt">{{plain .Excerpt}}</span>{{with .Replies}} <span class="meta">· {{.}} {{if eq . 1}}reply{{else}}replies{{end}}</span>{{end}}</span>
-      {{with .More}}<span class="meta more">and {{plural . "more note"}} by {{who $h.Author}}</span>{{end}}
-      {{else}}
-      <span class="glyph" aria-hidden="true">○</span>
-      <span class="line"><a href="/sessions/{{.SessionID}}" class="session-name">{{with .SessionHandle}}{{.}} · {{end}}{{.SessionName}}</a> of {{who .Author}}{{with .Author.Ticket}} · {{.}}{{end}} stopped</span>
-      {{with .More}}<span class="meta more">and {{plural . "more session"}} of {{who $h.Author}}</span>{{end}}
-      {{end}}
-      {{template "ago" .At}}
+  <ol class="rows">
+  {{range $d.Happened}}
+    <li class="kind-{{.Kind}}">
+      {{template "stamp" .At}}
+      <span class="where">{{if eq .Room.Kind "direct"}}direct{{else}}#{{.Room.Key}}{{end}}</span>
+      <span class="marks">
+        {{if .Sent}}<span class="dir sent" title="sent" aria-hidden="true">▲</span><span class="visually-hidden">sent</span>{{else}}<span class="dir received" title="received" aria-hidden="true">▼</span><span class="visually-hidden">received</span>{{end}}
+        <span class="glyph" title="{{.Kind}}" aria-hidden="true">{{glyph .Kind}}</span><span class="visually-hidden">{{.Kind}}</span>
+      </span>
+      <span class="sender session-name" title="{{who .Author}}">{{or .SessionHandle (who .Author)}}</span>
+      <a href="{{.Link}}" class="subject">{{.Title}}</a>
     </li>
   {{end}}
   </ol>
@@ -121,6 +117,7 @@
   {{else}}
   <p class="empty">Nobody is connected right now.</p>
   {{end}}
+  {{with plural $d.Stopped "stopped session"}}<p class="meta">{{.}} in total</p>{{end}}
 </section>
 </div>
 {{end}}
