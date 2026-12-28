@@ -10,6 +10,9 @@ import type {
   Inbox,
   InboxItem,
   Message,
+  MessagePage,
+  PaneData,
+  Room,
   Responsibility,
   Session,
   SearchHit,
@@ -27,6 +30,7 @@ import {
   bind,
   getDismissed,
   getInbox,
+  getPane,
   getRoom,
   getSelected,
   getSnapshot,
@@ -63,6 +67,12 @@ export const HELPER_DOWN =
 /** What the person reads while Agent Barcamp is switched off. */
 export const SWITCHED_OFF =
   'Agent Barcamp is off: sessions join no rooms, get no messages and keep no memory. /barcamp on turns it back on.'
+
+/** How many messages the pane lists, and reads of each joined room. */
+export const MESSAGES_SHOWN = 30
+
+/** Milliseconds after which a room is read again although nothing new was written there, so a deletion shows. */
+const ROOM_MAX_AGE = 30_000
 
 /** Whether a poll since this module loaded found the helper connected. */
 let connectedOnce = false
@@ -253,28 +263,65 @@ export async function refreshPane($: EngineInterface): Promise<void> {
   if (status === null) return
   await refreshInbox($, status.for_you)
   await refreshSeats($, status)
-  await refreshRoom($, status)
+  await refreshRooms($, status)
   if ((status.memory?.state ?? 'off') !== 'off') await refreshTurns($)
 }
 
-/** The room the Rooms section shows: the one picked, else the first joined. */
-export async function currentRoom($: EngineInterface, status: HelperStatus | null): Promise<string> {
+/** The room the list is narrowed to, '' for all of them. */
+export async function selectedRoom($: EngineInterface, status: HelperStatus | null): Promise<string> {
   const picked = await getRoom($)
-  const rooms = namedRooms(status)
-  return rooms.some(one => one.id === picked) ? picked : (rooms[0]?.id ?? '')
+  return namedRooms(status).some(one => one.id === picked) ? picked : ''
 }
 
-async function refreshRoom($: EngineInterface, status: HelperStatus): Promise<void> {
+/**
+ * Reads the joined rooms' messages, and the open thread's. Nothing is marked
+ * read: `mark_read` would also keep the messages from this session's agent.
+ */
+async function refreshRooms($: EngineInterface, status: HelperStatus): Promise<void> {
   const thread = await getThread($)
-  const id = thread?.room.id ?? (await currentRoom($, status))
-  if (id === '') return
+  const joined = namedRooms(status)
+  if (joined.length === 0 && thread === null) return
   const { helper } = await bind($)
-  const only = thread ? `&thread=${enc(thread.id)}` : ''
-  const reply = await helper.call<Message[]>('GET', `/v1/rooms/${enc(id)}/messages?limit=50${only}`)
-  if (reply.kind !== 'ok') return notice($, failure('Room history', reply))
-  // The helper answers newest first; the pane reads top to bottom.
-  const messages = [...(reply.data ?? [])].reverse()
-  await updatePane($, { messages })
+  const listed = await helper.call<Room[]>('GET', '/v1/rooms?scope=joined')
+  const info = new Map((listed.kind === 'ok' ? (listed.data ?? []) : []).map(one => [one.id, one]))
+  const now = await $.clock.now()
+  const held = (await getPane($)).rooms
+  const rooms: PaneData['rooms'] = {}
+  let failed: Reply<unknown> | undefined
+  await Promise.all(
+    joined.map(async ({ id }) => {
+      const last = info.get(id)?.last_message_at
+      const unread = info.get(id)?.unread ?? 0
+      const before = held[id]
+      if (before && info.has(id) && before.last === last && now - before.at < ROOM_MAX_AGE) {
+        rooms[id] = { ...before, unread }
+        return
+      }
+      const reply = await helper.call<MessagePage | Message[]>(
+        'GET',
+        `/v1/rooms/${enc(id)}/messages?limit=${MESSAGES_SHOWN}&format=page`,
+      )
+      if (reply.kind !== 'ok') {
+        failed = reply
+        // what was read stays, and is read again at the next refresh
+        rooms[id] = { messages: before?.messages ?? [], floor: before?.floor ?? 0, unread, at: 0 }
+        return
+      }
+      // a server without the page format answers the list alone
+      const page = Array.isArray(reply.data) ? { messages: reply.data } : reply.data
+      const floor = page.truncated ? (page.next_before ?? 0) : 0
+      rooms[id] = { messages: page.messages ?? [], floor, unread, last, at: now }
+    }),
+  )
+  await updatePane($, { rooms })
+  if (thread !== null) {
+    const path = `/v1/rooms/${enc(thread.room.id)}/messages?limit=50&thread=${enc(thread.id)}`
+    const reply = await helper.call<Message[]>('GET', path)
+    // The helper answers newest first; a thread reads top to bottom.
+    if (reply.kind === 'ok') await updatePane($, { messages: [...(reply.data ?? [])].reverse() })
+    else failed = reply
+  }
+  if (failed) await notice($, failure('Room history', failed))
 }
 
 async function refreshSeats($: EngineInterface, status: HelperStatus): Promise<void> {
@@ -345,20 +392,22 @@ export async function scrollTo($: EngineInterface, section: Section): Promise<vo
   }
 }
 
+/** Narrows the list to a room; picking the narrowed one again shows all. */
 export async function pickRoom($: EngineInterface, id: string): Promise<void> {
-  await setRoom($, id)
+  const shown = (await getThread($)) === null && (await getRoom($)) === id
+  await setRoom($, shown ? '' : id)
   await setThread($, null)
   await refreshPane($)
 }
 
 /**
- * The pane shows the question's thread in place of its room's conversation,
+ * The pane shows the message's thread in place of the rooms' messages,
  * keeping the conversation read-only.
  */
-export async function openThread($: EngineInterface, item: InboxItem): Promise<void> {
+export async function openThread($: EngineInterface, item: Pick<InboxItem, 'id' | 'room' | 'thread_id'>): Promise<void> {
   if (item.room === undefined) return
-  const isQuestion = item.type === 'question'
-  await setThread($, { id: item.thread_id ?? item.id, room: item.room, isQuestion })
+  await setThread($, { id: item.thread_id ?? item.id, room: item.room })
+  await updatePane($, { messages: [] })
   await openPane($, 'rooms', true)
 }
 

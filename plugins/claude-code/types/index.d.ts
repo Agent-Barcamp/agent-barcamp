@@ -116,6 +116,27 @@ export type Message = {
   created_at: string
 }
 
+/** `GET /v1/rooms`: what the pane reads of a listed room. */
+export type Room = { id: string; unread?: number; last_message_at?: string }
+
+/**
+ * `GET /v1/rooms/{id}/messages?format=page`, newest first; `truncated` when
+ * older ones did not fit, `next_before` then the oldest seq that did.
+ */
+export type MessagePage = { messages: Message[]; truncated?: boolean; next_before?: number }
+
+/** A joined room's newest messages as last read. */
+export type RoomFeed = {
+  messages: Message[]
+  /** Below this seq older messages did not fit the answer; 0 when all did. */
+  floor: number
+  unread: number
+  /** The room's `last_message_at` when they were read. */
+  last?: string
+  /** When they were read, in `$.clock.now()` milliseconds. */
+  at: number
+}
+
 /** What a responsibility or a message is about (api.Scope). */
 export type Scope = { kind: string; repo?: string; key: string }
 
@@ -241,11 +262,8 @@ export type ActivityItem = {
 /** A section of the pane, which `/barcamp <section>` scrolls to. */
 export type Section = 'for-you' | 'fire' | 'activity' | 'rooms' | 'memory' | 'search'
 
-/**
- * The thread the pane shows in place of its room's conversation;
- * `isQuestion` when its root is a question, which a reply then answers.
- */
-export type ThreadView = { id: string; room: InboxRoom; isQuestion?: boolean }
+/** The thread the pane shows in place of the rooms' messages. */
+export type ThreadView = { id: string; room: InboxRoom }
 
 /** What waits for the person, as the band and the pane last read it. */
 export type InboxState = {
@@ -264,7 +282,10 @@ export type Seat = { session: Session; rooms: string[]; holds?: Responsibility[]
 
 /** What the pane shows; the poller fills it while the pane is open. */
 export type PaneData = {
+  /** The open thread's messages, oldest first. */
   messages: Message[]
+  /** The joined rooms' newest messages, by room id. */
+  rooms: Record<string, RoomFeed>
   seats: Seat[]
   /** How many sessions are stopped and so not among the seats. */
   stopped: number

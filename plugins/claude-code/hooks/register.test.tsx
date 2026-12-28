@@ -479,7 +479,7 @@ test('the pane shows room history without a composer, on every surface', async (
     const ui = await $.ui.mount({ ...PANE, surface })
     expect((await ui.find({ type: 'Text', text: /renaming/ }))?.text).toContain('Kim')
     expect((await ui.find({ type: 'Text', text: /Agent Barcamp/ }))?.text).toBe('▲ Agent Barcamp  #acme/api · 4 around the fire')
-    expect(await ui.find({ type: 'Button', text: '#PROJ-319 · 2 here' })).toBeDefined()
+    expect(await ui.find({ type: 'Button', text: /^#PROJ-319 +2 here$/ })).toBeDefined()
     expect((await ui.find({ type: 'Text', text: /^Nothing waits/ }))?.text).toBe('Nothing waits for you.')
     expect(await ui.find({ type: 'Input', key: 'post' })).toBeUndefined()
 
@@ -488,6 +488,142 @@ test('the pane shows room history without a composer, on every surface', async (
   const posted = requests.filter(one => one.method === 'POST' && one.path === '/v1/messages')
   expect(posted.length).toBe(0)
 
+})
+
+const said = (id: string, seq: number, room: string, at: string, change: Partial<Message> = {}): Message => ({
+  id,
+  seq,
+  room_id: room,
+  author: { person: 'p2', display_name: 'Kim', session_id: 's2', session_handle: 'tidy-lynx' },
+  kind: 'note',
+  body: `${id} whole text`,
+  created_at: `2026-12-10T${at}:00Z`,
+  ...change,
+})
+
+/** Three joined rooms with a message or two each; helper answers are newest first. */
+function roomRoutes(): Route[] {
+  const room = (id: string, unread: number, at: string) => ({ id, unread, last_message_at: `2026-12-10T${at}:00Z` })
+  return [
+    { method: 'GET', path: '/v1/status', body: status({ state: 'ok' }) },
+    { method: 'GET', path: '/v1/rooms', body: [room('r', 2, '13:59'), room('t', 0, '13:20'), room('g', 0, '13:40')] },
+    {
+      method: 'GET',
+      path: '/v1/rooms/r/messages',
+      body: {
+        messages: [
+          said('m4', 4, 'r', '13:59', { kind: 'warning', subject: 'main is frozen\u001b[31m until\u202e 15:00' }),
+          said('m1', 1, 'r', '13:10', { body: '\nfirst line stands in\nsecond line', author: { person: 'p3', display_name: 'Lee' } }),
+        ],
+      },
+    },
+    { method: 'GET', path: '/v1/rooms/t/messages', body: { messages: [said('m2', 2, 't', '13:20', { thread_id: 'm0', subject: '3 retries' })] } },
+    { method: 'GET', path: '/v1/rooms/g/messages', body: { messages: [said('m3', 3, 'g', '13:40', { subject: 'docs moved' })] } },
+  ]
+}
+
+/** The rows of the message list, their time of day left off. */
+async function messageRows(ui: { findAll: (q: { type: 'Text'; text: RegExp }) => Promise<{ text: string }[]> }): Promise<string[]> {
+  return (await ui.findAll({ type: 'Text', text: /^\d\d:\d\d #/ })).map(one => one.text.slice(6).replace(/ +/g, ' '))
+}
+
+const ALL_ROWS = [
+  '#acme/api ! tidy-lynx · main is frozen until 15:00',
+  '#general · tidy-lynx · docs moved',
+  '#PROJ-319 · tidy-lynx · 3 retries',
+  '#acme/api · Lee · first line stands in',
+]
+
+test('rooms stand one per line, over one list of their messages, newest first', async ($, on) => {
+  const { requests } = world(on, roomRoutes())
+
+  await $.command.run({ ...TYPED, args: 'rooms' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const label = async (id: string) => (await ui.find({ type: 'Button', key: `room-${id}` }))?.text.replace(/ +/g, ' ')
+  expect(await label('r')).toBe('#acme/api 4 here · 2 unread')
+  expect(await label('t')).toBe('#PROJ-319 2 here')
+  expect(await messageRows(ui)).toEqual(ALL_ROWS)
+  // the room names fill one column
+  const marks = (await ui.findAll({ type: 'Text', text: /^\d\d:\d\d #/ })).map(one => one.text.search(/[!·=?] /))
+  expect(new Set(marks).size).toBe(1)
+
+  // a room narrows the list to itself, and again shows all
+  await ui.press({ key: 'room-r' })
+  expect(await messageRows(ui)).toEqual([ALL_ROWS[0], ALL_ROWS[3]])
+  await ui.press({ key: 'room-r' })
+  expect(await messageRows(ui)).toEqual(ALL_ROWS)
+
+  // looking marks nothing read, and would not take it from the agent
+  expect(requests.some(one => /mark_read|\/read$/.test(one.path))).toBe(false)
+  await ui.unmount()
+})
+
+test('a row opens its thread, oldest first, and going back returns to the list', async ($, on) => {
+  const routes = roomRoutes()
+  const { requests } = world(on, routes)
+
+  await $.command.run({ ...TYPED, args: 'rooms' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  routes[3] = {
+    method: 'GET',
+    path: '/v1/rooms/t/messages',
+    body: [said('m2', 2, 't', '13:20', { thread_id: 'm0', body: 'three\u001b[31m of them' }), said('m0', 0, 't', '13:00', { subject: 'Retries', body: 'how often?' })],
+  }
+  await ui.press({ key: 'read-m2' })
+  expect(requests.some(one => one.path === '/v1/rooms/t/messages?limit=50&thread=m0')).toBe(true)
+  expect((await ui.findAll({ type: 'Text', text: /how often|of them/ })).map(one => one.text.split(': ')[1])).toEqual([
+    'Retries · how often?',
+    'three of them',
+  ])
+  expect((await ui.find({ type: 'Button', key: 'thread-back' }))?.props.label).toBe('back to all rooms')
+  await ui.press({ key: 'thread-back' })
+  expect(await ui.find({ type: 'Text', text: /^Thread in/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a poll reads again only the rooms with something new, and all of them now and then', async ($, on) => {
+  const routes = roomRoutes()
+  // a room nothing was written in has no time to compare
+  const listed = routes[1]?.body as { id: string; last_message_at?: string }[]
+  delete listed[2]?.last_message_at
+  const { clock, requests } = world(on, routes, [], { paneOpen: true })
+
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  await $.command.run({ ...TYPED, args: 'rooms' })
+  const read = () => requests.filter(one => /^\/v1\/rooms\/.\/messages/.test(one.path)).map(one => one.path.split('/')[3])
+  expect(read().sort()).toEqual(['g', 'r', 't'])
+  await clock.advance(9000)
+  expect(read().length).toBe(3)
+
+  routes[1] = { method: 'GET', path: '/v1/rooms', body: [{ id: 'r', unread: 3, last_message_at: '2026-12-10T14:00:05Z' }] }
+  requests.length = 0
+  await clock.advance(3000)
+  // t and g are no longer listed: nothing says they are unchanged
+  expect(read().sort()).toEqual(['g', 'r', 't'])
+  requests.length = 0
+  await clock.advance(3000)
+  expect(read().sort()).toEqual(['g', 't'])
+
+  requests.length = 0
+  await clock.advance(30_000)
+  expect(read()).toContain('r')
+})
+
+test('the list ends where a cut answer of one room would leave a gap', async ($, on) => {
+  const routes = roomRoutes()
+  routes[2] = {
+    method: 'GET',
+    path: '/v1/rooms/r/messages',
+    body: { messages: [said('m4', 4, 'r', '13:59', { subject: 'long one' })], truncated: true, next_before: 4 },
+  }
+  world(on, routes)
+
+  await $.command.run({ ...TYPED, args: 'rooms' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await messageRows(ui)).toEqual(['#acme/api · tidy-lynx · long one'])
+  await ui.press({ key: 'room-g' })
+  expect(await messageRows(ui)).toEqual(['#general · tidy-lynx · docs moved'])
+  await ui.unmount()
 })
 
 test('in the desktop app’s widget the pane is a one-line glance', async ($, on) => {

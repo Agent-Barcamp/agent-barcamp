@@ -14,7 +14,7 @@ export function noHelper(): Snapshot {
 }
 
 function emptyPane(): PaneData {
-  return { messages: [], seats: [], stopped: 0, exchanges: [], conversation: '', turns: [], allParts: false, hits: [], query: '', notice: '' }
+  return { messages: [], rooms: {}, seats: [], stopped: 0, exchanges: [], conversation: '', turns: [], allParts: false, hits: [], query: '', notice: '' }
 }
 
 export function emptyInbox(): InboxState {
@@ -34,7 +34,7 @@ const inbox = atom({ plugin: 'agent-barcamp', key: 'inbox' } as const, emptyInbo
 /** The question the band shows and the pane's keys act on; '' is the newest. */
 const selected = atom({ plugin: 'agent-barcamp', key: 'selected' } as const, '')
 const pane = atom({ plugin: 'agent-barcamp', key: 'pane' } as const, emptyPane(), {
-  shape: 'pane-5',
+  shape: 'pane-6',
 })
 const toasted = atom({ plugin: 'agent-barcamp', key: 'toasted' } as const, '')
 const dismissed = atom({ plugin: 'agent-barcamp', key: 'dismissed' } as const, null as DismissedItem | null, {
