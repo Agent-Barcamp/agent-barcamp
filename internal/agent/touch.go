@@ -83,11 +83,19 @@ func (a *Agent) Touch(ctx context.Context, hsid string, req api.HelperTouchReque
 	if serverID == "" || srv == nil || off {
 		return api.HelperTouchResponse{Text: a.takeUntold(hsid)}, nil
 	}
-	scopes := a.touchScopes(ctx, session, req)
+	// declared scopes are only asked about, and each time
+	record := len(req.Scopes) == 0
+	scopes := req.Scopes
+	if record {
+		scopes = a.touchScopes(ctx, session, req)
+	}
 
 	a.mu.Lock()
 	now := time.Now()
 	scopes = slices.DeleteFunc(scopes, func(sc api.Scope) bool {
+		if !record {
+			return false
+		}
 		k := touchKey{hsid, sc}
 		if now.Sub(a.touches.asked[k]) < touchAgain {
 			return true
@@ -106,7 +114,7 @@ func (a *Agent) Touch(ctx context.Context, hsid string, req api.HelperTouchReque
 		// late answer is kept
 		go func() {
 			defer close(done)
-			a.sendTouch(run, srv, hsid, serverID, session.Repo, scopes)
+			a.sendTouch(run, srv, hsid, serverID, session.Repo, api.TouchRequest{Scopes: scopes, Record: record})
 		}()
 		select {
 		case <-done:
@@ -242,17 +250,17 @@ func (a *Agent) withoutSecrets(scopes []api.Scope) []api.Scope {
 }
 
 // sendTouch asks the server and keeps the lines its answer gives.
-func (a *Agent) sendTouch(ctx context.Context, c *client.Client, hsid, serverID, repo string, scopes []api.Scope) {
+func (a *Agent) sendTouch(ctx context.Context, c *client.Client, hsid, serverID, repo string, req api.TouchRequest) {
 	ctx, cancel := context.WithTimeout(ctx, touchTimeout)
 	defer cancel()
 	var out api.TouchResponse
 	err := c.Do(ctx, http.MethodPost, "/api/v1/sessions/"+url.PathEscape(serverID)+"/touch",
-		api.TouchRequest{Scopes: scopes, Record: true}, &out, nil)
+		req, &out, nil)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err != nil || out.More {
 		// ask again at the next call
-		for _, sc := range scopes {
+		for _, sc := range req.Scopes {
 			delete(a.touches.asked, touchKey{hsid, sc})
 		}
 	}
@@ -267,7 +275,7 @@ func (a *Agent) sendTouch(ctx context.Context, c *client.Client, hsid, serverID,
 	if _, ok := a.st.Sessions[hsid]; !ok {
 		return
 	}
-	if lines := touchLines(out, repo, scopes); len(lines) > 0 {
+	if lines := touchLines(out, repo, req.Scopes); len(lines) > 0 {
 		if a.touches.untold == nil {
 			a.touches.untold = map[string][]string{}
 		}

@@ -72,11 +72,16 @@ func TestResponsibilityAndWhoTools(t *testing.T) {
 	answers[base] = []api.Responsibility{mine}
 	answers["DELETE "+base+"/r1"] = nil
 	answers["/v1/responsibilities?key=463&kind=merge_request&repo=acme%2Fplatform"] = api.ScopeLookup{Responsibilities: []api.Responsibility{other}}
+	answers["POST /v1/sessions/h-me/touch"] = api.HelperTouchResponse{Text: "- [barcamp:msg:p1] pinned note on ci from swift-fox-2"}
 	h, callTool := stubTools(t, answers)
 
 	text := must(t, callTool, "barcamp_responsibility", map[string]any{"action": "declare", "scopes": []string{"ci/"}, "until": "2h"})
 	if !strings.Contains(text, "pale-frost-97") || !strings.Contains(text, "never block") {
 		t.Fatalf("declare: %q", text)
+	}
+	// what is pinned to the scopes taken on comes with the result
+	if !strings.Contains(text, "[barcamp:msg:p1]") {
+		t.Fatalf("declare lacks the pinned note: %q", text)
 	}
 	req := h.bodies["POST "+base].(api.DeclareRequest)
 	if req.Kind != api.Claims || req.DurationSeconds != 7200 || len(req.Scopes) != 1 || req.Scopes[0] != mine.Scope {

@@ -117,4 +117,28 @@ func TestResponsibilitiesEndToEnd(t *testing.T) {
 	if text := touch("deploy/values.yaml"); text != "" {
 		t.Fatalf("after deletion: %q", text)
 	}
+
+	// an alert is not touched by an edit: its note comes when it is taken on
+	alert := api.Scope{Kind: api.ScopeAlert, Key: "DiskFull"}
+	m, err := carol.PostMessage(ctx, api.PostMessageRequest{SessionID: creg.Session.ID, RoomID: room, Kind: api.KindNote, Body: "clear tmp",
+		Scope: &alert}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out api.HelperTouchResponse
+	if err := bob.local.Do(ctx, "POST", "/v1/sessions/b-1/touch", api.HelperTouchRequest{Scopes: []api.Scope{alert}}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.Text, MessageMarker(m.ID)) {
+		t.Fatalf("taken on: %q", out.Text)
+	}
+	var held []api.Responsibility
+	if err := bob.local.Do(ctx, "GET", "/v1/sessions/"+editor.Session.ID+"/responsibilities", nil, &held); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range held {
+		if r.Scope == alert {
+			t.Fatalf("asking recorded it: %+v", r)
+		}
+	}
 }

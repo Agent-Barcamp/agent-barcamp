@@ -173,6 +173,12 @@ func (s *server) responsibility(ctx context.Context, _ *mcp.CallToolRequest, in 
 			said = append(said, fmt.Sprintf("%s %s %s", r.Kind, r.Scope, r.Until))
 		}
 		text := "Declared: " + strings.Join(said, "; ") + "." + asNote(me)
+		// what is pinned there; an older helper or server answers nothing
+		var told api.HelperTouchResponse
+		if err := s.o.Helper.Do(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(me.HarnessSessionID)+"/touch",
+			api.HelperTouchRequest{Scopes: scopes}, &told); err == nil && told.Text != "" {
+			text += "\n" + told.Text + "\n"
+		}
 		if len(out.Overlaps) == 0 {
 			return textResult(text), out, nil
 		}

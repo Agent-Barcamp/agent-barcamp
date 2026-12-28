@@ -97,10 +97,13 @@ type HelperSession struct {
 // HelperTouchRequest reports what a tool call is about to change
 // (POST /v1/sessions/{harness_session_id}/touch): the files it edits,
 // absolute or relative to Cwd, or with Publish a push or merge run in Cwd.
+// Scopes instead names what the session declared it takes on, to be told
+// what is pinned there; nothing is recorded for them.
 type HelperTouchRequest struct {
 	Cwd     string   `json:"cwd,omitempty"`
 	Paths   []string `json:"paths,omitempty"`
 	Publish bool     `json:"publish,omitempty"`
+	Scopes  []Scope  `json:"scopes,omitempty"`
 }
 
 // HelperTouchResponse carries what the agent is told before the call: the
