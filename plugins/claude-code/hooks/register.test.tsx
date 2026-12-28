@@ -3,7 +3,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import type { HelperStatus, InboxItem, Message, MessageLookup, Presence, Turn } from '../types'
+import type { HelperStatus, InboxItem, Message, MessageLookup, Presence, Session, Turn } from '../types'
 
 const SOCKET = '/run/user/1000/agent-barcamp/agent.sock'
 
@@ -594,6 +594,56 @@ test('around the fire, busy sessions burn in the ember and idle ones are calm', 
   expect(drawn).toContain('{"type":"Text","props":{"color":"#D06B28"},"children":["● busy"]}')
   expect(drawn).toContain('{"type":"Text","props":{"color":"success"},"children":["● idle"]}')
   expect(await ui.find({ type: 'Text', text: 'w waiting · c conversations · s sessions · r rooms · m memory · / search' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the pane lists current sessions, says since when one is away and counts the stopped', async ($, on) => {
+  const session = (id: string, state: Session['state'], away_since?: string): Session => ({
+    id, owner: { person: 'p1', display_name: 'Kim' }, harness: 'codex', state, away_since, session_name: id,
+  })
+  const { requests } = world(on, [
+    { method: 'GET', path: '/v1/status', body: status({ state: 'ok' }) },
+    {
+      method: 'GET',
+      path: '/v1/sessions',
+      body: [session('quiet', 'away', '2026-12-10T13:50:00Z'), session('gone', 'away', '2026-12-08T13:50:00Z')],
+    },
+    { method: 'GET', path: '/v1/sessions/count', body: { count: 123 } },
+  ])
+
+  await $.command.run({ ...TYPED, args: 'sessions' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const drawn = JSON.stringify(await ui.drawn())
+  expect(drawn).toMatch(/"● away since \d\d:\d\d"/)
+  expect(drawn).toMatch(/"● away since 8 Dec \d\d:\d\d"/)
+  expect(await ui.find({ type: 'Text', text: '123 stopped sessions' })).toBeDefined()
+  expect(requests.some(one => one.path === '/v1/sessions?state=busy&state=idle&state=away&limit=200')).toBe(true)
+  expect(requests.some(one => one.path === '/v1/sessions/count?state=ended')).toBe(true)
+  await ui.unmount()
+})
+
+test('with a server that knows neither the state filter nor the count, the pane counts the stopped itself', async ($, on) => {
+  const owner = { person: 'p1', display_name: 'Kim' }
+  world(on, [
+    { method: 'GET', path: '/v1/status', body: status({ state: 'ok' }) },
+    {
+      method: 'GET',
+      path: '/v1/sessions',
+      body: [
+        { id: 's1', owner, harness: 'codex', state: 'idle', session_name: 'still here' },
+        { id: 's2', owner, harness: 'codex', state: 'ended', session_name: 'long gone' },
+      ],
+    },
+  ])
+
+  await $.command.run({ ...TYPED, args: 'sessions' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const drawn = JSON.stringify(await ui.drawn())
+  expect(drawn).toContain('still here')
+  expect(drawn).not.toContain('long gone')
+  expect(drawn).not.toContain('ended')
+  expect(await ui.find({ type: 'Text', text: /^Sessions/ })).toMatchObject({ text: 'Sessions · 1' })
+  expect(await ui.find({ type: 'Text', text: '1 stopped session' })).toBeDefined()
   await ui.unmount()
 })
 

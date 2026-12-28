@@ -62,18 +62,20 @@ func (s *Store) GetSession(ctx context.Context, id string) (Session, error) {
 	return getSession(ctx, s.pool, id)
 }
 
-// SessionLabel is how readers see a session in lists: its name and state.
+// SessionLabel is how readers see a session in lists: its name, state and
+// when it was last heard from.
 type SessionLabel struct {
-	Handle string
-	Name   string
-	State  api.SessionState
+	Handle   string
+	Name     string
+	State    api.SessionState
+	LastSeen time.Time
 }
 
 // SessionLabels returns the names of sessions as their readers see them,
 // from the attributes visible to readers (api.SessionName), and their
-// states.
+// stored states.
 func (s *Store) SessionLabels(ctx context.Context, ids []string) (map[string]SessionLabel, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, attributes, state, handle FROM sessions JOIN session_handles ON session_id=id WHERE id = ANY($1::uuid[])`, ids)
+	rows, err := s.pool.Query(ctx, `SELECT id, attributes, state, last_seen_at, handle FROM sessions JOIN session_handles ON session_id=id WHERE id = ANY($1::uuid[])`, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -82,9 +84,10 @@ func (s *Store) SessionLabels(ctx context.Context, ids []string) (map[string]Ses
 		id, handle string
 		attrs      []api.Attribute
 		state      api.SessionState
+		lastSeen   time.Time
 	)
-	_, err = pgx.ForEachRow(rows, []any{&id, &attrs, &state, &handle}, func() error {
-		out[id] = SessionLabel{Handle: handle, Name: api.SessionName(api.ReaderAttributes(attrs), id), State: state}
+	_, err = pgx.ForEachRow(rows, []any{&id, &attrs, &state, &lastSeen, &handle}, func() error {
+		out[id] = SessionLabel{Handle: handle, Name: api.SessionName(api.ReaderAttributes(attrs), id), State: state, LastSeen: lastSeen}
 		return nil
 	})
 	return out, err

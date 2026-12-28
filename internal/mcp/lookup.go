@@ -120,8 +120,8 @@ type searchRow struct {
 	Author  string    `json:"author"`
 	// Person is the author's subject, what the person filter takes.
 	Person string `json:"person"`
-	// State is the state of the writing session: idle and busy sessions
-	// can still be asked.
+	// State is the state of the writing session: idle, busy and away
+	// sessions can still be asked.
 	State   api.SessionState `json:"session_state,omitempty"`
 	Thread  string           `json:"thread,omitempty"`
 	Repo    string           `json:"repo,omitempty"`

@@ -144,14 +144,19 @@ func (rd *reader) session(sess store.Session) (bool, error) {
 	if rd.id.Owns(sess.Owner.Person) || rd.s.isOperator(rd.id) {
 		return true, nil
 	}
-	repos := sess.Repos
-	if len(repos) == 0 && sess.Repo != "" {
-		repos = []string{sess.Repo}
-	}
+	repos := sessionRepos(sess)
 	if err := rd.prefetch(repos); err != nil {
 		return false, err
 	}
 	return slices.ContainsFunc(repos, func(repo string) bool { return rd.repos[repo] }), nil
+}
+
+// sessionRepos are the repositories whose readers may read a session.
+func sessionRepos(sess store.Session) []string {
+	if len(sess.Repos) == 0 && sess.Repo != "" {
+		return []string{sess.Repo}
+	}
+	return sess.Repos
 }
 
 // transcript reports whether the caller may read a turn, or a summary,

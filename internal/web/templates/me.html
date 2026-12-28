@@ -16,7 +16,7 @@
       <td>{{template "at" .CreatedAt}}</td>
       <td>{{with .LastSeenAt}}{{template "at" .}}{{else}}never{{end}}</td>
       <td>
-        <form method="post" action="/me/workstations/{{.ID}}/revoke" data-confirm="Revoke this workstation? Its sessions end and it must enrol again.">
+        <form method="post" action="/me/workstations/{{.ID}}/revoke" data-confirm="Revoke this workstation? Its sessions stop and it must enrol again.">
           <input type="hidden" name="csrf" value="{{$.V.CSRF}}">
           <button type="submit" class="link danger">revoke</button>
         </form>

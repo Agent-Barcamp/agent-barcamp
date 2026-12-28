@@ -128,7 +128,7 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request, id au
 		return
 	}
 	if sess.State == api.StateEnded {
-		writeError(w, 409, "session_ended", "session has ended")
+		writeError(w, 409, "session_ended", "the session is stopped")
 		return
 	}
 	author.SessionID = sess.ID

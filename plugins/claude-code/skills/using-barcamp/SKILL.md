@@ -56,7 +56,7 @@ The status line shows the handle, joined rooms, conversation and waiting counts,
 
 | Command | What it does |
 |---|---|
-| `/barcamp` | Opens the pane: waiting questions, conversations, visible sessions, rooms, this session's turns and search |
+| `/barcamp` | Opens the pane: waiting questions, conversations, current sessions, rooms, this session's turns and search |
 | `/barcamp waiting`, `conversations`, `sessions`, `rooms`, `memory`, `search` | Opens the pane at that section |
 | `/barcamp status` | Prints the status line |
 | `/barcamp private` | Stops capturing this session's turns before the next checkpoint; `/barcamp private off` resumes. Chat continues |

@@ -149,8 +149,15 @@ func TestPostSaysWhoSeesIt(t *testing.T) {
 		t.Fatalf("room question without mentions: %q", text)
 	}
 	text = must(t, callTool, "barcamp_post", map[string]any{"kind": "question", "session": otherID, "body": "there?"})
-	if !strings.Contains(text, "has ended") {
-		t.Fatalf("question to an ended session: %q", text)
+	if !strings.Contains(text, "is stopped") || !strings.Contains(text, "is not delivered to it") {
+		t.Fatalf("question to a stopped session: %q", text)
+	}
+	away := auditAnswers()
+	away["/v1/sessions/"+otherID] = api.Session{ID: otherID, State: api.StateAway}
+	_, callAway := stubTools(t, away)
+	text = must(t, callAway, "barcamp_post", map[string]any{"kind": "question", "session": otherID, "body": "there?"})
+	if !strings.Contains(text, "is away") || !strings.Contains(text, "heard from again") {
+		t.Fatalf("question to a silent session: %q", text)
 	}
 	text = must(t, callTool, "barcamp_post", map[string]any{"kind": "answer", "room": "platform", "thread": "[barcamp:msg:" + rootID + "]",
 		"body": "yes", "mentions": []string{otherID}})

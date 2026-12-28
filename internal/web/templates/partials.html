@@ -55,7 +55,7 @@ the ember, idle calm. The heading carries the count, so it is polled too. */}}
   <li class="seat">
     <span class="dot dot-{{.Session.State}}" aria-hidden="true">●</span>
     <a href="/sessions/{{.Session.ID}}">{{with .Session.SessionHandle}}{{.}} · {{end}}{{.Session.SessionName}}</a>
-    <span class="state">{{.Session.State}}</span>
+    <span class="state">{{state .Session.State}}</span>
     <span class="meta">{{who .Session.Owner}} · {{agent .Session.Harness}}{{range .Session.Attributes}}{{if ne .Name "working_on"}} · {{or .Label .Name}}: {{.Value}}{{end}}{{end}}</span>
   </li>
 {{end}}
@@ -74,7 +74,7 @@ details leave out what the session's name already says. */}}
   <tbody>
   {{range .}}
   <tr>
-    <td data-label="Session"><span class="dot dot-{{.State}}" aria-hidden="true">●</span> <a href="/sessions/{{.ID}}">{{with .SessionHandle}}{{.}} · {{end}}{{.SessionName}}</a> <span class="state">{{.State}}{{if .Private}} · private{{end}}</span></td>
+    <td data-label="Session"><span class="dot dot-{{.State}}" aria-hidden="true">●</span> <a href="/sessions/{{.ID}}">{{with .SessionHandle}}{{.}} · {{end}}{{.SessionName}}</a> <span class="state">{{state .State}}{{with .AwaySince}} since {{template "at" .}}{{end}}{{if .Private}} · private{{end}}</span></td>
     <td data-label="Person">{{who .Owner}}</td>
     <td data-label="Agent">{{agent .Harness}}</td>
     <td data-label="Repository">{{with .Repo}}<a href="/sessions?repo={{.}}">{{.}}</a>{{end}}</td>
