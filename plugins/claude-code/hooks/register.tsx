@@ -8,7 +8,7 @@ import type { EngineInterface, Register } from 'claude-code'
 import type { Section } from '../types'
 import { enrol, flip, HELPER_DOWN, SWITCHED_OFF, join, openPane, PANE_ID, poll, refreshPane, setPrivate, statusText, waiting } from './actions'
 import { drawBand } from './band'
-import { drawNotice, drawTool, drawToolGroup, drawToolResult } from './notice'
+import { drawNotice, drawTool, drawToolGroup, drawToolResult, fetchWanted } from './notice'
 import { cleanName, plain, statusSegments } from './format'
 import { drawPane, segmentsText } from './pane'
 import { getSnapshot } from './session'
@@ -62,6 +62,7 @@ export const register: Register = on => {
       $.clock.every(1000, async () => {
         ticks += 1
         const current = await poll($)
+        await fetchWanted($)
         if (!usesStatusLine) {
           $.ui.status(plain(statusSegments(current, await $.clock.now(), { waiting: await waiting($) })))
         }

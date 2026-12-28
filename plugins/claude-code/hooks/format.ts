@@ -258,7 +258,7 @@ export function scopeRef({ kind, repo = '', key }: Scope, own = ''): string {
   return displayLine(ref, 120)
 }
 
-const HOLDS = { claims: 'claims', working_on: 'works on', reviewing: 'reviews', waiting_on: 'waits on' } as const
+export const HOLDS = { claims: 'claims', working_on: 'works on', reviewing: 'reviews', waiting_on: 'waits on' } as const
 
 /** What a session is responsible for on one line, claims first, a few of each. */
 export function holdsText(held: readonly Responsibility[], own = ''): string {
@@ -550,12 +550,17 @@ export function plain(segments: readonly Segment[]): string {
   return segments.map(segment => segment.text).join('')
 }
 
+/** A wake notice without the line Claude Code puts before a message of another session. */
+export function noticeText(text: string): string {
+  return text.replace(/^\s*Another Claude session sent a message:\n/, '')
+}
+
 /**
  * The tag that starts a wake notice in the transcript (internal/agent/framing.go):
  * the message it is about, and whether it is the notice of its retraction.
  */
 export function noticeTag(text: string): { id: string; isRetraction: boolean } | undefined {
-  const match = /^\s*\[barcamp:(msg|retract):([A-Za-z0-9._-]+)\]/.exec(text)
+  const match = /^\s*\[barcamp:(msg|retract):([A-Za-z0-9._-]+)\]/.exec(noticeText(text))
   if (match === null || match[2] === undefined) return undefined
   return { id: match[2], isRetraction: match[1] === 'retract' }
 }

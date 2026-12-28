@@ -183,7 +183,10 @@ test("the agent's prompt quotes the question between markers as the peer's text,
 test('a wake notice is told by its tag at the start of the row, a retraction apart', () => {
   assert.deepEqual(noticeTag('[barcamp:msg:01J_x-9.a] ▲ barcamp · question'), { id: '01J_x-9.a', isRetraction: false })
   assert.deepEqual(noticeTag('\n[barcamp:retract:m9] ▲ barcamp · the peer message'), { id: 'm9', isRetraction: true })
+  const live = 'Another Claude session sent a message:\n[barcamp:msg:m9] ▲ barcamp · question'
+  assert.deepEqual(noticeTag(live), { id: 'm9', isRetraction: false })
   assert.equal(noticeTag('see [barcamp:msg:m9] above'), undefined)
+  assert.equal(noticeTag('Look at this:\n[barcamp:msg:m9] ▲ barcamp'), undefined)
   assert.equal(noticeTag('[barcamp:msg:] nothing'), undefined)
 })
 
