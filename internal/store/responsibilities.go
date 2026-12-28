@@ -39,9 +39,10 @@ const responsibilitySelect = `SELECT r.id, r.scope_kind, r.scope_repo, r.scope_k
 
 // activeSQL holds the responsibilities that count: those within their term,
 // of people with chat on, and, for those that last while the session runs,
-// of sessions that did not end and were heard from after $1.
+// of sessions that did not end. A silent session is away, not ended: its
+// claims stand.
 const activeSQL = `r.expires_at > now()
-	AND (NOT r.while_session OR (s.ended_at IS NULL AND s.last_seen_at >= $1))
+	AND (NOT r.while_session OR s.ended_at IS NULL)
 	AND NOT EXISTS (SELECT 1 FROM preferences p WHERE p.person = s.person AND NOT p.chat)`
 
 func collectResponsibilities(rows pgx.Rows, err error) ([]Responsibility, error) {
@@ -99,22 +100,21 @@ const candidateLimit = 500
 
 // ScopedResponsibilities returns the active responsibilities that cover one
 // of the scopes, for paths also those below it, claims first, oldest first.
-// Sessions silent since before seen count as stopped.
-func (s *Store) ScopedResponsibilities(ctx context.Context, scopes []api.Scope, seen time.Time) ([]Responsibility, error) {
-	return scopedResponsibilities(ctx, s.pool, scopes, seen)
+func (s *Store) ScopedResponsibilities(ctx context.Context, scopes []api.Scope) ([]Responsibility, error) {
+	return scopedResponsibilities(ctx, s.pool, scopes)
 }
 
-func scopedResponsibilities(ctx context.Context, q querier, scopes []api.Scope, seen time.Time) ([]Responsibility, error) {
+func scopedResponsibilities(ctx context.Context, q querier, scopes []api.Scope) ([]Responsibility, error) {
 	kinds, repos, keys, prefixes := scopeArrays(scopes, true)
 	return collectResponsibilities(q.Query(ctx, responsibilitySelect+` WHERE `+activeSQL+` AND `+scopeMatch("r", "responsibilities", "true")+`
 		ORDER BY (r.kind = 'claims') DESC, CASE WHEN r.kind = 'claims' THEN r.created_at END, r.updated_at DESC
-		LIMIT $6`, seen, kinds, repos, keys, prefixes, candidateLimit))
+		LIMIT $1`, candidateLimit, kinds, repos, keys, prefixes))
 }
 
 // SessionResponsibilities returns a session's active responsibilities.
-func (s *Store) SessionResponsibilities(ctx context.Context, sessionID string, seen time.Time) ([]Responsibility, error) {
-	return collectResponsibilities(s.pool.Query(ctx, responsibilitySelect+` WHERE `+activeSQL+` AND r.session_id = $2
-		ORDER BY r.scope_kind, r.scope_repo, r.scope_key, r.kind`, seen, sessionID))
+func (s *Store) SessionResponsibilities(ctx context.Context, sessionID string) ([]Responsibility, error) {
+	return collectResponsibilities(s.pool.Query(ctx, responsibilitySelect+` WHERE `+activeSQL+` AND r.session_id = $1
+		ORDER BY r.scope_kind, r.scope_repo, r.scope_key, r.kind`, sessionID))
 }
 
 // SaveResponsibilities declares or records responsibilities of a session

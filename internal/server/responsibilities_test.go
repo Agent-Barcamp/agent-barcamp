@@ -117,6 +117,11 @@ func TestResponsibilityPrefixAndRanking(t *testing.T) {
 		t.Fatalf("declared %+v", got)
 	}
 	want(t, "overlaps of the claim", holders(claim.Overlaps), bob.id)
+	alice.must(http.StatusOK, "PATCH", "/api/v1/sessions/"+alice.id,
+		map[string]any{"attributes": []api.Attribute{{Name: "ticket", Value: "ACME-7"}}}, nil)
+	if got := bob.lookup(pathScope("acme/api", "ci/pipeline")); got[0].Holder.Ticket != "ACME-7" {
+		t.Fatalf("the holder's ticket: %+v", got[0].Holder)
+	}
 	// overlapping claims never block, and rank by age
 	second := dave.declare(api.Claims, pathScope("acme/api", "ci"))
 	want(t, "overlaps of the second claim", holders(second.Overlaps), alice.id, bob.id)
@@ -278,6 +283,24 @@ func TestScopedDelivery(t *testing.T) {
 	}
 }
 
+// A claimant silent for longer than an hour is away: it is still asked and
+// warned, and the post says it is away.
+func TestAwayClaimantIsReached(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
+	file := pathScope("acme/api", "Makefile")
+	bob.declare(api.Claims, file)
+	sql(t, r, `UPDATE sessions SET last_seen_at = now() - interval '2 hours' WHERE id = $1`, bob.id)
+	for kind, urgency := range map[api.MessageKind]string{api.KindQuestion: " wake", api.KindWarning: " boundary"} {
+		got := alice.say(kind, "changing it", file)
+		want(t, "reached "+string(kind), reached(got.Reach), bob.id+urgency)
+		if got.Reach.Sessions[0].AwaySince == nil || len(got.Reach.Stopped) != 0 || got.Reach.NobodyResponsible {
+			t.Fatalf("%s: %+v", kind, got.Reach)
+		}
+	}
+}
+
 func TestPrivateSessionKeepsNothingDerived(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
 	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
@@ -335,14 +358,17 @@ func TestResponsibilityTerms(t *testing.T) {
 	}
 	lists := func(key string) int { return len(bob.lookup(pathScope("acme/api", key))) }
 
-	// a silent session hides what lasts while it runs; the rest stays
+	// a silent session is away, not stopped: it keeps what lasts while it runs
 	sql(t, r, `UPDATE sessions SET last_seen_at = now() - interval '2 hours' WHERE id = $1`, alice.id)
-	if lists("session") != 0 || lists("short") != 1 || !bob.lookup(pathScope("acme/api", "short"))[0].Stopped {
-		t.Fatal("silent session")
+	if err := r.srv.Maintain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := bob.lookup(pathScope("acme/api", "session")); len(got) != 1 || got[0].Stopped || got[0].AwaySince == nil {
+		t.Fatalf("silent session: %+v", got)
 	}
 	sql(t, r, `UPDATE sessions SET last_seen_at = now() WHERE id = $1`, alice.id)
-	if lists("session") != 1 {
-		t.Fatal("heard from again")
+	if got := bob.lookup(pathScope("acme/api", "session")); len(got) != 1 || got[0].AwaySince != nil {
+		t.Fatalf("heard from again: %+v", got)
 	}
 	sql(t, r, `UPDATE responsibilities SET expires_at = now() - interval '1 second' WHERE scope_key = 'edited'`)
 	if lists("edited") != 0 {

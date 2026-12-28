@@ -169,11 +169,12 @@ type Responsibility struct {
 	WhileSession     bool          `json:"while_session,omitempty"`
 	UntilSubjectEnds bool          `json:"until_subject_ends,omitempty"`
 	Activity         ScopeActivity `json:"activity,omitempty"`
-	// Stopped is set when the session ended or was not heard from for an
-	// hour.
-	Stopped   bool      `json:"stopped,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	// Stopped is set when the session ended.
+	Stopped bool `json:"stopped,omitempty"`
+	// AwaySince is set while the session is away: not heard from since then.
+	AwaySince *time.Time `json:"away_since,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+	UpdatedAt time.Time  `json:"updated_at"`
 	// New is set in a touch answer the first time the session is told of
 	// this claim.
 	New bool `json:"new,omitempty"`
@@ -264,4 +265,7 @@ type ReachedSession struct {
 	Principal
 	Kind    ResponsibilityKind `json:"kind"`
 	Urgency Urgency            `json:"urgency,omitempty"`
+	// AwaySince is set for a session that is away; it gets the message once
+	// it is heard from again.
+	AwaySince *time.Time `json:"away_since,omitempty"`
 }

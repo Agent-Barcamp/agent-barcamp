@@ -34,9 +34,7 @@ type NewMessage struct {
 	Pin, PinTracked bool
 	// Resolve, with Scope, decides whom the scope reaches, among the
 	// responsibilities covering it as the transaction of the post sees them.
-	// Sessions silent since before SilentSince count as stopped.
-	Resolve     func(list []Responsibility, members []Session) ([]api.Delivery, error)
-	SilentSince time.Time
+	Resolve func(list []Responsibility, members []Session) ([]api.Delivery, error)
 }
 
 // Message is a stored message.
@@ -175,7 +173,7 @@ func (s *Store) PostMessage(ctx context.Context, n NewMessage, deliver DeliveryF
 		// the sessions the scope reaches need not be members of the room
 		var scoped []string
 		if n.Scope != nil && n.Resolve != nil {
-			list, err := scopedResponsibilities(ctx, tx, []api.Scope{*n.Scope}, n.SilentSince)
+			list, err := scopedResponsibilities(ctx, tx, []api.Scope{*n.Scope})
 			if err != nil {
 				return err
 			}

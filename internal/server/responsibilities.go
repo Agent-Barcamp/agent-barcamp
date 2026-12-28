@@ -186,11 +186,6 @@ func (rd *reader) visible(list []store.Responsibility) ([]store.Responsibility, 
 	return out, nil
 }
 
-// stopped reports whether a session ended or went silent.
-func stopped(s store.Session, now time.Time) bool {
-	return s.EndedAt != nil || now.Sub(s.LastSeen) > silentSession
-}
-
 // activity says how recently a responsibility's session was at it.
 func activity(r store.Responsibility, now time.Time) api.ScopeActivity {
 	online := r.Session.EndedAt == nil && now.Sub(r.Session.LastSeen) < offlineAfter
@@ -207,15 +202,25 @@ func activity(r store.Responsibility, now time.Time) api.ScopeActivity {
 
 // holder is a responsibility's session as others see it.
 func holder(s store.Session) api.Principal {
+	attrs := api.ReaderAttributes(s.Attributes)
 	return api.Principal{
 		Person: s.Owner.Person, DisplayName: s.Owner.DisplayName, SessionID: s.ID, SessionHandle: s.SessionHandle,
-		SessionName: api.SessionName(api.ReaderAttributes(s.Attributes), s.ID),
+		SessionName: api.SessionName(attrs, s.ID), Ticket: api.Ticket(attrs),
 	}
+}
+
+// awaySince is since when a session is away, and nil for one that is not.
+func awaySince(s store.Session) *time.Time {
+	if readState(s.State, s.LastSeen) != api.StateAway {
+		return nil
+	}
+	return &s.LastSeen
 }
 
 func apiResponsibility(r store.Responsibility, now time.Time) api.Responsibility {
 	out := r.Responsibility
-	out.Holder, out.Activity, out.Stopped = holder(r.Session), activity(r, now), stopped(r.Session, now)
+	out.Holder, out.Activity = holder(r.Session), activity(r, now)
+	out.Stopped, out.AwaySince = r.Session.EndedAt != nil, awaySince(r.Session)
 	return out
 }
 
@@ -249,9 +254,6 @@ func ranked(list []store.Responsibility) []api.Responsibility {
 	})
 	return out
 }
-
-// silentSince is before when a session not heard from counts as stopped.
-func silentSince() time.Time { return time.Now().Add(-silentSession) }
 
 // activeSession loads a session of the caller that has not ended. It answers
 // the request itself when it returns false.
@@ -378,7 +380,7 @@ func (s *Server) handleDeclare(w http.ResponseWriter, r *http.Request, id auth.I
 		s.fail(w, r, err)
 		return
 	}
-	all, err := s.Store.ScopedResponsibilities(ctx, req.Scopes, silentSince())
+	all, err := s.Store.ScopedResponsibilities(ctx, req.Scopes)
 	if err == nil {
 		all, err = rd.visible(all)
 	}
@@ -413,7 +415,7 @@ func (s *Server) handleSessionResponsibilities(w http.ResponseWriter, r *http.Re
 		return
 	}
 	rd := s.reader(ctx, id)
-	list, err := s.Store.SessionResponsibilities(ctx, sess.ID, silentSince())
+	list, err := s.Store.SessionResponsibilities(ctx, sess.ID)
 	if err == nil {
 		list, err = rd.visible(list)
 	}
@@ -464,7 +466,7 @@ func (s *Server) handleLookup(w http.ResponseWriter, r *http.Request, id auth.Id
 		return
 	}
 	ctx := r.Context()
-	list, err := s.Store.ScopedResponsibilities(ctx, []api.Scope{sc}, silentSince())
+	list, err := s.Store.ScopedResponsibilities(ctx, []api.Scope{sc})
 	if err == nil {
 		list, err = s.reader(ctx, id).visible(list)
 	}
@@ -589,7 +591,7 @@ func (s *Server) tell(rd *reader, sess store.Session, scopes []api.Scope, out *a
 		readable = append(readable, p)
 		ids = append(ids, p.ID)
 	}
-	list, err := s.Store.ScopedResponsibilities(rd.ctx, scopes, silentSince())
+	list, err := s.Store.ScopedResponsibilities(rd.ctx, scopes)
 	if err != nil {
 		return err
 	}
@@ -695,7 +697,7 @@ func (p *scopeReader) resolve(list []store.Responsibility, members []store.Sessi
 		}
 		switch {
 		case !ok:
-		case stopped(r.Session, now):
+		case r.Session.EndedAt != nil:
 			if r.Kind == api.Claims && !gone[r.Session.ID] {
 				gone[r.Session.ID] = true
 				p.reach.Stopped = append(p.reach.Stopped, api.ReachedSession{Principal: holder(r.Session), Kind: r.Kind})
@@ -722,7 +724,8 @@ func (p *scopeReader) resolve(list []store.Responsibility, members []store.Sessi
 			continue
 		}
 		out = append(out, api.Delivery{SessionID: r.Session.ID, Urgency: urgency})
-		p.reach.Sessions = append(p.reach.Sessions, api.ReachedSession{Principal: holder(r.Session), Kind: r.Kind, Urgency: urgency})
+		p.reach.Sessions = append(p.reach.Sessions, api.ReachedSession{Principal: holder(r.Session), Kind: r.Kind, Urgency: urgency,
+			AwaySince: awaySince(r.Session)})
 	}
 	p.reach.NobodyResponsible = len(out) == 0 && len(p.reach.Stopped) == 0
 	return out, nil
@@ -752,7 +755,7 @@ func (s *Server) addressScope(w http.ResponseWriter, r *http.Request, id auth.Id
 	}
 	p := &scopeReader{s: s, sender: rd, room: room, kind: post.Kind, author: post.Author.SessionID,
 		seen: map[string]bool{}, may: map[string]bool{}}
-	post.Scope, post.SilentSince, post.Resolve = &sc, silentSince(), p.resolve
+	post.Scope, post.Resolve = &sc, p.resolve
 	if post.Kind == api.KindNote || post.Kind == api.KindWarning {
 		state, known, err := s.subjectState(ctx, sc)
 		if err != nil {
@@ -767,7 +770,7 @@ func (s *Server) addressScope(w http.ResponseWriter, r *http.Request, id auth.Id
 	members, err := s.Store.Members(ctx, room.ID, time.Time{})
 	if err == nil {
 		var list []store.Responsibility
-		if list, err = s.Store.ScopedResponsibilities(ctx, []api.Scope{sc}, post.SilentSince); err == nil {
+		if list, err = s.Store.ScopedResponsibilities(ctx, []api.Scope{sc}); err == nil {
 			_, err = p.resolve(list, members)
 		}
 	}
