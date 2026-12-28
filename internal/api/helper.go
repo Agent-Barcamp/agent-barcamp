@@ -181,8 +181,9 @@ type Status struct {
 	Online        int          `json:"online"`
 	Memory        MemoryStatus `json:"memory"`
 	Enrolment     EnrolStatus  `json:"enrolment"`
-	// ForYou counts what waits for the workstation's person: questions
-	// that ask them or their sessions and held turns (GET /v1/inbox).
+	// ForYou counts what waits for the session: questions that ask it and
+	// the person's held turns (GET /v1/inbox?session=). Without a session
+	// it counts the person's whole inbox.
 	ForYou int `json:"for_you"`
 	// HeldTurns counts the held turns among ForYou, so that a status line
 	// can show questions for the person (ForYou - HeldTurns) apart from

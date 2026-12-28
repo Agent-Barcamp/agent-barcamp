@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -102,7 +103,11 @@ type Config struct {
 
 // Session is one harness session the helper serves.
 type Session struct {
+	// exchanges and inbox are the server's counts for the session, as
+	// read at readAt; status asks again once checkedAt is old or zero.
 	exchanges        api.Exchanges
+	inbox            inboxSize
+	readAt           time.Time
 	checkedAt        time.Time
 	Harness          api.Harness `json:"harness"`
 	HarnessSessionID string      `json:"harness_session_id"`
@@ -141,6 +146,12 @@ type Session struct {
 	// ToldName is the person's too long name for the session that the
 	// prompt hook last told them about (longNameNotice).
 	ToldName string `json:"told_name,omitempty"`
+}
+
+// inboxSize counts an inbox, the person's or one session's.
+type inboxSize struct {
+	forYou    int // what waits there
+	heldTurns int // the held turns among forYou
 }
 
 // item is one framed text waiting for delivery into one session.
@@ -209,8 +220,7 @@ type Agent struct {
 	credWake   chan struct{}      // a new credential is stored
 	beatNow    chan struct{}
 	connected  bool
-	forYou     int         // the size of the person's inbox
-	heldTurns  int         // the held turns among forYou
+	inbox      inboxSize   // the person's inbox, for a status without a session
 	prefs      Preferences // the person's switches on the server, as read last
 	st         state
 	rooms      map[string]api.Room    // room id -> room
@@ -1055,6 +1065,9 @@ func (a *Agent) streamLoop(ctx context.Context) {
 				a.mu.Unlock()
 				if v {
 					// inbox.changed only tells changes from here on
+					a.mu.Lock()
+					a.recountLocked()
+					a.mu.Unlock()
 					go a.refreshInbox(sctx, c)
 					go a.refreshPreferences(sctx, c)
 				}
@@ -1083,24 +1096,48 @@ func (a *Agent) streamLoop(ctx context.Context) {
 
 // refreshInbox reads the size of the person's inbox.
 func (a *Agent) refreshInbox(ctx context.Context, c *client.Client) {
+	if size, ok := a.readInbox(ctx, c, ""); ok {
+		a.mu.Lock()
+		a.inbox = size
+		a.mu.Unlock()
+	}
+}
+
+// readInbox counts the person's inbox, or with a server session id what
+// waits for that session: its questions and the person's held turns.
+func (a *Agent) readInbox(ctx context.Context, c *client.Client, session string) (inboxSize, bool) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	path := "/api/v1/me/inbox"
+	if session != "" {
+		path += "?session=" + url.QueryEscape(session)
+	}
 	var inbox api.Inbox
-	if err := c.Do(ctx, http.MethodGet, "/api/v1/me/inbox", nil, &inbox, nil); err != nil {
+	if err := c.Do(ctx, http.MethodGet, path, nil, &inbox, nil); err != nil {
 		if client.StatusOf(err) != http.StatusNotFound {
 			a.log.Printf("reading the inbox: %v", err)
 		}
-		return
+		return inboxSize{}, false
 	}
-	held := 0
+	size := inboxSize{forYou: inbox.Count}
 	for _, item := range inbox.Items {
-		if item.Type == api.InboxHeldTurn {
-			held++
+		switch {
+		case item.Type == api.InboxHeldTurn:
+			size.heldTurns++
+		case session != "" && item.ToSessionID != "" && item.ToSessionID != session:
+			// it only mentions this session, whose mod does not list it
+			size.forYou--
 		}
 	}
-	a.mu.Lock()
-	a.forYou, a.heldTurns = inbox.Count, min(held, inbox.Count)
-	a.mu.Unlock()
+	size.heldTurns = min(size.heldTurns, size.forYou)
+	return size, true
+}
+
+// recountLocked makes the next status of every session ask the server again.
+func (a *Agent) recountLocked() {
+	for _, s := range a.st.Sessions {
+		s.checkedAt = time.Time{}
+	}
 }
 
 // resync runs after the cursor expired: events were lost, so the cursor
@@ -1209,9 +1246,10 @@ func (a *Agent) handleEvent(ctx context.Context, c *client.Client, ev api.Event)
 		a.turnEventLocked(ev)
 	case api.EventInboxChanged:
 		if ev.Count != nil {
-			a.forYou = *ev.Count
-			a.heldTurns = min(a.heldTurns, a.forYou)
+			a.inbox.forYou = *ev.Count
+			a.inbox.heldTurns = min(a.inbox.heldTurns, *ev.Count)
 		}
+		a.recountLocked()
 		// the event counts everything; the inbox says how much of it is held turns
 		go a.refreshInbox(ctx, c)
 	}
@@ -1510,8 +1548,8 @@ func (a *Agent) status(hsid string) api.Status {
 		Rooms:     []api.StatusRoom{},
 		Memory:    api.MemoryStatus{State: api.MemoryOff, QuarantinedTurns: []int64{}},
 		Enrolment: a.enrolStatusLocked(),
-		ForYou:    a.forYou,
-		HeldTurns: a.heldTurns,
+		ForYou:    a.inbox.forYou,
+		HeldTurns: a.inbox.heldTurns,
 	}
 	if a.cred != nil {
 		st.Server = a.cred.Server
@@ -1524,9 +1562,10 @@ func (a *Agent) status(hsid string) api.Status {
 	st.SessionHandle, st.SessionTicket = s.SessionHandle, api.Ticket(s.Attributes)
 	st.Talking, st.Waiting = s.exchanges.Talking, s.exchanges.Waiting
 	st.Decisions = s.exchanges.Decisions
-	if st.Connected && s.SessionHandle != "" && time.Since(s.checkedAt) > 10*time.Second {
+	st.ForYou, st.HeldTurns = s.inbox.forYou, s.inbox.heldTurns
+	if st.Connected && s.ServerID != "" && time.Since(s.checkedAt) > 10*time.Second {
 		s.checkedAt = time.Now()
-		go a.refreshExchanges(hsid, s.ServerID)
+		go a.refreshCounts(hsid, s.ServerID, s.checkedAt)
 	}
 	rooms := append([]api.Room(nil), s.Rooms...)
 	order := func(r api.Room) int { return roomOrder(s.AutoJoin, r) }
@@ -1654,8 +1693,9 @@ func (a *Agent) noteLeft(serverID, roomID string) {
 	}
 }
 
-// Keep status reads local even when the network is slow.
-func (a *Agent) refreshExchanges(hsid, id string) {
+// refreshCounts reads what the server counts for a session. It runs beside
+// the status, which stays local even when the network is slow.
+func (a *Agent) refreshCounts(hsid, id string, at time.Time) {
 	c := a.serverClient()
 	if c == nil {
 		return
@@ -1663,12 +1703,21 @@ func (a *Agent) refreshExchanges(hsid, id string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var out api.Exchanges
-	if c.Do(ctx, "GET", "/api/v1/sessions/"+id+"/exchanges?summary=1", nil, &out, nil) != nil {
-		return
-	}
+	// an older server has no exchanges, but counts the inbox
+	exchangesErr := c.Do(ctx, "GET", "/api/v1/sessions/"+id+"/exchanges?summary=1", nil, &out, nil)
+	size, counted := a.readInbox(ctx, c, id)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if s := a.st.Sessions[hsid]; s != nil && s.ServerID == id {
+	s := a.st.Sessions[hsid]
+	// a later read may have finished first
+	if s == nil || s.ServerID != id || at.Before(s.readAt) {
+		return
+	}
+	s.readAt = at
+	if exchangesErr == nil {
 		s.exchanges = out
+	}
+	if counted {
+		s.inbox = size
 	}
 }
