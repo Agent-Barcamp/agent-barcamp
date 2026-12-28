@@ -62,11 +62,12 @@ func (s *Store) GetSession(ctx context.Context, id string) (Session, error) {
 	return getSession(ctx, s.pool, id)
 }
 
-// SessionLabel is how readers see a session in lists: its name, state and
-// when it was last heard from.
+// SessionLabel is how readers see a session in lists: its name, ticket,
+// state and when it was last heard from.
 type SessionLabel struct {
 	Handle   string
 	Name     string
+	Ticket   string
 	State    api.SessionState
 	LastSeen time.Time
 }
@@ -87,7 +88,8 @@ func (s *Store) SessionLabels(ctx context.Context, ids []string) (map[string]Ses
 		lastSeen   time.Time
 	)
 	_, err = pgx.ForEachRow(rows, []any{&id, &attrs, &state, &lastSeen, &handle}, func() error {
-		out[id] = SessionLabel{Handle: handle, Name: api.SessionName(api.ReaderAttributes(attrs), id), State: state, LastSeen: lastSeen}
+		readers := api.ReaderAttributes(attrs)
+		out[id] = SessionLabel{Handle: handle, Name: api.SessionName(readers, id), Ticket: api.Ticket(readers), State: state, LastSeen: lastSeen}
 		return nil
 	})
 	return out, err

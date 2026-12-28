@@ -82,6 +82,9 @@ type Principal struct {
 	// SessionHandle is stable. SessionName describes the current work.
 	SessionHandle string `json:"session_handle,omitempty"`
 	SessionName   string `json:"session_name,omitempty"`
+	// Ticket is the session's ticket key (Ticket); absent without one, when
+	// only its owner may see it, and from older servers.
+	Ticket string `json:"ticket,omitempty"`
 }
 
 // Room is a chat room.
@@ -132,6 +135,8 @@ type Participant struct {
 	SessionName   string `json:"session_name"`
 	Person        string `json:"person"`
 	DisplayName   string `json:"display_name,omitempty"`
+	// Ticket is as Principal.Ticket.
+	Ticket string `json:"ticket,omitempty"`
 	// Online is set when the session was seen in the last 3 minutes.
 	Online bool         `json:"online"`
 	State  SessionState `json:"state"`

@@ -10,7 +10,7 @@ local time. */}}
 {{define "at"}}<time datetime="{{iso .}}" data-local>{{when .}}</time>{{end}}
 
 {{/* Who wrote something: the person, and the session that wrote it. */}}
-{{define "author"}}{{with .SessionHandle}}<span class="session-name">{{.}}</span> · {{end}}{{with .SessionName}}{{.}} · {{end}}<span class="author">{{who .}}</span>{{end}}
+{{define "author"}}{{with .SessionHandle}}<span class="session-name">{{.}}</span> · {{end}}<span class="author">{{who .}}</span>{{with .Ticket}} · {{.}}{{end}}{{with .SessionName}} · {{.}}{{end}}{{end}}
 
 {{/* A message. Its hidden heading lets screen readers jump from message
 to message. */}}
@@ -20,7 +20,7 @@ to message. */}}
   <h3 class="visually-hidden" id="{{.Prefix}}{{.ID}}-h">{{kindLabel .Kind}} by {{who .Author}}, {{ago .CreatedAt}}</h3>
   <header>
     <span class="badge"><span class="glyph" aria-hidden="true">{{glyph .Kind}}</span><span class="kind" title="Message kind">{{kindLabel .Kind}}</span></span>
-    {{if .Author.SessionID}}<a class="session-name" href="{{.TurnLink}}" title="What the session was doing when it wrote this">{{with .Author.SessionHandle}}{{.}} · {{end}}{{.Author.SessionName}}</a> · <span class="author">{{who .Author}}</span>{{else}}{{template "author" .Author}}{{end}}
+    {{if .Author.SessionID}}<a class="session-name" href="{{.TurnLink}}" title="What the session was doing when it wrote this">{{or .Author.SessionHandle .Author.SessionName}}</a> · <span class="author">{{who .Author}}</span>{{with .Author.Ticket}} · {{.}}{{end}}{{if .Author.SessionHandle}}{{with .Author.SessionName}} · {{.}}{{end}}{{end}}{{else}}{{template "author" .Author}}{{end}}
     {{range .MentionHandles}}<span class="session-name">@{{.}}</span>{{end}}
     {{template "ago" .CreatedAt}}
   </header>

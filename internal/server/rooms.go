@@ -290,7 +290,7 @@ func (s *Server) handleParticipants(w http.ResponseWriter, r *http.Request, id a
 	for _, m := range members {
 		v := visibleSession(id, m)
 		out = append(out, api.Participant{SessionID: v.ID, SessionHandle: v.SessionHandle, SessionName: v.SessionName, Person: v.Owner.Person,
-			DisplayName: v.Owner.DisplayName, Online: !m.LastSeen.Before(online), State: v.State})
+			DisplayName: v.Owner.DisplayName, Ticket: api.Ticket(v.Attributes), Online: !m.LastSeen.Before(online), State: v.State})
 	}
 	writeJSON(w, http.StatusOK, out)
 }

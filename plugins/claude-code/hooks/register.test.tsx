@@ -400,7 +400,7 @@ test('the pane groups exchanges and lists visible sessions before rooms, memory 
   expect(await text(/feat\/limits/)).toContain('this session')
   expect(await text(/^Conversations/)).toBe('Conversations · 1')
   await ui.press({key:'exchange-r'})
-  expect(await text(/renaming the orders table/)).toContain('orders migration · Kim')
+  expect(await text(/renaming the orders table/)).toContain('Kim · orders migration')
   await ui.press({key:'close-exchange'})
 
   expect(await text(/^part 9/)).toBe('part 9 held for review: possible-secret')
@@ -1137,4 +1137,25 @@ test('successful outgoing questions show text, interrupted calls retain the nati
   const interrupted = await $.ui.mount({...row,props:{...row.props,isInterrupted:true}})
   expect(await interrupted.keepsBeneath()).toBe(true)
   await interrupted.unmount()
+})
+
+test('/rename to more than a subtitle holds is refused while sessions show what they work on', async ($, on) => {
+  const routes: Route[] = [{ method: 'GET', path: '/v1/status', body: { ...status({ state: 'ok' }), subtitle_limit: 40 } }]
+  const { clock } = world(on, routes)
+  const renamed: string[] = []
+  on('command.run', { command: 'rename' }, (_, e) => {
+    renamed.push(e.args)
+    return { text: 'renamed' }
+  })
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+
+  const long = 'checkout service fails to export OpenTelemetry traces'
+  const refused = await $.command.run({ ...TYPED, command: 'rename', args: long })
+  expect(refused.text).toBe(
+    'Not renamed: the name is 53 characters. Other sessions know this one by it, so it has at most 40. Use a short noun phrase: /rename <2 to 6 words>.',
+  )
+  await $.command.run({ ...TYPED, command: 'rename', args: ` ${'ä'.repeat(40)} ` })
+  await $.command.run({ ...TYPED, command: 'rename', args: '' })
+  expect(renamed).toEqual([` ${'ä'.repeat(40)} `, ''])
 })

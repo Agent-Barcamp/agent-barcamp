@@ -89,7 +89,7 @@ func TestSessionAttributesEndToEnd(t *testing.T) {
 	h.stop(t)
 	eventually(t, "transcript attributes on the server", func() bool {
 		a := attrsOf(bob)
-		return api.AttributeValue(a, "working_on") == "PROJ-12 · fix the login form" && api.AttributeValue(a, "recent_paths") == "web/login.go"
+		return api.AttributeValue(a, "working_on") == "fix the login form" && api.AttributeValue(a, "recent_paths") == "web/login.go"
 	})
 
 	// Claude Code's generated title replaces the prompt
@@ -98,7 +98,7 @@ func TestSessionAttributesEndToEnd(t *testing.T) {
 	h.tr.end()
 	h.stop(t)
 	eventually(t, "the title as working_on", func() bool {
-		return api.AttributeValue(attrsOf(bob), "working_on") == "PROJ-12 · Neutral session title"
+		return api.AttributeValue(attrsOf(bob), "working_on") == "Neutral session title"
 	})
 
 	// what the agent says it works on replaces the generated title, one clean line
@@ -107,7 +107,7 @@ func TestSessionAttributesEndToEnd(t *testing.T) {
 		t.Fatalf("working-on %+v %v", set, err)
 	}
 	eventually(t, "the agent's working-on", func() bool {
-		return api.AttributeValue(attrsOf(bob), "working_on") == "PROJ-12 · Rotating the client CA"
+		return api.AttributeValue(attrsOf(bob), "working_on") == "Rotating the client CA"
 	})
 	// the person's /rename wins over it
 	h.tr.add(map[string]any{"type": "custom-title", "customTitle": "Login and CA", "sessionId": "m1"})
@@ -115,7 +115,7 @@ func TestSessionAttributesEndToEnd(t *testing.T) {
 	h.tr.end()
 	h.stop(t)
 	eventually(t, "the person's name", func() bool {
-		return api.AttributeValue(attrsOf(bob), "working_on") == "PROJ-12 · Login and CA"
+		return api.AttributeValue(attrsOf(bob), "working_on") == "Login and CA"
 	})
 
 	// a private session keeps none of them, on the server and locally

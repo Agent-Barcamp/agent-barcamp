@@ -135,6 +135,7 @@ var funcs = template.FuncMap{
 	"agent":    agentName,
 	"who":      who,
 	"state":    stateWord,
+	"ticket":   api.Ticket,
 	"room":     roomName,
 	"marks":    marks,
 	"markdown": markdown,

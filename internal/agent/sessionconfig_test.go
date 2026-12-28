@@ -358,44 +358,34 @@ func roomRefs(refs []api.RoomRef) string {
 }
 
 // What a session works on: the person's /rename, else what the agent set,
-// else the harness's generated title, else the latest prompt; the ticket of
-// the task room rule goes in front unless the text names it.
-func TestWorkingOnPrecedenceAndTicket(t *testing.T) {
+// else the harness's generated title, else the latest prompt, each at most
+// api.MaxWorkingOn characters and without the ticket in front.
+func TestWorkingOnPrecedence(t *testing.T) {
 	ticket := src(api.SourceBranchRegex)
 	ticket.Pattern = `[A-Z][A-Z0-9]+-\d+`
-	capped := spec("working_on", src(api.SourceWorkingOn))
-	capped.MaxLength = 30
 	c := sessionConfig{
-		attributes: []localAttribute{capped, spec("ticket", ticket)},
+		attributes: []localAttribute{spec("working_on", src(api.SourceWorkingOn)), spec("ticket", ticket)},
 		rules:      []api.RoomRule{{Kind: api.RoomTask, Attribute: "ticket"}},
 	}
 	value := func(c sessionConfig, in sourceInput) string {
 		return api.AttributeValue(evaluateAttributes(context.Background(), c, in, newSlowCache()), "working_on")
 	}
-	in := sourceInput{Branch: "main", LastPrompt: "fix the login"}
+	in := sourceInput{Branch: "feat/PROJ-801-ca", LastPrompt: "fix the login form that rejects every password with a space"}
 	for _, step := range []struct {
 		change func(*sourceInput)
 		want   string
 	}{
-		{func(*sourceInput) {}, "fix the login"},
-		{func(in *sourceInput) { in.Titles.Generated = "Login form" }, "Login form"},
+		{func(*sourceInput) {}, "fix the login form that rejects every"},
+		{func(in *sourceInput) { in.Titles.Generated = "Login form rejects passwords containing spaces" }, "Login form rejects passwords containing"},
 		{func(in *sourceInput) { in.Titles.Agent = "CA rotation" }, "CA rotation"},
+		// kept by an older helper
+		{func(in *sourceInput) { in.Titles.Agent = "Rotating the Kafka client CA everywhere at once" }, "Rotating the Kafka client CA everywhere"},
 		{func(in *sourceInput) { in.Titles.Custom = "My rename" }, "My rename"},
-		{func(in *sourceInput) { in.Titles.Custom = ""; in.Branch = "feat/PROJ-801-ca" }, "PROJ-801 · CA rotation"},
-		{func(in *sourceInput) { in.Titles.Agent = "PROJ-801: rotate the CA" }, "PROJ-801: rotate the CA"},
-		// the prefix counts towards max_length
-		{func(in *sourceInput) { in.Titles.Agent = "Rotating the Kafka client CA everywhere" }, "PROJ-801 · Rotating the Kafka "},
 	} {
 		step.change(&in)
 		if got := value(c, in); got != step.want {
 			t.Errorf("%+v: working_on = %q, want %q", in, got, step.want)
 		}
-	}
-	// without a task room rule nothing names the ticket
-	c.rules = nil
-	in.Titles.Agent = "CA rotation"
-	if got := value(c, in); got != "CA rotation" {
-		t.Errorf("without a rule: %q", got)
 	}
 	// a private session keeps none of them
 	in.Private = true

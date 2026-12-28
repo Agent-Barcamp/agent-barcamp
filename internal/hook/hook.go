@@ -141,13 +141,21 @@ func Run(ctx context.Context, harness, event string, o Options) error {
 	case eventSessionStart:
 		return sessionStart(ctx, local, h, in, o)
 	case eventUserPromptSubmit:
-		// marks the session busy; the answer is a reminder for the agent, if one is due
+		// marks the session busy; the answer is a reminder for the agent and a
+		// notice for the person, if one is due
 		var resp api.HelperPromptResponse
 		if err := local.Do(ctx, http.MethodPost, path+"/prompt", nil, &resp); err != nil {
 			return ignoreUnknown(err)
 		}
+		out := map[string]any{}
 		if resp.Text != "" {
-			return writeJSON(o.Stdout, map[string]any{"hookSpecificOutput": map[string]string{"hookEventName": "UserPromptSubmit", "additionalContext": resp.Text}})
+			out["hookSpecificOutput"] = map[string]string{"hookEventName": "UserPromptSubmit", "additionalContext": resp.Text}
+		}
+		if resp.Notice != "" {
+			out["systemMessage"] = resp.Notice
+		}
+		if len(out) > 0 {
+			return writeJSON(o.Stdout, out)
 		}
 	case eventPreCompact:
 		// capture the running turn before the harness compacts it
@@ -278,18 +286,21 @@ func startContext(rooms []api.Room, warnings []api.Message) string {
 	return b.String()
 }
 
-// warningAuthor names who warned: the person, and the session's name when a
-// session wrote it.
+// warningAuthor names who warned: the person, and the session's handle,
+// ticket and subtitle when a session wrote it.
 func warningAuthor(p api.Principal) string {
 	who := p.DisplayName
 	if who == "" {
 		who = p.Person
 	}
+	if p.Ticket != "" {
+		who += " · " + p.Ticket
+	}
 	if p.SessionHandle != "" {
 		who = p.SessionHandle + " · " + who
 	}
 	if p.SessionName != "" {
-		who += " (" + p.SessionName + ")"
+		who += " (" + api.Subtitle(p.SessionName, p.Ticket) + ")"
 	}
 	return who
 }

@@ -27,13 +27,14 @@ func TestSessionName(t *testing.T) {
 }
 
 func TestCleanWorkingOn(t *testing.T) {
+	long := "Kafka client CA " + strings.Repeat("x", 90)
 	for in, want := range map[string]string{
 		"  Rotating the\nclient CA\u0007  ": "Rotating the client CA",
 		"\u202eevil\u200b text\x1b[31m":     "evil text [31m",
 		"":                                  "",
 		" \n\t ":                            "",
-		strings.Repeat("ä", MaxWorkingOn+5): strings.Repeat("ä", MaxWorkingOn),
-		"Kafka client CA " + strings.Repeat("x", 90): "Kafka client CA " + strings.Repeat("x", MaxWorkingOn-16),
+		// cleaning never cuts: the caller refuses or shortens
+		long: long,
 	} {
 		if got := CleanWorkingOn(in); got != want {
 			t.Errorf("CleanWorkingOn(%q) = %q, want %q", in, got, want)
@@ -41,17 +42,40 @@ func TestCleanWorkingOn(t *testing.T) {
 	}
 }
 
-func TestWithTicket(t *testing.T) {
-	for _, c := range []struct{ ticket, name, want string }{
-		{"PROJ-801", "Kafka client CA rotation", "PROJ-801 · Kafka client CA rotation"},
-		{"PROJ-801", "PROJ-801: rotate the CA", "PROJ-801: rotate the CA"},
-		{"PROJ-801", "fix proj-801 and more", "PROJ-801 · fix proj-801 and more"},
-		{"", "Kafka client CA rotation", "Kafka client CA rotation"},
-		{"PROJ-801", "", ""},
+// A fallback name is cut at a word boundary, a single longer word hard.
+func TestShortenWorkingOn(t *testing.T) {
+	exact := strings.Repeat("ä", MaxWorkingOn)
+	for in, want := range map[string]string{
+		"":          "",
+		exact:       exact,
+		exact + "ä": exact,
+		"checkout service fails to export OpenTelemetry traces": "checkout service fails to export",
+		// the 40th character ends a word
+		"checkout service fails to export traces of staging": "checkout service fails to export traces",
+		"fix " + strings.Repeat("x", 50):                     "fix",
 	} {
-		if got := WithTicket(c.ticket, c.name); got != c.want {
-			t.Errorf("WithTicket(%q, %q) = %q, want %q", c.ticket, c.name, got, c.want)
+		if got := ShortenWorkingOn(in); got != want {
+			t.Errorf("ShortenWorkingOn(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// Older helpers stored up to 80 characters with the ticket in front; the
+// ticket is its own field now.
+func TestSubtitle(t *testing.T) {
+	for _, c := range []struct{ name, ticket, want string }{
+		{"PROJ-319 · checkout service fails to export OpenTelemetry traces in staging (read-", "PROJ-319", "checkout service fails to export"},
+		{"PROJ-319: rotate the CA", "PROJ-319", "PROJ-319: rotate the CA"},
+		{"PROJ-319 · rotate the CA", "", "PROJ-319 · rotate the CA"},
+		{"rate limiter", "PROJ-319", "rate limiter"},
+	} {
+		if got := Subtitle(c.name, c.ticket); got != c.want {
+			t.Errorf("Subtitle(%q, %q) = %q, want %q", c.name, c.ticket, got, c.want)
+		}
+	}
+	attrs := []Attribute{{Name: "ticket", Value: "PROJ-1"}, {Name: "working_on", Value: "PROJ-1 · login"}}
+	if got := SessionName(attrs, "abcdef012"); got != "login" {
+		t.Errorf("SessionName = %q", got)
 	}
 }
 

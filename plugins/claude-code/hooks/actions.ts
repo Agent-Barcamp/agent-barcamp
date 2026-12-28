@@ -17,7 +17,7 @@ import type {
   Snapshot,
   Turn,
 } from '../types'
-import { agentMayAnswer, agentPrompt, namedRooms, plain, questionAt, ruleNames, statusSegments } from './format'
+import { agentMayAnswer, agentPrompt, namedRooms, plain, questionAt, ruleNames, sessionFields, statusSegments } from './format'
 import { enc, settingsPath } from './helper'
 import type { FormatOptions } from './format'
 import type { Reply } from './helper'
@@ -409,7 +409,7 @@ export async function restore($: EngineInterface, item: InboxItem): Promise<void
 
 /** A held turn as the person reads it: `part 9 of "orders migration"`. */
 export function heldTurnName(item: InboxItem, mySession: string): string {
-  const name = [item.author?.session_handle, item.author?.session_name].filter(Boolean).join(" · ")
+  const name = sessionFields(item.author).join(' · ')
   const of = item.session_id === mySession ? 'of this session' : name ? `of "${name}"` : 'of another session of yours'
   return `part ${item.turn_seq ?? '?'} ${of}`
 }

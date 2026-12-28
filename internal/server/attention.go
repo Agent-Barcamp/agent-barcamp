@@ -92,7 +92,8 @@ func (s *Server) inbox(ctx context.Context, id auth.Identity, scope inboxScope) 
 	}
 	for _, h := range held {
 		author := api.Principal{Person: h.Session.Owner.Person, DisplayName: h.Session.Owner.DisplayName,
-			SessionID: h.SessionID, SessionHandle: h.Session.SessionHandle, SessionName: h.Session.SessionName}
+			SessionID: h.SessionID, SessionHandle: h.Session.SessionHandle, SessionName: h.Session.SessionName,
+			Ticket: api.Ticket(h.Session.Attributes)}
 		items = append(items, api.InboxItem{ID: api.HeldTurnID(h.SessionID, h.TurnSeq), Type: api.InboxHeldTurn,
 			CreatedAt: h.HeldAt, Reason: api.ReasonHeld, Author: author, SessionID: h.SessionID, TurnSeq: h.TurnSeq,
 			Rules: h.Rules, Findings: h.Findings})
@@ -313,7 +314,8 @@ func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request, id auth.
 		}
 		v := visibleSession(id, sess)
 		items = append(items, api.ActivityItem{Type: api.ActivitySessionEnded, At: *v.EndedAt,
-			Author:    api.Principal{Person: v.Owner.Person, DisplayName: v.Owner.DisplayName, SessionID: v.ID, SessionHandle: v.SessionHandle, SessionName: v.SessionName},
+			Author: api.Principal{Person: v.Owner.Person, DisplayName: v.Owner.DisplayName, SessionID: v.ID, SessionHandle: v.SessionHandle, SessionName: v.SessionName,
+				Ticket: api.Ticket(v.Attributes)},
 			SessionID: v.ID, SessionHandle: v.SessionHandle, SessionName: v.SessionName})
 	}
 	slices.SortStableFunc(items, func(a, b api.ActivityItem) int { return b.At.Compare(a.At) })
@@ -370,9 +372,9 @@ func (s *Server) labelHits(ctx context.Context, hits []api.SearchHit) error {
 	}
 	threads, err := s.Store.MessageThreads(ctx, messages)
 	for i, h := range hits {
-		hits[i].Owner.SessionHandle = labels[h.SessionID].Handle
-		hits[i].Owner.SessionName = labels[h.SessionID].Name
-		hits[i].SessionState = readState(labels[h.SessionID].State, labels[h.SessionID].LastSeen)
+		label := labels[h.SessionID]
+		hits[i].Owner.SessionHandle, hits[i].Owner.SessionName, hits[i].Owner.Ticket = label.Handle, label.Name, label.Ticket
+		hits[i].SessionState = readState(label.State, label.LastSeen)
 		if h.Type == "message" {
 			hits[i].ThreadID = threads[h.ID]
 		}

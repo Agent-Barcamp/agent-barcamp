@@ -165,9 +165,14 @@ func TestWorkingOnTool(t *testing.T) {
 	env := map[string]string{"CODEX_THREAD_ID": "th-w"}
 	cs := connect(t, Options{Helper: local, Getenv: func(k string) string { return env[k] }, Ancestors: func() []int { return nil }})
 
-	if text, isErr := call(t, cs, "barcamp_working_on", map[string]any{"text": "Parser\nrewrite\u0007 " + strings.Repeat("x", 100)}); isErr ||
-		!strings.Contains(text, `"Parser rewrite `) || strings.Contains(text, strings.Repeat("x", 80)) {
+	if text, isErr := call(t, cs, "barcamp_working_on", map[string]any{"text": "Parser\nrewrite\u0007 "}); isErr ||
+		!strings.Contains(text, `"Parser rewrite"`) {
 		t.Fatalf("set = %q", text)
+	}
+	// longer text is refused with the limit and its length; the previous stays
+	if text, isErr := call(t, cs, "barcamp_working_on", map[string]any{"text": strings.Repeat("ä", 41)}); !isErr ||
+		!strings.Contains(text, "41 characters") || !strings.Contains(text, "at most 40") || !strings.Contains(text, "noun phrase") {
+		t.Fatalf("too long = %q %v", text, isErr)
 	}
 	if text, isErr := call(t, cs, "barcamp_working_on", map[string]any{"text": ""}); isErr || !strings.Contains(text, "Cleared") {
 		t.Fatalf("clear = %q", text)

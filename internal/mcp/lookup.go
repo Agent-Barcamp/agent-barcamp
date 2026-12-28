@@ -345,6 +345,7 @@ type sessionHeader struct {
 	ID         string           `json:"id"`
 	Name       string           `json:"name"`
 	Person     string           `json:"person"`
+	Ticket     string           `json:"ticket,omitempty"`
 	Harness    api.Harness      `json:"harness,omitempty"`
 	Repo       string           `json:"repo,omitempty"`
 	State      api.SessionState `json:"state"`
@@ -355,7 +356,8 @@ type sessionHeader struct {
 }
 
 func headerOf(s api.Session) sessionHeader {
-	h := sessionHeader{ID: s.ID, Handle: s.SessionHandle, Name: s.SessionName, Person: s.Owner.Person, Harness: s.Harness, Repo: s.Repo, State: s.State,
+	ticket := api.Ticket(s.Attributes)
+	h := sessionHeader{ID: s.ID, Handle: s.SessionHandle, Name: api.Subtitle(s.SessionName, ticket), Person: s.Owner.Person, Ticket: ticket, Harness: s.Harness, Repo: s.Repo, State: s.State,
 		Private: s.Private, StartedAt: s.StartedAt, EndedAt: s.EndedAt}
 	for _, a := range s.Attributes {
 		h.Attributes = append(h.Attributes, a.Name+"="+a.Value)

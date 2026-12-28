@@ -37,6 +37,10 @@ export type EnrolStatus = {
 /** `GET /v1/status`. */
 export type HelperStatus = {
   session_handle?: string
+  /** The session's ticket key; absent without one and from older helpers. */
+  session_ticket?: string
+  /** How long a `/rename` may be, while sessions show what they work on; absent from older helpers. */
+  subtitle_limit?: number
   talking?: number
   waiting?: number
   connected: boolean
@@ -85,6 +89,8 @@ export type Principal = {
   /** What the session works on, else its branch, else a short id; absent from older servers. */
   session_handle?: string
   session_name?: string
+  /** The session's ticket key; absent without one, when only its owner may see it, and from older servers. */
+  ticket?: string
 }
 
 export type Exchange = Message & { room: InboxRoom; peer_id?: string; peer_handle?: string; waiting?: boolean; mentions?: string[] }

@@ -396,7 +396,7 @@ type PrivateOutput struct {
 
 // WorkingOnInput is barcamp_working_on's input.
 type WorkingOnInput struct {
-	Text string `json:"text" jsonschema:"what this session works on, in a few words; empty clears it"`
+	Text string `json:"text" jsonschema:"what this session works on, a noun phrase of 2 to 6 words, at most 40 characters; empty clears it"`
 }
 
 // WorkingOnOutput is barcamp_working_on's structured result.

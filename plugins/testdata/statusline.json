@@ -22,6 +22,27 @@
       "head_color": "brand"
     },
     {
+      "name": "the session's ticket beside its handle",
+      "time_zone": "UTC",
+      "now": 10000,
+      "snapshot": {
+        "reason": "ok",
+        "at": 10000,
+        "status": {
+          "connected": true,
+          "session_handle": "quiet-creek-12",
+          "session_ticket": "PROJ-319",
+          "talking": 3,
+          "waiting": 2,
+          "rooms": [{"id":"r","kind":"repo","key":"acme/api","online":4}],
+          "memory": {"state":"pending","pending_turn":12,"upload_in_seconds":100}
+        }
+      },
+      "line": "▲ barcamp  quiet-creek-12 · PROJ-319  #acme/api  ⇄ 3 talking · 2 waiting  memory ↑ uploads in 1:40",
+      "memory_color": "muted",
+      "head_color": "brand"
+    },
+    {
       "name": "pending turn counts down",
       "time_zone": "UTC",
       "now": 10000,

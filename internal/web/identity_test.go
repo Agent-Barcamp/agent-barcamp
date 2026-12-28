@@ -132,3 +132,17 @@ func TestStyleSheetPalette(t *testing.T) {
 		}
 	}
 }
+
+// A message of a session names its handle, person and ticket as fields of
+// their own.
+func TestMessageShowsTheTicket(t *testing.T) {
+	a := newApp(t, options{})
+	sess, room := a.repoRoom("dev:alice:acme-devs", "a1", "acme/api")
+	a.postAs(aliceDev, api.PostMessageRequest{SessionID: sess.ID, Kind: api.KindNote, RoomID: room.ID, Body: "hi"})
+	alice := a.login("alice", "acme-devs")
+	_, body, _ := alice.get("/rooms/" + room.ID)
+	want := regexp.MustCompile(`>` + sess.SessionHandle + `</a> · <span class="author">[^<]+</span> · ABC-1 · `)
+	if !want.MatchString(body) {
+		t.Errorf("no %s in %s", want, body)
+	}
+}

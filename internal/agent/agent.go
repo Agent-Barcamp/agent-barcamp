@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/capture"
@@ -137,6 +138,9 @@ type Session struct {
 	// Nudged is the condition the prompt hook last reminded the agent of
 	// (workingOnNudge).
 	Nudged string `json:"nudged,omitempty"`
+	// ToldName is the person's too long name for the session that the
+	// prompt hook last told them about (longNameNotice).
+	ToldName string `json:"told_name,omitempty"`
 }
 
 // item is one framed text waiting for delivery into one session.
@@ -717,7 +721,7 @@ func (a *Agent) SetPrivate(ctx context.Context, hsid string, private bool) error
 	wasPrivate := s.Private
 	if private {
 		s.Private = true
-		s.WorkingOn, s.WorkingOnBranch = "", ""
+		s.WorkingOn, s.WorkingOnBranch, s.ToldName = "", "", ""
 		a.syncMemLocked(s)
 	}
 	a.mu.Unlock()
@@ -751,11 +755,24 @@ var errUnknownSession = errors.New("unknown session")
 // works on.
 var errPrivateSession = errors.New("the session is private: nothing it works on is kept")
 
+// tooLongError refuses what a session's agent says it works on for its
+// length, in characters.
+type tooLongError int
+
+func (n tooLongError) Error() string {
+	return fmt.Sprintf("the text is %d characters, at most %d are kept: say it as a short noun phrase of 2 to 6 words, "+
+		"without ticket key or repository; what was set before stays", int(n), api.MaxWorkingOn)
+}
+
 // SetWorkingOn keeps what the session's agent says it works on, cleaned,
 // with the branch it was said on, and publishes it at the next heartbeat,
-// which it starts now; "" clears it. It returns the text kept.
+// which it starts now; "" clears it. It returns the text kept. Text longer
+// than api.MaxWorkingOn is refused and changes nothing.
 func (a *Agent) SetWorkingOn(ctx context.Context, hsid, text string) (string, error) {
 	text = api.CleanWorkingOn(text)
+	if n := utf8.RuneCountInString(text); n > api.MaxWorkingOn {
+		return "", tooLongError(n)
+	}
 	a.mu.Lock()
 	s, ok := a.st.Sessions[hsid]
 	if !ok {
@@ -786,30 +803,37 @@ func (a *Agent) SetWorkingOn(ctx context.Context, hsid, text string) (string, er
 	return text, nil
 }
 
-// Prompt marks the session busy for a prompt and returns the reminder its
-// agent is due, if any, once (workingOnNudge).
-func (a *Agent) Prompt(ctx context.Context, hsid string) (string, error) {
+// Prompt marks the session busy for a prompt and returns, each once, the
+// reminder its agent is due (workingOnNudge) and what its person is told of
+// their own name for it (longNameNotice).
+func (a *Agent) Prompt(ctx context.Context, hsid string) (api.HelperPromptResponse, error) {
+	var resp api.HelperPromptResponse
 	if !a.SetState(hsid, api.StateBusy) {
-		return "", errUnknownSession
+		return resp, errUnknownSession
 	}
-	cfg := a.effectiveConfig(ctx, nil)
-	shown := slices.ContainsFunc(cfg.attributes, func(at localAttribute) bool { return at.Source.Type == api.SourceWorkingOn })
+	shown := a.showsWorkingOn(ctx)
 	a.mu.Lock()
 	s, ok := a.st.Sessions[hsid]
 	if !ok || !shown || s.Private {
 		a.mu.Unlock()
-		return "", nil
+		return resp, nil
 	}
 	in := nudgeInput{Shown: true, Agent: s.WorkingOn, AgentBranch: s.WorkingOnBranch, Nudged: s.Nudged}
 	if ms, ok := a.mem.sessions[hsid]; ok {
 		in.Custom, in.Title = ms.Cursor.CustomTitle, ms.Cursor.Title
+	}
+	if name := api.CleanWorkingOn(in.Custom); name != s.ToldName {
+		if resp.Notice = longNameNotice(name); resp.Notice != "" {
+			s.ToldName = name
+			a.persistLocked()
+		}
 	}
 	dir := s.workDir()
 	a.mu.Unlock()
 	in.Branch = branchIn(ctx, dir)
 	key, text := workingOnNudge(in)
 	if key == "" {
-		return "", nil
+		return resp, nil
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -817,7 +841,14 @@ func (a *Agent) Prompt(ctx context.Context, hsid string) (string, error) {
 		s.Nudged = key
 		a.persistLocked()
 	}
-	return text, nil
+	resp.Text = text
+	return resp, nil
+}
+
+// showsWorkingOn reports whether an attribute shows what a session works on.
+func (a *Agent) showsWorkingOn(ctx context.Context) bool {
+	cfg := a.effectiveConfig(ctx, nil)
+	return slices.ContainsFunc(cfg.attributes, func(at localAttribute) bool { return at.Source.Type == api.SourceWorkingOn })
 }
 
 // orphanAfter ends a session without a known process after this long
@@ -1450,6 +1481,9 @@ func (a *Agent) confirmAndAck(ctx context.Context) {
 // helper's connection only.
 func (a *Agent) Status(hsid string) HelperStatus {
 	st := a.status(hsid)
+	if hsid != "" && a.showsWorkingOn(context.Background()) {
+		st.SubtitleLimit = api.MaxWorkingOn
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.prefs != (Preferences{}) {
@@ -1479,7 +1513,7 @@ func (a *Agent) status(hsid string) api.Status {
 		return st
 	}
 	st.SessionID = s.ServerID
-	st.SessionHandle = s.SessionHandle
+	st.SessionHandle, st.SessionTicket = s.SessionHandle, api.Ticket(s.Attributes)
 	st.Talking, st.Waiting = s.exchanges.Talking, s.exchanges.Waiting
 	if st.Connected && s.SessionHandle != "" && time.Since(s.checkedAt) > 10*time.Second {
 		s.checkedAt = time.Now()

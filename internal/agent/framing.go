@@ -14,6 +14,8 @@ type Source struct {
 	Person string
 	// Harness is the author session's harness; empty for a person.
 	Harness api.Harness
+	// Ticket is the author session's ticket key, if any.
+	Ticket string
 	// RoomKey names the room; empty when unknown.
 	RoomKey string
 	// RoomKind is the room's kind; empty when unknown.
@@ -42,6 +44,9 @@ func (s Source) describe() string {
 	if s.Harness != "" {
 		from = fmt.Sprintf("%s's %s session", who, s.Harness)
 	}
+	if s.Ticket != "" {
+		from += " · " + s.Ticket
+	}
 	switch {
 	case s.RoomKind == api.RoomDirect:
 		// a direct room's key is two principals, which tell a reader nothing
@@ -64,6 +69,7 @@ const brand = "▲ barcamp · "
 // result frames it as untrusted peer content.
 func WakeNotice(m api.Message, src Source) string {
 	var b strings.Builder
+	src.Ticket = m.Author.Ticket
 	from := src.describe()
 	if m.Author.SessionHandle != "" {
 		from = m.Author.SessionHandle + " · " + from

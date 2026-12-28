@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/client"
@@ -242,15 +244,15 @@ func (c *slowCache) get(key string, compute func() string) string {
 // are left out.
 func evaluateAttributes(ctx context.Context, c sessionConfig, in sourceInput, cache *slowCache) []api.Attribute {
 	out := []api.Attribute{}
-	// what the session works on, ticketed once every value is known
-	type workingOn struct{ index, limit int }
-	var ticketed []workingOn
 	for _, a := range c.attributes {
 		transcript := api.TranscriptSource(a.Source.Type)
 		if transcript && in.Private {
 			continue
 		}
 		value := api.OneLine(sourceValue(ctx, c, a, in, cache))
+		if a.Source.Type == api.SourceWorkingOn {
+			value = api.ShortenWorkingOn(value)
+		}
 		if value == "" {
 			continue
 		}
@@ -266,28 +268,21 @@ func evaluateAttributes(ctx context.Context, c sessionConfig, in sourceInput, ca
 		if visibility == "" {
 			visibility = api.VisibleToReaders
 		}
-		if a.Source.Type == api.SourceWorkingOn {
-			ticketed = append(ticketed, workingOn{len(out), limit})
-		}
 		out = append(out, api.Attribute{Name: a.Name, Label: label, Value: api.Cap(value, limit), Visibility: visibility, Transcript: transcript})
-	}
-	if ticket := c.ticket(out); ticket != "" {
-		for _, w := range ticketed {
-			out[w.index].Value = api.Cap(api.WithTicket(ticket, out[w.index].Value), w.limit)
-		}
 	}
 	return out
 }
 
-// ticket returns the session's ticket key: the value of the attribute the
-// first task room rule names, "" without one.
-func (c sessionConfig) ticket(attrs []api.Attribute) string {
-	for _, r := range c.rules {
-		if r.Kind == api.RoomTask {
-			return api.AttributeValue(attrs, r.Attribute)
-		}
+// longNameNotice tells the person that others see only a part of the name
+// they gave the session, "" when it fits. Claude Code's mod refuses a too
+// long /rename; this covers every other way to name a session.
+func longNameNotice(name string) string {
+	n := utf8.RuneCountInString(name)
+	if n <= api.MaxWorkingOn {
+		return ""
 	}
-	return ""
+	return fmt.Sprintf("Agent Barcamp: this session's name is %d characters; other sessions see at most %d of it, %q. "+
+		"/rename it to a short noun phrase to choose the words yourself.", n, api.MaxWorkingOn, api.ShortenWorkingOn(name))
 }
 
 // slugTitle matches what names a session before anything says what it
@@ -322,7 +317,7 @@ func workingOnNudge(in nudgeInput) (key, text string) {
 	switch {
 	case in.Agent == "" && (in.Title == "" || slugTitle.MatchString(in.Title)):
 		key = "unnamed"
-		text = "Agent Barcamp: other sessions know this one by what it works on. Say so in a few words with barcamp_working_on."
+		text = "Agent Barcamp: other sessions know this one by what it works on. Say so in 2 to 6 words with barcamp_working_on."
 	case in.Agent != "" && in.Branch != in.AgentBranch:
 		key = "branch:" + in.Branch
 		text = "Agent Barcamp: the branch is now " + api.Cap(api.OneLine(in.Branch), 100) +
@@ -586,6 +581,12 @@ func (a *Agent) describe(ctx context.Context, c *client.Client, hsid, cwd string
 	}
 	redactor := a.mem.redactor
 	a.mu.Unlock()
+	if redactor != nil {
+		// before they are shortened: a cut secret would pass the redactor
+		t := &in.Titles
+		redacted, _ := redactor.Redact([]string{t.Custom, t.Agent, t.Generated})
+		t.Custom, t.Agent, t.Generated = redacted[0], redacted[1], redacted[2]
+	}
 	attrs := evaluateAttributes(ctx, cfg, in, cache)
 	if redactor == nil {
 		// without the redactor nothing derived from the transcript leaves

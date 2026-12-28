@@ -80,11 +80,13 @@ The helper reads at most 4 KiB of a command's output. It computes attributes whe
 A session is known by its `working_on` attribute (people and the tools name it so, else by its branch, else by the start of its id). Its value is the first of:
 
 1. the title the person gave the session (in Claude Code with `/rename`);
-2. what the session's agent said it works on with the `barcamp_working_on` tool: one line, control characters removed, at most 80 characters; an empty text clears it;
+2. what the session's agent said it works on with the `barcamp_working_on` tool: one line, control characters removed; longer than 40 characters is refused, and what was set before stays; an empty text clears it;
 3. the title the harness generated;
 4. the first line of the latest prompt.
 
-When a room rule of kind `task` names an attribute with a value, that ticket key goes in front (`PROJ-801 · Kafka client CA rotation`) unless the text already holds it; the result is still cut to `max_length`.
+The value is at most 40 characters: a longer title or prompt is cut at a word boundary, a single longer word hard. The ticket key is not part of it. An attribute named `ticket` that readers may see is shown as its own field beside the session's handle and owner (`quiet-heron · Lee · PROJ-319`). Values that helpers stored before this, up to 80 characters with the ticket in front, are shown without the ticket and cut the same way.
+
+The title from `/rename` has the same limit. In Claude Code, the plugin refuses a longer `/rename` while an attribute uses the `working_on` source. A name set another way, such as with `claude --name` or before the plugin checked it, is cut like the other fallbacks, and the person is told once, at a prompt.
 
 The agent's text exists because generated titles are made early and never follow the work, and a new session has only a placeholder such as `weathering-fox` or an id prefix. The `UserPromptSubmit` hook therefore reminds the agent once, in one line, while the session has neither the person's nor the agent's name and its generated title is missing or such a placeholder, and once more when the branch changed since the agent set its text. It reminds only where an attribute uses the `working_on` source, never for a private session, and never against the person's own title. The helper keeps the text per session, never for a private session (making a session private clears it), and hides it while a turn is held, like the titles.
 

@@ -68,12 +68,12 @@ func Cap(s string, n int) string {
 	return string([]rune(s)[:n])
 }
 
-// MaxWorkingOn caps what an agent says its session works on, in characters.
-const MaxWorkingOn = 80
+// MaxWorkingOn caps what a session works on, its subtitle, in characters.
+const MaxWorkingOn = 40
 
 // CleanWorkingOn makes what an agent says its session works on one
-// printable line of at most MaxWorkingOn characters: control and format
-// characters become spaces, and "" clears it.
+// printable line: control and format characters become spaces, and ""
+// clears it. It cuts nothing; longer than MaxWorkingOn is refused.
 func CleanWorkingOn(s string) string {
 	s = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
@@ -81,16 +81,32 @@ func CleanWorkingOn(s string) string {
 		}
 		return r
 	}, s)
-	return strings.TrimSpace(Cap(OneLine(s), MaxWorkingOn))
+	return OneLine(s)
 }
 
-// WithTicket puts a ticket key in front of what a session works on, unless
-// the text names it already; either empty leaves the text as it is.
-func WithTicket(ticket, text string) string {
-	if ticket == "" || text == "" || strings.Contains(text, ticket) {
-		return text
+// ShortenWorkingOn cuts a name nobody wrote for this, or that is already
+// stored, to MaxWorkingOn characters at a word boundary; a single longer
+// word is cut hard.
+func ShortenWorkingOn(s string) string {
+	r := []rune(s)
+	if len(r) <= MaxWorkingOn {
+		return s
 	}
-	return ticket + " · " + text
+	cut := string(r[:MaxWorkingOn])
+	if i := strings.LastIndexByte(cut, ' '); i > 0 && r[MaxWorkingOn] != ' ' {
+		cut = cut[:i]
+	}
+	return strings.TrimRight(cut, " ")
+}
+
+// Subtitle makes a session's name fit beside its handle and ticket: helpers
+// before the ticket had its own field put it in front of up to 80
+// characters.
+func Subtitle(name, ticket string) string {
+	if ticket != "" {
+		name = strings.TrimPrefix(name, ticket+" · ")
+	}
+	return ShortenWorkingOn(name)
 }
 
 // OneLine trims s and joins its lines with single spaces.
@@ -161,14 +177,25 @@ func AttributeValue(attrs []Attribute, name string) string {
 	return ""
 }
 
+// MaxTicket caps the ticket key shown beside a session, in characters.
+const MaxTicket = 40
+
+// Ticket returns a session's ticket key, its ticket attribute, as one line
+// of at most MaxTicket characters; "" without one. Pass only the attributes
+// the reader may see: it is shown beside the session's handle.
+func Ticket(attrs []Attribute) string {
+	return Cap(OneLine(AttributeValue(attrs, "ticket")), MaxTicket)
+}
+
 // SessionName names a session for people: what it is working on (the
-// working_on attribute), else its branch, else the start of its id. It is
-// "" without a session.
+// working_on attribute, as Subtitle), else its branch, else the start of
+// its id. It is "" without a session.
 func SessionName(attrs []Attribute, id string) string {
-	for _, name := range []string{"working_on", "branch"} {
-		if v := AttributeValue(attrs, name); v != "" {
-			return v
-		}
+	if v := AttributeValue(attrs, "working_on"); v != "" {
+		return Subtitle(v, Ticket(attrs))
+	}
+	if v := AttributeValue(attrs, "branch"); v != "" {
+		return v
 	}
 	return Cap(id, 8)
 }
@@ -232,8 +259,8 @@ const (
 	SourceWorkstation SourceType = "workstation"
 	// SourceWorkingOn is the title the person gave the session, else what its
 	// agent says it works on (barcamp_working_on), else the harness's generated
-	// title, else the first line of the latest prompt, with the ticket of the
-	// task room rule in front; transcript-derived.
+	// title, else the first line of the latest prompt, at most MaxWorkingOn
+	// characters; transcript-derived.
 	SourceWorkingOn SourceType = "working_on"
 	// SourceRecentPaths lists the files edited in the last Turns turns;
 	// transcript-derived.

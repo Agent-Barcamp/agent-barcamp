@@ -45,16 +45,18 @@ type HelperWorkingOnRequest struct {
 }
 
 // HelperWorkingOnResponse is the text the helper kept, cleaned
-// (CleanWorkingOn); "" when it was cleared.
+// (CleanWorkingOn); "" when it was cleared. Text longer than MaxWorkingOn
+// answers 400 too_long and keeps what was set before.
 type HelperWorkingOnResponse struct {
 	Text string `json:"text"`
 }
 
 // HelperPromptResponse answers a prompt hook
 // (POST /v1/sessions/{harness_session_id}/prompt): one line of context for
-// the agent, or "" for none.
+// the agent and one the harness shows the person, or "" for none.
 type HelperPromptResponse struct {
-	Text string `json:"text,omitempty"`
+	Text   string `json:"text,omitempty"`
+	Notice string `json:"notice,omitempty"`
 }
 
 // Turn boundary events a hook reports.
@@ -145,7 +147,12 @@ type EnrolStatus struct {
 // Status is what the Claude Code mod and the Codex statusline provider show
 // (GET /v1/status).
 type Status struct {
-	SessionHandle string       `json:"session_handle,omitempty"`
+	SessionHandle string `json:"session_handle,omitempty"`
+	// SessionTicket is the session's ticket key (Ticket).
+	SessionTicket string `json:"session_ticket,omitempty"`
+	// SubtitleLimit is MaxWorkingOn when an attribute shows what the session
+	// works on, so that the Claude Code mod refuses a longer /rename.
+	SubtitleLimit int          `json:"subtitle_limit,omitempty"`
 	Talking       int          `json:"talking"`
 	Waiting       int          `json:"waiting"`
 	Connected     bool         `json:"connected"`
