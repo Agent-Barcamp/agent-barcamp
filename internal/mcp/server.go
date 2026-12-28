@@ -14,7 +14,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -50,9 +49,7 @@ type Options struct {
 }
 
 type server struct {
-	o       Options
-	mu      sync.Mutex
-	session *api.HelperSession
+	o Options
 }
 
 // Enums of the tool inputs.
@@ -208,7 +205,7 @@ func Run(ctx context.Context, version string) error {
 	return NewServer(Options{Helper: local, Version: version}).Run(ctx, &mcp.StdioTransport{})
 }
 
-var errNoSession = errors.New("this MCP server cannot tell which session it serves: the session has not registered with the Agent Barcamp helper (is the plugin's SessionStart hook installed?)")
+var errNoSession = errors.New("this MCP server cannot tell which session it serves: the session has not registered with the Agent Barcamp helper yet; try again shortly (if this stays, is the plugin's SessionStart hook installed?)")
 
 // offAware turns the helper's 503 barcamp_off into an answer that says how
 // the person turns Agent Barcamp back on.
@@ -226,14 +223,9 @@ func (h offAware) Do(ctx context.Context, method, path string, body, out any) er
 var errBarcampOff = errors.New("the person switched Agent Barcamp off on this workstation or for their account, so its tools do nothing. " +
 	"Only the person turns it back on: /barcamp on in Claude Code, agent-barcamp on in a terminal for Codex")
 
-// self resolves the calling session once.
+// self resolves the calling session, anew each time: this server outlives
+// /resume and /clear, which change the session its process runs.
 func (s *server) self(ctx context.Context) (api.HelperSession, error) {
-	s.mu.Lock()
-	if s.session != nil && s.session.SessionID != "" {
-		defer s.mu.Unlock()
-		return *s.session, nil
-	}
-	s.mu.Unlock()
 	q := url.Values{}
 	if id := s.o.Getenv("CODEX_THREAD_ID"); id != "" {
 		q.Set("harness_session_id", id)
@@ -256,11 +248,6 @@ func (s *server) self(ctx context.Context) (api.HelperSession, error) {
 	}
 	if hs.SessionID == "" {
 		return hs, errors.New("this session is not registered with the server yet; try again shortly")
-	}
-	if !hs.Ambiguous {
-		s.mu.Lock()
-		s.session = &hs
-		s.mu.Unlock()
 	}
 	return hs, nil
 }

@@ -94,16 +94,15 @@ export async function setDismissed($: StateDollar, value: DismissedItem | null):
 
 export type Binding = { helper: Helper; harnessSessionId: string }
 
-let binding: Promise<Binding> | undefined
+let client: Promise<Helper> | undefined
 
 /**
- * The helper client for this session's socket and the harness session id the
- * helper knows the session by. Worked out once per module load.
+ * The helper client for this session's socket, worked out once per module
+ * load, and the harness session id the helper knows the session by, read at
+ * each call: /resume and /clear change it under a loaded module.
  */
-export function bind($: EngineInterface): Promise<Binding> {
-  binding ??= (async () => {
-    const [socket, harnessSessionId] = await Promise.all([socketPath($), $.session.id()])
-    return { helper: helper($, socket), harnessSessionId }
-  })()
-  return binding
+export async function bind($: EngineInterface): Promise<Binding> {
+  client ??= socketPath($).then(socket => helper($, socket))
+  const [known, harnessSessionId] = await Promise.all([client, $.session.id()])
+  return { helper: known, harnessSessionId }
 }

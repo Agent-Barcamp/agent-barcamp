@@ -529,3 +529,22 @@ func TestSessionToolWithoutTranscript(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+// The MCP server outlives /resume and /clear: every call acts as the session
+// its process runs then.
+func TestToolsFollowTheProcessToItsNewSession(t *testing.T) {
+	answers := auditAnswers()
+	h, callTool := stubTools(t, answers)
+	note := map[string]any{"subject": "gist", "kind": "note", "room": "platform", "body": "x"}
+	for _, id := range []string{sessID, otherID} {
+		answers["/v1/sessions/resolve?pids="] = api.HelperSession{SessionID: id, HarnessSessionID: "h-" + id}
+		must(t, callTool, "barcamp_post", note)
+		if got := h.bodies["POST /v1/messages"].(api.PostMessageRequest).SessionID; got != id {
+			t.Fatalf("posted as %s, the process runs %s", got, id)
+		}
+	}
+	delete(answers, "/v1/sessions/resolve?pids=")
+	if text, isErr := callTool("barcamp_post", note); !isErr || !strings.Contains(text, "try again shortly") {
+		t.Fatalf("between two sessions: %q", text)
+	}
+}

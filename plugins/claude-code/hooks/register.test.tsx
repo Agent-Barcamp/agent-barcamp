@@ -35,11 +35,11 @@ function world(
   on: On,
   routes: Route[] | null,
   answers: string[] = [],
-  options: { fills?: boolean; draft?: string; paneOpen?: boolean; delay?: number | (() => Promise<void>) } = {},
+  options: { fills?: boolean; draft?: string; paneOpen?: boolean; delay?: number | (() => Promise<void>); sessionId?: () => string } = {},
 ) {
   const clock = mock.clock(on, { now: Date.parse('2026-12-10T14:00:00Z') })
   mock.env(on, { AGENT_BARCAMP_SOCKET: SOCKET, HOME: '/home/someone' })
-  on('session.id', () => ({ value: 'harness-1' }))
+  on('session.id', () => ({ value: options.sessionId?.() ?? 'harness-1' }))
   on('session.machine', () => ({
     value: { sysname: 'Linux', release: '6.8', machine: 'x86_64', packageManagers: [], runtimes: [] },
   }))
@@ -744,6 +744,31 @@ test('the session in which the person signs in registers with the helper, and jo
     harness_session_id: 'harness-1',
     transcript_path: '/home/someone/.claude/projects/w/harness-1.jsonl',
     cwd: '/work/api',
+  })
+})
+
+test('after /resume or /clear the mod asks about, and registers, the session that runs now', async ($, on) => {
+  const enrolled: HelperStatus = { connected: true, rooms: [], online: 0, memory: { state: 'off' }, enrolment: { state: 'enrolled' } }
+  const routes: Route[] = [
+    { method: 'GET', path: '/v1/status', body: enrolled },
+    { method: 'GET', path: '/v1/sessions/resolve', status: 404, body: { code: 'not_found', message: 'no session' } },
+    { method: 'POST', path: '/v1/sessions', status: 202, body: {} },
+  ]
+  let id = 'harness-1'
+  const { requests, clock } = world(on, routes, [], { sessionId: () => id })
+  on('session.cwd', () => ({ value: '/work/api' }))
+  on('session.info', () => ({ value: { transcriptPath: `/home/someone/.claude/projects/w/${id}.jsonl` } }))
+
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  id = 'harness-2'
+  await clock.advance(31_000)
+
+  expect(requests.filter(one => one.path.startsWith('/v1/status')).at(-1)?.path).toBe('/v1/status?harness_session_id=harness-2')
+  const registered = requests.filter(one => one.method === 'POST' && one.path === '/v1/sessions')
+  expect(JSON.parse(registered.at(-1)?.body ?? '{}')).toMatchObject({
+    harness_session_id: 'harness-2',
+    transcript_path: '/home/someone/.claude/projects/w/harness-2.jsonl',
   })
 })
 

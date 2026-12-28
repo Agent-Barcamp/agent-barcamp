@@ -38,12 +38,14 @@ func (a *Agent) Handler() http.Handler {
 			writeError(w, 400, "bad_request", err.Error())
 			return
 		}
-		resp, err := a.RegisterSession(r.Context(), req)
+		resp, err := a.RegisterSession(r.Context(), req, strings.HasPrefix(r.UserAgent(), hookAgent))
 		switch {
 		case errors.Is(err, errBarcampOff):
 			writeError(w, 503, "barcamp_off", err.Error())
 		case errors.Is(err, errNotEnrolled):
 			writeError(w, 503, "not_enrolled", err.Error())
+		case errors.Is(err, errStaleSession):
+			writeError(w, 409, "session_ended", err.Error())
 		case errors.Is(err, errNotRegistered):
 			// kept locally; the heartbeat registers it once the server answers
 			writeJSON(w, 202, resp)

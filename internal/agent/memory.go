@@ -150,6 +150,11 @@ func (a *Agent) loadMemoryLocked() {
 				t.State = api.TurnPending // the helper stopped mid-upload
 			}
 		}
+		// an earlier helper may have saved another session's transcript for
+		// one without a process: it is not this session's to upload
+		if s := a.st.Sessions[ms.HSID]; (s == nil || s.PID == 0) && foreignTranscript(ms.Harness, ms.HSID, ms.Transcript) {
+			ms.Transcript, ms.Dirty = "", false
+		}
 		if ms.Transcript != "" && !ms.Dirty {
 			ms.Dirty, ms.DirtyAt = true, time.Time{}
 			s, live := a.st.Sessions[ms.HSID]
@@ -196,6 +201,9 @@ func (a *Agent) memForLocked(s *Session) *memSession {
 }
 
 func (a *Agent) transcriptOf(s *Session) string {
+	if s.PID == 0 && foreignTranscript(s.Harness, s.HarnessSessionID, s.TranscriptPath) {
+		return ""
+	}
 	if s.TranscriptPath != "" {
 		return s.TranscriptPath
 	}
