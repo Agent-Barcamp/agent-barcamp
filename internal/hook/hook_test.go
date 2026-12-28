@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -297,4 +300,85 @@ func TestStartContextNamesRecentWarnings(t *testing.T) {
 			t.Errorf("repeats the warning's text %q:\n%s", body, got)
 		}
 	}
+}
+
+// Before an edit or a push the hook hands the agent what the helper tells,
+// as context only: it never decides the permission, and leaves every other
+// command alone.
+func TestPreToolUse(t *testing.T) {
+	var got []api.HelperTouchRequest
+	paths := startStub(t, func(req api.HelperTouchRequest) string {
+		got = append(got, req)
+		return "claimed"
+	})
+	for _, c := range []struct {
+		harness, tool string
+		input         map[string]any
+		want          *api.HelperTouchRequest
+	}{
+		{"claude-code", "Edit", map[string]any{"file_path": "/w/a.go"}, &api.HelperTouchRequest{Cwd: "/w", Paths: []string{"/w/a.go"}}},
+		{"claude-code", "NotebookEdit", map[string]any{"notebook_path": "/w/a.ipynb"}, &api.HelperTouchRequest{Cwd: "/w", Paths: []string{"/w/a.ipynb"}}},
+		{"codex", "apply_patch", map[string]any{"command": "*** Begin Patch\n*** Update File: b.go\n*** End Patch"}, &api.HelperTouchRequest{Cwd: "/w", Paths: []string{"b.go"}}},
+		{"claude-code", "Bash", map[string]any{"command": "go test ./... && git push -u origin x"}, &api.HelperTouchRequest{Cwd: "/w", Publish: true}},
+		{"codex", "Bash", map[string]any{"command": "git -C /other push"}, &api.HelperTouchRequest{Cwd: "/other", Publish: true}},
+		{"claude-code", "Bash", map[string]any{"command": "gh pr merge 3 --squash"}, &api.HelperTouchRequest{Cwd: "/w", Publish: true}},
+		{"claude-code", "Bash", map[string]any{"command": "glab mr merge !4"}, &api.HelperTouchRequest{Cwd: "/w", Publish: true}},
+		{"claude-code", "Bash", map[string]any{"command": "git log --grep push"}, nil},
+		{"claude-code", "Read", map[string]any{"file_path": "/w/a.go"}, nil},
+	} {
+		got = nil
+		out := run(t, paths, c.harness, "PreToolUse", map[string]any{"session_id": "s-1", "cwd": "/w", "tool_name": c.tool, "tool_input": c.input}, nil)
+		if c.want == nil {
+			if got != nil || out != "" {
+				t.Errorf("%s %v: asked %+v, said %q", c.tool, c.input, got, out)
+			}
+			continue
+		}
+		if len(got) != 1 || !reflect.DeepEqual(got[0], *c.want) {
+			t.Errorf("%s %v: asked %+v", c.tool, c.input, got)
+		}
+		if want := `{"hookSpecificOutput":{"additionalContext":"claimed","hookEventName":"PreToolUse"}}`; strings.TrimSpace(out) != want {
+			t.Errorf("%s: %q", c.tool, out)
+		}
+	}
+}
+
+// A helper that does not answer does not hold the call.
+func TestPreToolUseWithoutHelper(t *testing.T) {
+	paths := agent.Paths{Socket: filepath.Join(t.TempDir(), "none.sock")}
+	paths.Config = t.TempDir()
+	start := time.Now()
+	var out strings.Builder
+	err := Run(context.Background(), "claude-code", "PreToolUse", Options{Paths: paths, Stdout: &out, Exe: "/bin/false",
+		Stdin: strings.NewReader(`{"session_id":"s","tool_name":"Edit","tool_input":{"file_path":"/a"}}`)})
+	if err != nil || out.Len() != 0 || time.Since(start) > 200*time.Millisecond {
+		t.Fatalf("%v %q %v", err, out.String(), time.Since(start))
+	}
+}
+
+// startStub serves the helper's touch endpoint.
+func startStub(t *testing.T, touch func(api.HelperTouchRequest) string) agent.Paths {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "bch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	paths := agent.Paths{Socket: filepath.Join(dir, "a.sock"), State: dir, Config: dir}
+	l, err := net.Listen("unix", paths.Socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/sessions/{hsid}/touch", func(w http.ResponseWriter, r *http.Request) {
+		var req api.HelperTouchRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+		}
+		_ = json.NewEncoder(w).Encode(api.HelperTouchResponse{Text: touch(req)})
+	})
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(l) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	return paths
 }

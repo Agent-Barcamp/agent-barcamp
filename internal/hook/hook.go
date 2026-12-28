@@ -11,11 +11,15 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/agent"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/capture"
 )
 
 // Options configures Run; zero values take the process's own.
@@ -43,6 +47,7 @@ const (
 	eventPostToolUse      = "posttooluse"
 	eventUserPromptSubmit = "userpromptsubmit"
 	eventPreCompact       = "precompact"
+	eventPreToolUse       = "pretooluse"
 )
 
 func normalise(event string) string {
@@ -57,6 +62,9 @@ func budget(event string) time.Duration {
 		return 800 * time.Millisecond
 	case eventSessionStart:
 		return 4 * time.Second
+	case eventPreToolUse:
+		// a tool call waits for it
+		return 700 * time.Millisecond
 	}
 	return 2 * time.Second
 }
@@ -69,6 +77,47 @@ type payload struct {
 	Cwd            string `json:"cwd"`
 	Source         string `json:"source"`
 	Reason         string `json:"reason"`
+	// the tool call of PreToolUse; the command of Codex's apply_patch is
+	// the patch
+	ToolName  string `json:"tool_name"`
+	ToolInput struct {
+		FilePath     string `json:"file_path"`
+		NotebookPath string `json:"notebook_path"`
+		Command      any    `json:"command"`
+	} `json:"tool_input"`
+}
+
+// publishCommand finds the commands that publish work: a push or a merge. It
+// only looks for the words, so that a command that merely quotes one costs a
+// question to the server and no more.
+var publishCommand = regexp.MustCompile(`\bgit(?:\s+-C\s+(\S+))?\s+push\b|\bgh\s+pr\s+merge\b|\bglab\s+mr\s+merge\b`)
+
+// touched is what a tool call is about to change, and false when it is
+// nothing to report.
+func (in payload) touched() (api.HelperTouchRequest, bool) {
+	req := api.HelperTouchRequest{Cwd: in.Cwd}
+	command, _ := in.ToolInput.Command.(string)
+	switch in.ToolName {
+	case "Edit", "Write", "MultiEdit":
+		req.Paths = []string{in.ToolInput.FilePath}
+	case "NotebookEdit":
+		req.Paths = []string{in.ToolInput.NotebookPath}
+	case "apply_patch":
+		req.Paths = capture.PatchPaths(command)
+	case "Bash":
+		m := publishCommand.FindStringSubmatch(command)
+		if m == nil {
+			return req, false
+		}
+		if dir := strings.Trim(m[1], `"'`); filepath.IsAbs(dir) {
+			req.Cwd = dir
+		} else if dir != "" {
+			req.Cwd = filepath.Join(in.Cwd, dir)
+		}
+		req.Publish = true
+	}
+	req.Paths = slices.DeleteFunc(req.Paths, func(p string) bool { return p == "" })
+	return req, req.Publish || len(req.Paths) > 0
 }
 
 // Run handles one hook. A hook never fails the harness: errors are for the
@@ -123,14 +172,23 @@ func Run(ctx context.Context, harness, event string, o Options) error {
 		}
 		return ignoreUnknown(err)
 	}
+	var touch api.HelperTouchRequest
 	switch event {
 	case eventSessionStart, eventStop, eventPostToolUse, eventUserPromptSubmit, eventPreCompact:
+	case eventPreToolUse:
+		var ok bool
+		if touch, ok = in.touched(); !ok {
+			return nil
+		}
 	default:
 		return nil
 	}
 	if agent.LocalOptOut(o.Paths.Config).Off {
 		// switched off on this workstation: no helper, no reminder, no rooms
 		return nil
+	}
+	if event == eventPreToolUse {
+		return preToolUse(ctx, agent.Dial(o.Paths.Socket), in.SessionID, touch, o)
 	}
 	local, err := agent.EnsureRunning(ctx, o.Paths, o.Exe, o.StartWait)
 	if err != nil {
@@ -186,6 +244,19 @@ func Run(ctx context.Context, harness, event string, o Options) error {
 		}
 	}
 	return nil
+}
+
+// preToolUse adds what others claim or pinned to the agent's context. It
+// never decides whether the call may run, never starts a helper and never
+// fails: without an answer in time the call just runs.
+func preToolUse(ctx context.Context, local *agent.Local, sessionID string, req api.HelperTouchRequest, o Options) error {
+	var resp api.HelperTouchResponse
+	err := local.Do(ctx, http.MethodPost, "/v1/sessions/"+sessionID+"/touch", req, &resp)
+	if err != nil || resp.Text == "" {
+		return nil // no helper, an older one, or one that is slow
+	}
+	return writeJSON(o.Stdout, map[string]any{"hookSpecificOutput": map[string]string{
+		"hookEventName": "PreToolUse", "additionalContext": resp.Text}})
 }
 
 // ignoreUnknown treats "unknown session" as nothing to do: a session the

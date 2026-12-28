@@ -140,14 +140,14 @@ func codexEntry(r codexRecord, cur *Cursor, o Options) (e Entry) {
 					Input string `json:"input"`
 				}
 				if json.Unmarshal([]byte(p.Arguments), &args) == nil {
-					e.Paths = patchPaths(args.Input)
+					e.Paths = PatchPaths(args.Input)
 				}
 			}
 			e.Touched = append(slices.Clone(e.Paths), commandDirs(p.Arguments)...)
 		case "custom_tool_call":
 			e.Role, e.Content = "assistant", "Tool call "+p.Name+": "+truncate(p.Input, limit)
 			if p.Name == "apply_patch" {
-				e.Paths = patchPaths(p.Input)
+				e.Paths = PatchPaths(p.Input)
 			}
 			e.Touched = append(slices.Clone(e.Paths), commandDirs(p.Input)...)
 		case "local_shell_call":
@@ -174,8 +174,8 @@ func codexEntry(r codexRecord, cur *Cursor, o Options) (e Entry) {
 // patchFile matches the file headers of Codex's apply_patch format.
 var patchFile = regexp.MustCompile(`(?m)^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$`)
 
-// patchPaths returns the files an apply_patch input changes.
-func patchPaths(patch string) []string {
+// PatchPaths returns the files an apply_patch input changes.
+func PatchPaths(patch string) []string {
 	var out []string
 	for _, m := range patchFile.FindAllStringSubmatch(patch, -1) {
 		out = append(out, m[1])

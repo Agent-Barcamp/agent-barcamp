@@ -115,6 +115,19 @@ func (a *Agent) Handler() http.Handler {
 		writeJSON(w, 200, resp)
 		return true
 	}))
+	mux.HandleFunc("POST /v1/sessions/{hsid}/touch", session(func(w http.ResponseWriter, r *http.Request, hsid string) bool {
+		var req api.HelperTouchRequest
+		if err := readJSON(r, &req); err != nil {
+			writeError(w, 400, "bad_request", err.Error())
+			return true
+		}
+		resp, err := a.Touch(r.Context(), hsid, req)
+		if errors.Is(err, errUnknownSession) {
+			return false
+		}
+		writeJSON(w, 200, resp)
+		return true
+	}))
 	mux.HandleFunc("POST /v1/sessions/{hsid}/working-on", session(func(w http.ResponseWriter, r *http.Request, hsid string) bool {
 		var req api.HelperWorkingOnRequest
 		if err := readJSON(r, &req); err != nil {

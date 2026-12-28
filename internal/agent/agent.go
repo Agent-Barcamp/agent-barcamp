@@ -229,6 +229,8 @@ type Agent struct {
 	slow map[string]*slowCache
 	// repos finds the repositories of the paths transcripts name.
 	repos repoResolver
+	// touches remembers what sessions reported before tool calls.
+	touches touchState
 }
 
 // New returns a helper for cfg.
@@ -644,6 +646,7 @@ func (a *Agent) EndSession(hsid string) bool {
 	// the end only queues: the capture loop reads what is left
 	a.endMemLocked(s)
 	delete(a.st.Sessions, hsid)
+	a.touches.forget(hsid)
 	a.st.Queue = filterItems(a.st.Queue, func(it *item) bool { return it.HSID != hsid })
 	a.lastActive = time.Now()
 	a.persistLocked()
@@ -820,6 +823,7 @@ func (a *Agent) Prompt(ctx context.Context, hsid string) (api.HelperPromptRespon
 	if !a.SetState(hsid, api.StateBusy) {
 		return resp, errUnknownSession
 	}
+	resp.Text = a.takeUntold(hsid)
 	shown := a.showsWorkingOn(ctx)
 	a.mu.Lock()
 	s, ok := a.st.Sessions[hsid]
@@ -850,7 +854,7 @@ func (a *Agent) Prompt(ctx context.Context, hsid string) (api.HelperPromptRespon
 		s.Nudged = key
 		a.persistLocked()
 	}
-	resp.Text = text
+	resp.Text = strings.TrimSpace(resp.Text + "\n" + text)
 	return resp, nil
 }
 

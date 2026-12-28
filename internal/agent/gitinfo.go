@@ -119,37 +119,66 @@ func (c *repoResolver) lookup(m map[string]cachedAnswer, key string, fill func()
 // more) counts as its nearest existing parent directory. Paths from the
 // home directory (~/) are expanded.
 func (c *repoResolver) resolve(ctx context.Context, settings repositorySettings, paths []string) []string {
-	c.mu.Lock()
-	if c.tops == nil || c.settings != settings {
-		c.settings, c.tops, c.repos = settings, map[string]cachedAnswer{}, map[string]cachedAnswer{}
-	}
-	tops, repos := c.tops, c.repos
-	c.mu.Unlock()
 	out := []string{}
 	for _, p := range paths {
-		dir := existingDir(p)
-		if dir == "" {
-			continue
-		}
-		top := c.lookup(tops, dir, func() string {
-			gctx, cancel := context.WithTimeout(ctx, gitTimeout)
-			defer cancel()
-			return git(gctx, dir, "rev-parse", "--show-toplevel")
-		})
-		if top == "" {
-			continue
-		}
-		repo := c.lookup(repos, top, func() string {
-			gctx, cancel := context.WithTimeout(ctx, gitTimeout)
-			defer cancel()
-			return repoOf(gctx, top, settings)
-		})
+		_, repo := c.workTree(ctx, settings, existingDir(p))
 		if repo != "" && !slices.Contains(out, repo) {
 			out = append(out, repo)
 		}
 	}
 	slices.Sort(out)
 	return out
+}
+
+// workTree returns the top of the working tree of an existing directory and
+// its repository; "" for what is in none.
+func (c *repoResolver) workTree(ctx context.Context, settings repositorySettings, dir string) (top, repo string) {
+	if dir == "" {
+		return "", ""
+	}
+	c.mu.Lock()
+	if c.tops == nil || c.settings != settings {
+		c.settings, c.tops, c.repos = settings, map[string]cachedAnswer{}, map[string]cachedAnswer{}
+	}
+	tops, repos := c.tops, c.repos
+	c.mu.Unlock()
+	top = c.lookup(tops, dir, func() string {
+		gctx, cancel := context.WithTimeout(ctx, gitTimeout)
+		defer cancel()
+		return git(gctx, dir, "rev-parse", "--show-toplevel")
+	})
+	if top == "" {
+		return "", ""
+	}
+	return top, c.lookup(repos, top, func() string {
+		gctx, cancel := context.WithTimeout(ctx, gitTimeout)
+		defer cancel()
+		return repoOf(gctx, top, settings)
+	})
+}
+
+// locate returns the repository of an absolute file path, the top of its
+// working tree and the path below it; all "" outside a repository.
+func (c *repoResolver) locate(ctx context.Context, settings repositorySettings, path string) (repo, top, rel string) {
+	dir := existingDir(path)
+	top, repo = c.workTree(ctx, settings, dir)
+	if repo == "" {
+		return "", "", ""
+	}
+	// git names the top with its links resolved
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", "", ""
+	}
+	below, err := filepath.Rel(dir, filepath.Clean(path))
+	if err != nil {
+		return "", "", ""
+	}
+	in := relativePaths(top, []string{filepath.Join(real, below)})
+	if len(in) == 0 || in[0] == "." {
+		return repo, top, ""
+	}
+	return repo, top, in[0]
 }
 
 // existingDir returns the directory a path names, or the nearest existing
