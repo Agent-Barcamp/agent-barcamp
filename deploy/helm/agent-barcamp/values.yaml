@@ -32,6 +32,9 @@ config:
   adminsGroup: ""
   generalRoom: general
   roomLimit: 10
+  # Comma-separated scope kinds of responsibilities; empty takes all.
+  scopeKinds: ""
+  responsibilityMaxTerm: 30d
   taskIdleClose: 14d
   taskRetention: 30d
   repoRetention: 90d
