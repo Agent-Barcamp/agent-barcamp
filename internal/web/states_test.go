@@ -48,7 +48,7 @@ func TestSessionStatePages(t *testing.T) {
 	if body := page("/sessions/" + stopped.ID); !strings.Contains(body, "· stopped <time") || strings.Contains(body, " ended") {
 		t.Error("the session page does not say stopped")
 	}
-	if body := page("/?scope=all"); !strings.Contains(body, "of alice stopped") {
+	if body := page("/?scope=all"); !strings.Contains(body, "of alice") || !strings.Contains(body, " stopped</span>") {
 		t.Error("the feed does not say stopped")
 	}
 	// only sessions heard from lately sit around the fire
