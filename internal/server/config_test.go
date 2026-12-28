@@ -50,6 +50,20 @@ func TestParseFlagsWithEnvFallback(t *testing.T) {
 	}
 }
 
+// A term shorter than it takes to count a session as silent would stop
+// sessions that are only away for a moment.
+func TestSessionSilentEndHasAFloor(t *testing.T) {
+	cfg := testConfig()
+	cfg.DatabaseURL = "postgres://x"
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	cfg.SessionSilentEnd = time.Minute
+	if err := cfg.Validate(); err == nil {
+		t.Error("a term of a minute accepted")
+	}
+}
+
 func TestDaysString(t *testing.T) {
 	d := 14 * 24 * time.Hour
 	if s := (days{&d}).String(); s != "14d" {

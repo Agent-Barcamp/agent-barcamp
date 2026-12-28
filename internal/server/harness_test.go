@@ -49,6 +49,7 @@ func testConfig() Config {
 		AdminsGroup:         "admins",
 		GeneralRoom:         "general",
 		RoomLimit:           3,
+		SessionSilentEnd:    24 * time.Hour,
 		TaskIdleClose:       14 * 24 * time.Hour,
 		TaskRetention:       30 * 24 * time.Hour,
 		RepoRetention:       90 * 24 * time.Hour,

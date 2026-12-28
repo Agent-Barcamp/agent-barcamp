@@ -66,6 +66,8 @@ type Config struct {
 	ScopeKinds            string
 	ResponsibilityMaxTerm time.Duration
 
+	// SessionSilentEnd ends a session not heard from for this long.
+	SessionSilentEnd   time.Duration
 	TaskIdleClose      time.Duration
 	TaskRetention      time.Duration
 	RepoRetention      time.Duration
@@ -195,12 +197,14 @@ func NewFlagSet(cfg *Config) *flag.FlagSet {
 	cfg.ResponsibilityMaxTerm = defaultMaxTerm
 	fs.Var(days{&cfg.ResponsibilityMaxTerm}, "responsibility-max-term", "end every responsibility after this long at the latest")
 
+	cfg.SessionSilentEnd = 24 * time.Hour
 	cfg.TaskIdleClose = 14 * 24 * time.Hour
 	cfg.TaskRetention = 30 * 24 * time.Hour
 	cfg.RepoRetention = 90 * 24 * time.Hour
 	cfg.DirectRetention = 30 * 24 * time.Hour
 	cfg.TombstoneRetention = 365 * 24 * time.Hour
 	cfg.MaintenanceInterval = 10 * time.Minute
+	fs.Var(days{&cfg.SessionSilentEnd}, "session-silent-end", "end a session not heard from for this long, until it is heard from again")
 	fs.Var(days{&cfg.TaskIdleClose}, "task-idle-close", "close a task room after this long without a post")
 	fs.Var(days{&cfg.TaskRetention}, "task-retention", "keep messages of a task room this long after it closes")
 	fs.Var(days{&cfg.RepoRetention}, "repo-retention", "keep messages of repo rooms and the general room this long")
@@ -285,6 +289,9 @@ func (c *Config) Validate() error {
 	}
 	if c.RoomLimit < 1 {
 		errs = append(errs, errors.New("--room-limit must be at least 1"))
+	}
+	if c.SessionSilentEnd < silentSession {
+		errs = append(errs, fmt.Errorf("--session-silent-end must be at least %s", silentSession))
 	}
 	if c.MaintenanceInterval <= 0 {
 		errs = append(errs, errors.New("--maintenance-interval must be positive"))
