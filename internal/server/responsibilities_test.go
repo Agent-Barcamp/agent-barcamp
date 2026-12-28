@@ -40,6 +40,7 @@ func join(t *testing.T, r *replica, token, repo string) actor {
 			a.room = room
 		}
 	}
+	settle(r)
 	return a
 }
 
@@ -166,7 +167,8 @@ func TestResponsibilityAccess(t *testing.T) {
 	var list []api.Responsibility
 	bob.must(http.StatusNotFound, "GET", "/api/v1/sessions/"+carol.id+"/responsibilities", nil, &list)
 	erin.must(http.StatusOK, "GET", "/api/v1/sessions/"+carol.id+"/responsibilities", nil, &list)
-	if len(list) != 3 {
+	// the three declared and the repository her session stands in
+	if len(list) != 4 {
 		t.Fatalf("carol's %+v", list)
 	}
 	// declaring says nothing of what the caller may not see
@@ -332,8 +334,8 @@ func TestRepositoryScope(t *testing.T) {
 	grace.declare(api.Claims, pathScope("acme/web", "a"))
 	alice.declare(api.Claims, api.Scope{Kind: api.ScopeAlert, Key: "DiskFull"})
 
-	want(t, "everyone in the repository", slices.Sorted(slices.Values(holders(dave.lookup(whole)))),
-		slices.Sorted(slices.Values([]string{bob.id, dave.id, erin.id}))...)
+	want(t, "everyone in the repository", slices.Compact(slices.Sorted(slices.Values(holders(dave.lookup(whole))))),
+		slices.Sorted(slices.Values([]string{alice.id, bob.id, dave.id, erin.id}))...)
 
 	// a question wakes only who claims the repository as a whole
 	got = alice.say(api.KindQuestion, "may I?", whole)
@@ -370,7 +372,11 @@ func TestRepositoryScope(t *testing.T) {
 		t.Fatalf("a derived repository: %+v", got.Refused)
 	}
 	claim := erin.declare(api.Claims, whole)
-	want(t, "overlaps of the whole", slices.Sorted(slices.Values(holders(claim.Overlaps))),
+	// every session in it overlaps by standing there; the others hold more
+	narrow := slices.DeleteFunc(claim.Overlaps, func(x api.Responsibility) bool {
+		return x.Scope.Kind == api.ScopeRepo && x.Origin == api.OriginDerived
+	})
+	want(t, "overlaps of the whole", slices.Sorted(slices.Values(holders(narrow))),
 		slices.Sorted(slices.Values([]string{bob.id, dave.id}))...)
 	c := bob.touch(true, file).Claims
 	if len(c) != 1 || c[0].Scope != whole || !c[0].New {

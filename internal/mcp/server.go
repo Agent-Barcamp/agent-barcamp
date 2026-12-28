@@ -95,7 +95,7 @@ func NewServer(o Options) *mcp.Server {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "barcamp_responsibility",
 		Description: "Declare what this session claims, works on, reviews or waits on, release it, or list it. Claim before you change something others should ask about first, " +
-			"instead of writing a note; the files you edit, your branch and merge request are recorded by themselves. Scopes: " + scopeHelp + ".",
+			"instead of writing a note; the files you edit and your repository, branch, ticket and merge request are recorded by themselves. Scopes: " + scopeHelp + ".",
 		InputSchema: schemaFor[ResponsibilityInput](map[string][]any{
 			"action": {"declare", "release", "list"},
 			"kind":   {"claims", "working_on", "reviewing", "waiting_on"},
@@ -167,7 +167,8 @@ func NewServer(o Options) *mcp.Server {
 		Description: "Say in 2 to 6 words what this session works on, as a noun phrase without ticket key or repository, which are " +
 			"shown elsewhere, such as \"OTel export of staging checkout\" or \"rate limiter migration\": other sessions and people know " +
 			"the session by it. Set it when a task starts and whenever it changes; an empty text clears it. One line of at most " +
-			"40 characters; longer text is refused. A title the person gave the session wins over it.",
+			"40 characters; longer text is refused. A title the person gave the session wins over it. With scopes it also claims " +
+			"what you intend to change, as barcamp_responsibility does. Scopes: " + scopeHelp + ".",
 		Annotations: writes(false),
 	}, s.workingOn)
 	mcp.AddTool(srv, &mcp.Tool{

@@ -105,7 +105,8 @@ func TestResponsibilitiesPageShowsOnlyReadable(t *testing.T) {
 	has(t, "list", body, "ci/&lt;b&gt;x", "claims", "declared", "while the session runs", `class="author">alice<`, `href="/sessions/`+mine.ID+`"`,
 		"mind the", `href="/rooms/`+room.ID+`?thread=`+note.ID+`#t-`+note.ID+`"`, `<option value="acme/api">`, `<option value="alice">`)
 	lacks(t, "list", body, append(hidden, "<script>gap", "<b>x")...)
-	if got := holders(body); !slices.Equal(got, []string{mine.ID}) {
+	// the claim and the repository the session stands in
+	if got := holders(body); !slices.Equal(got, []string{mine.ID, mine.ID}) {
 		t.Errorf("rows of %v", got)
 	}
 
@@ -115,7 +116,6 @@ func TestResponsibilitiesPageShowsOnlyReadable(t *testing.T) {
 		{"person": {"carol"}},
 		{"session": {secret.ID}},
 		{"scope_kind": {"alert"}},
-		{"kind": {"working_on"}},
 		{"scope": {"alert:HiddenAlert"}},
 		{"scope": {"repo:secret/plans"}},
 		{"scope": {"launch"}, "repo": {"secret/plans"}},
@@ -127,6 +127,11 @@ func TestResponsibilitiesPageShowsOnlyReadable(t *testing.T) {
 		// what the query says is echoed into the form
 		lacks(t, q.Encode(), body, "Carol", "classified", "leaked", "stealth", "working on</td>")
 	}
+	body = board(t, bob, "?kind=working_on")
+	if got := holders(body); !slices.Equal(got, []string{mine.ID}) {
+		t.Errorf("working_on rows of %v", got)
+	}
+	lacks(t, "working_on", body, "Carol", "classified", "leaked", "stealth", secret.ID)
 	body = board(t, bob, "?"+url.Values{"scope": {"path:acme/api:ci"}}.Encode())
 	has(t, "search", body, "mind the", `class="author">alice<`)
 	lacks(t, "search", body, "leaked", "classified", "Carol", secret.ID)
@@ -147,16 +152,17 @@ func TestResponsibilitiesFilters(t *testing.T) {
 	a.declare(bobDev, his.ID, api.WorkingOn, "repo:acme/web")
 	b := a.login("alice", "acme-devs")
 	for query, want := range map[string][]string{
-		"":                               {"ABC-2", "ci", "7", "acme/web"},
-		"repo=acme/web":                  {"7", "acme/web"},
+		// besides the declared, each session stands in its repository
+		"":                               {"ABC-2", "ci", "7", "acme/web", "acme/web", "acme/api"},
+		"repo=acme/web":                  {"7", "acme/web", "acme/web"},
 		"scope_kind=merge_request":       {"7"},
-		"scope_kind=repo":                {"acme/web"},
+		"scope_kind=repo":                {"acme/web", "acme/web", "acme/api"},
 		"kind=waiting_on":                {"ABC-2"},
 		"claims=1":                       {"ci"},
 		"claims=1&kind=reviewing":        {"ci"},
-		"person=bob":                     {"ABC-2", "7", "acme/web"},
+		"person=bob":                     {"ABC-2", "7", "acme/web", "acme/web"},
 		"person=bob&scope_kind=ticket":   {"ABC-2"},
-		"session=" + mine.ID:             {"ci"},
+		"session=" + mine.ID:             {"ci", "acme/api"},
 		"person=nobody":                  nil,
 		"session=not-a-session&claims=1": nil,
 	} {
@@ -190,11 +196,15 @@ func TestResponsibilitiesSearch(t *testing.T) {
 	a.declare(aliceDev, mine.ID, api.Claims, "path:acme/api:ci")
 	a.pin(aliceDev, mine.ID, room.ID, "path:acme/api:ci", "pinned on the parent")
 	b := a.login("alice", "acme-devs")
-	for _, c := range []struct{ scope, repo string }{
-		{"path:acme/api:ci/pipeline", ""},
-		{"ci/pipeline", "acme/api"},
-		{"repo:acme/api", ""},
-		{"repo:", "acme/api"},
+	// for the whole repository also the three that stand in it
+	for _, c := range []struct {
+		scope, repo string
+		rows        int
+	}{
+		{"path:acme/api:ci/pipeline", "", 3},
+		{"ci/pipeline", "acme/api", 3},
+		{"repo:acme/api", "", 6},
+		{"repo:", "acme/api", 6},
 	} {
 		sc, err := api.ParseScope(c.scope, c.repo)
 		if err != nil {
@@ -210,7 +220,7 @@ func TestResponsibilitiesSearch(t *testing.T) {
 			ids = append(ids, r.Holder.SessionID)
 		}
 		body := board(t, b, "?"+url.Values{"scope": {c.scope}, "repo": {c.repo}}.Encode())
-		if got := holders(body); len(ids) != 3 || !slices.Equal(got, ids) {
+		if got := holders(body); len(ids) != c.rows || !slices.Equal(got, ids) {
 			t.Errorf("%v: rows %v, barcamp_who %v", c, got, ids)
 		}
 		has(t, c.scope, body, "pinned on the parent")
@@ -251,7 +261,8 @@ func TestResponsibilitiesPaging(t *testing.T) {
 	}
 	has(t, "first page", first, `href="/responsibilities?offset=100">More responsibilities</a>`)
 	second := board(t, b, "?offset=100")
-	if n := len(holders(second)); n != 5 {
+	// 105 declared and the repository the session stands in
+	if n := len(holders(second)); n != 6 {
 		t.Fatalf("second page has %d rows", n)
 	}
 	has(t, "second page", second, "f104", `<a href="/responsibilities">First responsibilities</a>`)
@@ -261,8 +272,14 @@ func TestResponsibilitiesPaging(t *testing.T) {
 // The session page leads to the session's responsibilities.
 func TestSessionPageLinksResponsibilities(t *testing.T) {
 	a := newApp(t, options{})
-	mine, _ := a.repoRoom(aliceDev, "a1", "acme/api")
-	b := a.login("bob", "acme-devs")
+	// without a repository a session holds nothing from the start
+	var res api.RegisterSessionResponse
+	if s := a.apiAs(aliceDev, "POST", "/api/v1/sessions", api.RegisterSessionRequest{Harness: api.HarnessClaudeCode,
+		HarnessSessionID: "a1", Attributes: []api.Attribute{}}, &res); s != http.StatusOK {
+		t.Fatalf("register: %d", s)
+	}
+	mine := res.Session
+	b := a.login("alice", "acme-devs")
 	link := `href="/responsibilities?session=` + mine.ID + `"`
 	_, body, _ := b.get("/sessions/" + mine.ID)
 	lacks(t, "session page without responsibilities", body, link)
@@ -291,7 +308,12 @@ func TestResponsibilitiesOfAnUnreadableSession(t *testing.T) {
 	for _, q := range []string{"", "?scope=ticket:SEC-1"} {
 		body := board(t, b, q)
 		has(t, "row"+q, body, "SEC-1", "waiting on", `data-session="`+secret.ID+`"`, "not shown")
-		lacks(t, "row"+q, body, "/sessions/"+secret.ID, "dot-idle")
+		lacks(t, "row"+q, body, "/sessions/"+secret.ID)
+		for row := range strings.SplitSeq(body, "</tr>") {
+			if strings.Contains(row, `data-session="`+secret.ID+`"`) {
+				lacks(t, "the row"+q, row, "dot-idle")
+			}
+		}
 	}
 
 	mine, room := a.repoRoom(aliceDev, "a1", "acme/api")

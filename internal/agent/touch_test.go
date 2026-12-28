@@ -84,6 +84,8 @@ func newTouching(t *testing.T) touching {
 		t.Fatal(err)
 	}
 	x.bobID = reg.Session.ID
+	// the server records what alice's session stands on after it answered
+	x.eventuallyHolds(t, "branch acme/api feat/login", "repo acme/api ")
 	return x
 }
 
@@ -134,7 +136,7 @@ func TestTouch(t *testing.T) {
 		}
 	}
 	got := strings.Join(x.holds(t), "; ")
-	if got != "branch acme/api feat/login; path acme/api ci/pipeline/a.yml" {
+	if got != "branch acme/api feat/login; path acme/api ci/pipeline/a.yml; repo acme/api " {
 		t.Fatalf("recorded %q", got)
 	}
 	n := x.front.touches.Load()
@@ -167,7 +169,7 @@ func TestTouchRecentPathsSwitchedOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	x.touch(t, api.HelperTouchRequest{Paths: []string{"a.go"}})
-	if got := strings.Join(x.holds(t), "; "); got != "branch acme/api feat/login" {
+	if got := strings.Join(x.holds(t), "; "); got != "branch acme/api feat/login; repo acme/api " {
 		t.Fatalf("recorded %q", got)
 	}
 }

@@ -288,7 +288,7 @@ func updateSession(ctx context.Context, tx pgx.Tx, before Session, upd SessionUp
 	// ends with it
 	if ended := upd.State != nil && *upd.State == api.StateEnded; private || ended {
 		if _, err := tx.Exec(ctx, `DELETE FROM responsibilities r WHERE session_id = $1
-			AND (($2 AND origin = 'derived') OR ($3 AND `+endsWithSession+`))`, before.ID, private, ended); err != nil {
+			AND (($2 AND origin <> 'declared') OR ($3 AND `+endsWithSession+`))`, before.ID, private, ended); err != nil {
 			return Session{}, err
 		}
 	}

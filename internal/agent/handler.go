@@ -164,6 +164,26 @@ func (a *Agent) Handler() http.Handler {
 		writeJSON(w, 200, api.HelperWorkingOnResponse{Text: text})
 		return true
 	}))
+	mux.HandleFunc("GET /v1/sessions/{hsid}/claims", session(func(w http.ResponseWriter, _ *http.Request, hsid string) bool {
+		claims, err := a.ToolClaims(hsid)
+		if err != nil {
+			return false
+		}
+		writeJSON(w, 200, api.HelperClaims{Claims: claims})
+		return true
+	}))
+	mux.HandleFunc("PUT /v1/sessions/{hsid}/claims", session(func(w http.ResponseWriter, r *http.Request, hsid string) bool {
+		var req api.HelperClaims
+		if err := readJSON(r, &req); err != nil {
+			writeError(w, 400, "bad_request", err.Error())
+			return true
+		}
+		if a.SetToolClaims(hsid, req.Claims) != nil {
+			return false
+		}
+		w.WriteHeader(204)
+		return true
+	}))
 	mux.HandleFunc("POST /v1/sessions/{hsid}/boundary", session(func(w http.ResponseWriter, r *http.Request, hsid string) bool {
 		var req api.HelperBoundaryRequest
 		if err := readJSON(r, &req); err != nil {

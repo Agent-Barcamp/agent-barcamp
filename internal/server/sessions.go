@@ -77,6 +77,7 @@ func (s *Server) handleRegisterSession(w http.ResponseWriter, r *http.Request, i
 		s.fail(w, r, err)
 		return
 	}
+	s.recordStanding(r.Context(), id, sess.ID, req.Scopes)
 	writeJSON(w, http.StatusOK, api.RegisterSessionResponse{Session: sess.Session, Rooms: rooms, Refused: refused,
 		RecentWarnings: warnings, Preferences: apiPreferences(prefs)})
 }
@@ -184,6 +185,9 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request, id 
 		if !off {
 			s.autoJoin(r.Context(), s.reader(r.Context(), id), updated, req.AutoJoin)
 		}
+	}
+	if updated.EndedAt == nil {
+		s.recordStanding(r.Context(), id, updated.ID, req.Scopes)
 	}
 	writeJSON(w, http.StatusOK, updated.Session)
 }

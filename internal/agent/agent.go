@@ -141,6 +141,8 @@ type Session struct {
 	// WorkingOnBranch the branch it was set on; never kept while private.
 	WorkingOn       string `json:"working_on,omitempty"`
 	WorkingOnBranch string `json:"working_on_branch,omitempty"`
+	// ToolClaims are the claims barcamp_working_on made (api.HelperClaims).
+	ToolClaims map[string]time.Time `json:"tool_claims,omitempty"`
 	// Nudged is the condition the prompt hook last reminded the agent of
 	// (workingOnNudge).
 	Nudged string `json:"nudged,omitempty"`
@@ -567,7 +569,7 @@ func (a *Agent) RegisterSession(ctx context.Context, req api.HelperRegisterReque
 
 func (a *Agent) registerWithServer(ctx context.Context, hsid, cwd string) (api.RegisterSessionResponse, error) {
 	c := a.serverClient()
-	repo, attrs, rooms := a.describe(ctx, c, hsid, cwd)
+	repo, attrs, rooms, standing := a.describe(ctx, c, hsid, cwd)
 	a.mu.Lock()
 	s, ok := a.st.Sessions[hsid]
 	if !ok {
@@ -575,7 +577,7 @@ func (a *Agent) registerWithServer(ctx context.Context, hsid, cwd string) (api.R
 		return api.RegisterSessionResponse{}, errors.New("the session ended")
 	}
 	s.Repo, s.Attributes, s.AutoJoin = repo, attrs, rooms
-	req := api.RegisterSessionRequest{Harness: s.Harness, HarnessSessionID: hsid, Repo: repo, Attributes: attrs, AutoJoin: rooms}
+	req := api.RegisterSessionRequest{Harness: s.Harness, HarnessSessionID: hsid, Repo: repo, Attributes: attrs, AutoJoin: rooms, Scopes: &standing}
 	private := s.Private
 	a.mu.Unlock()
 	if c == nil {
@@ -847,6 +849,30 @@ func (a *Agent) SetWorkingOn(ctx context.Context, hsid, text string) (string, er
 	return text, nil
 }
 
+// ToolClaims returns the claims barcamp_working_on made for a session.
+func (a *Agent) ToolClaims(hsid string) (map[string]time.Time, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s, ok := a.st.Sessions[hsid]
+	if !ok {
+		return nil, errUnknownSession
+	}
+	return maps.Clone(s.ToolClaims), nil
+}
+
+// SetToolClaims replaces the claims barcamp_working_on made for a session.
+func (a *Agent) SetToolClaims(hsid string, claims map[string]time.Time) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s, ok := a.st.Sessions[hsid]
+	if !ok {
+		return errUnknownSession
+	}
+	s.ToolClaims = claims
+	a.persistLocked()
+	return nil
+}
+
 // Prompt marks the session busy for a prompt and returns, each once, the
 // reminder its agent is due (workingOnNudge) and what its person is told of
 // their own name for it (longNameNotice).
@@ -977,9 +1003,11 @@ func (a *Agent) heartbeat(ctx context.Context) {
 			_, _ = a.registerWithServer(ctx, b.hsid, b.cwd)
 			continue
 		}
-		repo, attrs, rooms := a.describe(ctx, c, b.hsid, b.cwd)
+		repo, attrs, rooms, standing := a.describe(ctx, c, b.hsid, b.cwd)
 		st := b.state
-		req := api.UpdateSessionRequest{State: &st}
+		// the standing scopes each time: the server records them in the
+		// background, where a provider may fail
+		req := api.UpdateSessionRequest{State: &st, Scopes: &standing}
 		changed := repo != b.repo || !slices.Equal(attrs, b.attrs) || !slices.Equal(rooms, b.rooms)
 		if changed {
 			req.Repo, req.Attributes, req.AutoJoin = &repo, &attrs, rooms

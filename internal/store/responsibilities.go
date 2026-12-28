@@ -15,11 +15,26 @@ import (
 // responsibilities as it may.
 var ErrResponsibilityLimit = errors.New("responsibility limit reached")
 
+// originStanding marks, in the table only, a derived responsibility that the
+// session's repository or attributes show (SetStanding), and that stands as
+// long as they do; readers see it as derived.
+const originStanding = "standing"
+
+// standingRepoKey is the key a standing row of a whole repository has in the
+// table. The queries for a path, branch or merge request match the empty key
+// of a declared one only, so such a row counts for the repository as a whole
+// alone, and stays out of their candidateLimit. Servers before it do not
+// match it at all.
+const standingRepoKey = "*"
+
 // Responsibility is a stored responsibility with its session.
 type Responsibility struct {
 	api.Responsibility
 	Session    Session
 	LinkedRepo string
+	// Standing is set for a derived one that stands while the session shows
+	// it, touched or not.
+	Standing bool
 }
 
 // NewResponsibility is a responsibility to declare or to record.
@@ -40,7 +55,7 @@ const responsibilitySelect = `SELECT r.id, r.scope_kind, r.scope_repo, r.scope_k
 // endsWithSession holds the responsibilities, named r, that end with their
 // session: those declared while it runs, and every derived one, whatever its
 // while_session says, as older servers store some as outliving it.
-const endsWithSession = `(r.while_session OR r.origin = 'derived')`
+const endsWithSession = `(r.while_session OR r.origin <> 'declared')`
 
 // heldSQL holds the responsibilities whose session, named s, did not take
 // them along. A silent session is away, not ended: its claims stand, until
@@ -61,6 +76,12 @@ func collectResponsibilities(rows pgx.Rows, err error) ([]Responsibility, error)
 		err := row.Scan(append([]any{&r.ID, &r.Scope.Kind, &r.Scope.Repo, &r.Scope.Key, &r.Kind, &r.Origin, &r.LinkedRepo,
 			&r.ExpiresAt, &r.WhileSession, &r.UntilSubjectEnds, &r.CreatedAt, &r.UpdatedAt}, sessionFields(&r.Session)...)...)
 		r.Session.finish()
+		if r.Origin == originStanding {
+			r.Origin, r.Standing = api.OriginDerived, true
+		}
+		if r.Scope.Kind == api.ScopeRepo {
+			r.Scope.Key = ""
+		}
 		return r, err
 	})
 }
@@ -82,6 +103,7 @@ func scopeArrays(scopes []api.Scope, below bool) (kinds, repos, keys, prefixes [
 		add(s.Kind, s.Repo, s.Key, prefix, false)
 		switch {
 		case s.Kind == api.ScopeRepo && below:
+			add(s.Kind, s.Repo, standingRepoKey, "", false)
 			for _, k := range []api.ScopeKind{api.ScopePath, api.ScopeBranch, api.ScopeMergeRequest} {
 				add(k, s.Repo, "", "", true)
 			}
@@ -119,7 +141,8 @@ const candidateLimit = 500
 // ScopedResponsibilities returns the active responsibilities that cover one
 // of the scopes, for paths also those below it and for a repository all in
 // it, claims first, those of a whole repository before the others, oldest
-// first.
+// first. Standing ones of a whole repository come after all others, so that
+// they never push one of those past candidateLimit.
 func (s *Store) ScopedResponsibilities(ctx context.Context, scopes []api.Scope) ([]Responsibility, error) {
 	return scopedResponsibilities(ctx, s.pool, scopes)
 }
@@ -127,7 +150,7 @@ func (s *Store) ScopedResponsibilities(ctx context.Context, scopes []api.Scope) 
 func scopedResponsibilities(ctx context.Context, q querier, scopes []api.Scope) ([]Responsibility, error) {
 	kinds, repos, keys, prefixes, every := scopeArrays(scopes, true)
 	return collectResponsibilities(q.Query(ctx, responsibilitySelect+` WHERE `+activeSQL+` AND `+scopeMatch("r", "responsibilities", "true")+`
-		ORDER BY (r.kind = 'claims') DESC, (r.scope_kind = 'repo') DESC, CASE WHEN r.kind = 'claims' THEN r.created_at END, r.updated_at DESC
+		ORDER BY (r.kind = 'claims') DESC, (r.scope_kind = 'repo' AND r.origin = 'standing'), (r.scope_kind = 'repo') DESC, CASE WHEN r.kind = 'claims' THEN r.created_at END, r.updated_at DESC
 		LIMIT $1`, candidateLimit, kinds, repos, keys, prefixes, every))
 }
 
@@ -139,7 +162,7 @@ func (s *Store) SessionResponsibilities(ctx context.Context, sessionID string) (
 
 // SaveResponsibilities declares or records responsibilities of a session
 // and returns their ids. A derived one never shortens or replaces a
-// declared one. A private session records no derived ones. Past
+// declared or standing one. A private session records no derived ones. Past
 // api.MaxResponsibilities the oldest derived ones go; declared ones past it
 // return ErrResponsibilityLimit.
 func (s *Store) SaveResponsibilities(ctx context.Context, sessionID string, list []NewResponsibility) ([]string, error) {
@@ -156,9 +179,10 @@ func (s *Store) SaveResponsibilities(ctx context.Context, sessionID string, list
 				continue
 			}
 			var id string
-			// a declared row keeps its term when the helper records it again
+			// a declared row keeps its term when the helper records it again,
+			// and a standing one stays standing
 			keep := func(col string) string {
-				return col + ` = CASE WHEN x.origin = 'declared' AND excluded.origin = 'derived' THEN x.` + col +
+				return col + ` = CASE WHEN excluded.origin = 'derived' AND x.origin <> 'derived' THEN x.` + col +
 					` ELSE excluded.` + col + ` END`
 			}
 			err := tx.QueryRow(ctx, `INSERT INTO responsibilities AS x
@@ -174,22 +198,103 @@ func (s *Store) SaveResponsibilities(ctx context.Context, sessionID string, list
 			}
 			ids = append(ids, id)
 		}
-		if _, err := tx.Exec(ctx, `DELETE FROM responsibilities WHERE id IN (
-			SELECT id FROM responsibilities WHERE session_id = $1
-			ORDER BY (origin = 'declared') DESC, updated_at DESC, id OFFSET $2) AND origin = 'derived'`,
-			sessionID, api.MaxResponsibilities); err != nil {
+		return limitResponsibilities(ctx, tx, sessionID)
+	})
+	return ids, err
+}
+
+// limitResponsibilities drops the derived responsibilities of a session past
+// api.MaxResponsibilities, touched ones before standing ones, and returns
+// ErrResponsibilityLimit when declared ones alone are more.
+func limitResponsibilities(ctx context.Context, tx pgx.Tx, sessionID string) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM responsibilities WHERE id IN (
+		SELECT id FROM responsibilities WHERE session_id = $1
+		ORDER BY (origin = 'declared') DESC, (origin = 'standing') DESC, updated_at DESC, id OFFSET $2) AND origin <> 'declared'`,
+		sessionID, api.MaxResponsibilities); err != nil {
+		return err
+	}
+	var n int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM responsibilities WHERE session_id = $1`, sessionID).Scan(&n); err != nil {
+		return err
+	}
+	if n > api.MaxResponsibilities {
+		return ErrResponsibilityLimit
+	}
+	return nil
+}
+
+// Standing are the standing responsibilities a session is to hold.
+type Standing struct {
+	// Repo is the session's repository they were derived for; a session that
+	// moved on meanwhile is left to the newer derivation.
+	Repo string
+	// Add are those to hold from now on, Keep those to leave as they are if
+	// they are held: their check failed.
+	Add  []NewResponsibility
+	Keep []api.Scope
+	// Reported says that Add and Keep cover what the attributes show; without
+	// it only the repository's own row is in question.
+	Reported bool
+}
+
+// SetStanding makes a session's standing responsibilities those of st. A
+// declared one on the same scope is left as it is, and a private or ended
+// session loses all it has, which a server without them leaves behind.
+func (s *Store) SetStanding(ctx context.Context, sessionID string, st Standing) error {
+	tableKey := func(sc api.Scope) string {
+		if sc.Kind == api.ScopeRepo {
+			return standingRepoKey
+		}
+		return sc.Key
+	}
+	held := append([]api.Scope{}, st.Keep...)
+	for _, n := range st.Add {
+		held = append(held, n.Scope)
+	}
+	var kinds, repos, keys []string
+	for _, sc := range held {
+		kinds, repos, keys = append(kinds, string(sc.Kind)), append(repos, sc.Repo), append(keys, tableKey(sc))
+	}
+	return s.tx(ctx, func(tx pgx.Tx) error {
+		// as in SaveResponsibilities, a change of the session waits for this
+		var private, ended bool
+		var repo string
+		if err := tx.QueryRow(ctx, `SELECT private, ended_at IS NOT NULL, repo FROM sessions WHERE id = $1 FOR UPDATE`,
+			sessionID).Scan(&private, &ended, &repo); err != nil {
+			return notFound(err)
+		}
+		if private || ended {
+			_, err := tx.Exec(ctx, `DELETE FROM responsibilities WHERE session_id = $1 AND origin = 'standing'`, sessionID)
 			return err
 		}
-		var n int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM responsibilities WHERE session_id = $1`, sessionID).Scan(&n); err != nil {
+		if repo != st.Repo {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM responsibilities WHERE session_id = $1 AND origin = 'standing'
+			AND (scope_kind = 'repo' OR $2) AND (scope_kind, lower(scope_repo), scope_key) NOT IN
+				(SELECT k, lower(r), y FROM unnest($3::text[], $4::text[], $5::text[]) t(k, r, y))`, sessionID, st.Reported, kinds, repos, keys); err != nil {
 			return err
 		}
-		if n > api.MaxResponsibilities {
-			return ErrResponsibilityLimit
+		for _, n := range st.Add {
+			// writes only what changes: a new row, a touched one that now
+			// stands, or one half way through its term
+			if _, err := tx.Exec(ctx, `INSERT INTO responsibilities AS x
+				(session_id, scope_kind, scope_repo, scope_key, kind, origin, linked_repo, while_session, expires_at)
+				VALUES ($1, $2, $3, $4, $5, 'standing', $6, true, $7)
+				ON CONFLICT (session_id, scope_kind, scope_repo, scope_key, kind) DO UPDATE SET origin = 'standing',
+					linked_repo = excluded.linked_repo, while_session = true, until_subject = false, expires_at = excluded.expires_at
+				WHERE x.origin = 'derived' OR (x.origin = 'standing' AND
+					(x.linked_repo <> excluded.linked_repo OR x.expires_at - now() < (excluded.expires_at - now()) / 2))`,
+				sessionID, string(n.Scope.Kind), n.Scope.Repo, tableKey(n.Scope), string(n.Kind), n.LinkedRepo, n.ExpiresAt); err != nil {
+				return err
+			}
+		}
+		// a session full of declared ones holds nothing standing
+		if err := limitResponsibilities(ctx, tx, sessionID); !errors.Is(err, ErrResponsibilityLimit) {
+			return err
 		}
 		return nil
 	})
-	return ids, err
 }
 
 // ReleaseResponsibility deletes one responsibility of a session.
@@ -242,6 +347,9 @@ func (s *Store) ResponsibilityGroups(ctx context.Context) ([]ResponsibilityGroup
 		var g ResponsibilityGroup
 		err := row.Scan(&g.Access, &g.Scope.Kind, &g.Scope.Repo, &g.Scope.Key, &g.LinkedRepo,
 			&g.Session.Owner.Person, &g.Session.Owner.DisplayName, &g.Session.Repo, &g.Session.Repos)
+		if g.Scope.Kind == api.ScopeRepo {
+			g.Scope.Key = ""
+		}
 		return g, err
 	})
 }
