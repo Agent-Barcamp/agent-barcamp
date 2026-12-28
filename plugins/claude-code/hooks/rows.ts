@@ -3,7 +3,7 @@
 // Every value a peer wrote goes through displayLine.
 
 import type { MessageKind, MessageLookup, Principal, Session } from '../types'
-import { clockTime, displayLine, personName, subtitleOf, THEME, ticketOf } from './format.ts'
+import { clockTime, displayLine, personName, scopeRef, subtitleOf, THEME, ticketOf } from './format.ts'
 
 export type RowField = { label: string; text: string; attention?: true }
 
@@ -76,6 +76,12 @@ function channel(message: MessageLookup): string {
 
 const joined = (...parts: string[]) => parts.filter(Boolean).join(' · ')
 
+/** The message's scope, seen from its room's repository; '' without one. */
+function scopeOf(message: MessageLookup): string {
+  if (message.scope === undefined) return ''
+  return scopeRef(message.scope, message.room?.kind === 'repo' ? message.room.key : '')
+}
+
 /** Why the message reached this session; its kind where the reason is unknown. */
 function why(message: MessageLookup): string {
   const where = channel(message)
@@ -90,6 +96,13 @@ function why(message: MessageLookup): string {
       return where ? `! warning to everyone in ${where}` : '! warning'
     case 'direct':
       return 'direct message'
+    case 'claim':
+    case 'scope': {
+      const claimed = message.delivery.reason === 'claim'
+      const works = message.kind === 'question' ? 'works on' : 'is responsible for'
+      const what = `${displayLine(message.kind, 20)} to whoever ${claimed ? 'claims' : works} ${scopeOf(message)}`
+      return joined(message.kind === 'warning' ? `! ${what}` : what, where)
+    }
     default:
       return joined(displayLine(message.kind, 20), where)
   }
@@ -154,7 +167,7 @@ export function outgoingRow(message: MessageLookup, peers: readonly Principal[],
     : [
         peers.map(who => displayLine(who.session_handle ?? personName(who), 40)).join(', ') ||
           (message.mention_handles ?? []).map(handle => displayLine(handle, 40)).join(', ') ||
-          channel(message),
+          (message.scope ? `whoever is responsible for ${scopeOf(message)}` : channel(message)),
       ]
   let then = 'for information'
   if (message.kind === 'question') {

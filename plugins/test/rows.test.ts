@@ -44,7 +44,7 @@ test('a warning, a direct message and a reason this mod does not know', () => {
   const direct = incomingRow({ ...answer, kind: 'note', room: { id: 'r', kind: 'direct', key: 'a|b' }, delivery: { reason: 'direct', arrived_at: '' } }, AT)
   assert.ok(text(direct).includes('Why|direct message'))
   assert.ok(text(direct).includes('When|sent 14:20'))
-  const scoped = incomingRow({ ...answer, delivery: { reason: 'scope' as never, arrived_at: answer.created_at } }, AT)
+  const scoped = incomingRow({ ...answer, delivery: { reason: 'later' as never, arrived_at: answer.created_at } }, AT)
   assert.ok(text(scoped).includes('Why|answer · #acme/gateway'))
 })
 
@@ -100,4 +100,21 @@ test('the ticket is a field of the sender, the subtitle stands on the next line'
     attributes: [{ name: 'ticket', value: 'PROJ-319' }],
   } as Session
   assert.deepEqual(senderLines(principalOf(session)), ['quiet-heron · Lee · PROJ-319'])
+})
+
+test('a delivery by scope says whom the message is for', () => {
+  const question: MessageLookup = {
+    ...answer,
+    kind: 'question',
+    thread_root: undefined,
+    scope: { kind: 'path', repo: 'acme/gateway', key: 'ci/pipeline' },
+    delivery: { reason: 'claim', arrived_at: answer.created_at },
+  }
+  const why = (message: MessageLookup) => text(incomingRow(message, AT)).find(line => line.startsWith('Why|'))
+  assert.equal(why(question), 'Why|question to whoever claims ci/pipeline · #acme/gateway')
+  const delivered = (reason: 'claim' | 'scope') => ({ reason, arrived_at: answer.created_at })
+  assert.equal(why({ ...question, delivery: delivered('scope') }), 'Why|question to whoever works on ci/pipeline · #acme/gateway')
+  const warning: MessageLookup = { ...question, kind: 'warning', scope: { kind: 'merge_request', repo: 'acme/web', key: '7' } }
+  assert.equal(why({ ...warning, delivery: delivered('scope') }), 'Why|! warning to whoever is responsible for merge_request:acme/web:7 · #acme/gateway')
+  assert.equal(text(outgoingRow(question, [], AT))[0], 'To|whoever is responsible for ci/pipeline')
 })
