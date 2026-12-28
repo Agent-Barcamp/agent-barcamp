@@ -9,6 +9,10 @@ script shows the reader's local time and lets a tap or Enter show it. */}}
 local time. */}}
 {{define "at"}}<time datetime="{{iso .}}" data-local>{{when .}}</time>{{end}}
 
+{{/* When a line of a list happened: the reader's time of day, with the
+day when it is not today (app.js); in UTC without the script. */}}
+{{define "stamp"}}<time datetime="{{iso .}}" title="{{when .}}" data-local="stamp">{{stamp .}}</time>{{end}}
+
 {{/* Who wrote something: the person, and the session that wrote it. */}}
 {{define "author"}}{{with .SessionHandle}}<span class="session-name">{{.}}</span> · {{end}}<span class="author">{{who .}}</span>{{with .Ticket}} · {{.}}{{end}}{{with .SessionName}} · {{.}}{{end}}{{end}}
 

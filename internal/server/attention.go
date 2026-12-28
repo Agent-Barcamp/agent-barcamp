@@ -261,7 +261,8 @@ func (s *Server) readableRooms(ctx context.Context, id auth.Identity) ([]store.R
 
 // handleActivity lists what happened lately where the caller may read:
 // messages of their readable rooms and sessions that ended, newest first;
-// with the default scope joined, only in the caller's rooms.
+// with scope joined only in the caller's rooms, with type message only the
+// messages.
 func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request, id auth.Identity) {
 	limit, ok := queryLimit(w, r, 20, 100)
 	if !ok {
@@ -269,6 +270,15 @@ func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request, id auth.
 	}
 	all, ok := scopeParam(w, r)
 	if !ok {
+		return
+	}
+	messagesOnly := false
+	switch r.URL.Query().Get("type") {
+	case "":
+	case api.ActivityMessage:
+		messagesOnly = true
+	default:
+		writeError(w, http.StatusBadRequest, "bad_request", "type must be message")
 		return
 	}
 	ctx := r.Context()
@@ -292,6 +302,10 @@ func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request, id auth.
 		items = append(items, api.ActivityItem{Type: api.ActivityMessage, At: m.CreatedAt, Room: roomLink(byID[m.RoomID]),
 			ID: m.ID, ThreadID: m.ThreadID, Kind: m.Kind, Author: m.Author, Excerpt: transcript.FirstLine(m.Body, excerptRunes), Subject: m.Subject,
 			Replies: m.Replies, SessionID: m.Author.SessionID, SessionHandle: m.Author.SessionHandle, SessionName: m.Author.SessionName})
+	}
+	if messagesOnly {
+		writeJSON(w, http.StatusOK, api.Activity{Items: items})
+		return
 	}
 	// the joined feed shows sessions that ended in the caller's rooms
 	var endedIn []string

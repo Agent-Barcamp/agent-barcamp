@@ -108,13 +108,25 @@ var localFormat = window.Intl ? new Intl.DateTimeFormat(undefined, {
   weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit"
 }) : null;
 var clockFormat = window.Intl ? new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }) : null;
-// data-local: an absolute time ("" or "datetime"), a "date" or a "day"
-// heading, written in UTC by the server.
+// data-local: an absolute time ("" or "datetime"), a "date", a "day"
+// heading or a "stamp", written in UTC by the server.
 var localFormats = window.Intl ? {
   "": localFormat, datetime: localFormat,
   date: new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" }),
   day: new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long", year: "numeric" })
 } : null;
+var dayMonthFormat = window.Intl ? new Intl.DateTimeFormat(undefined, {
+  day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"
+}) : null;
+// A "stamp" is the time of day, with the day when it is not today and the
+// year when it is not this one.
+function stamp(at) {
+  var now = new Date();
+  if (at.toDateString() === now.toDateString()) {
+    return clockFormat.format(at);
+  }
+  return at.getFullYear() === now.getFullYear() ? dayMonthFormat.format(at) : localFormat.format(at);
+}
 function localTimes(root) {
   root.querySelectorAll("time[datetime]").forEach(function (el) {
     var at = new Date(el.getAttribute("datetime"));
@@ -124,6 +136,9 @@ function localTimes(root) {
     el.title = localFormat.format(at);
     if (el.hasAttribute("data-clock")) {
       el.textContent = clockFormat.format(at);
+    }
+    if (el.getAttribute("data-local") === "stamp") {
+      el.textContent = stamp(at);
     }
     var format = el.hasAttribute("data-local") && localFormats[el.getAttribute("data-local")];
     if (format) {
@@ -223,6 +238,13 @@ function ago(then) {
   return null; // a date, which does not change
 }
 setInterval(function () {
+  // a page left open past midnight names the day
+  document.querySelectorAll('time[data-local="stamp"]').forEach(function (el) {
+    var at = new Date(el.getAttribute("datetime"));
+    if (!isNaN(at) && clockFormat) {
+      el.textContent = stamp(at);
+    }
+  });
   document.querySelectorAll("time[data-ago]:not([data-absolute])").forEach(function (el) {
     var text = ago(Date.parse(el.getAttribute("datetime")));
     if (text) {

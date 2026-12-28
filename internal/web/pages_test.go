@@ -230,10 +230,10 @@ func TestSearchResults(t *testing.T) {
 	}
 }
 
-// Just happened keeps to the viewer's rooms, folds one person's routine
-// notes and puts warnings and questions first. The server answers every
-// room by default, so the page asks for the viewer's rooms by name.
-func TestJustHappenedFolds(t *testing.T) {
+// Just happened keeps to the viewer's rooms, newest first, one line for
+// every message. The server answers every room by default, so the page
+// asks for the viewer's rooms by name.
+func TestJustHappenedScope(t *testing.T) {
 	a := newApp(t, options{})
 	_, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
 	a.postAs(bobDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindWarning, Body: "Renaming client.Do"})
@@ -250,7 +250,7 @@ func TestJustHappenedFolds(t *testing.T) {
 	_, body, _ = alice.get("/?scope=all")
 	happened := section(t, body, "happened-h")
 	w, n := strings.Index(happened, "Renaming client.Do"), strings.Index(happened, "Bumped 11 dependencies")
-	if w < 0 || n < w || strings.Count(happened, "Bumped") != 1 || !strings.Contains(happened, "and 11 more notes by bob") {
+	if n < 0 || w < n || strings.Count(happened, "Bumped") != 12 {
 		t.Errorf("Just happened in every room: %s", happened)
 	}
 	if !strings.Contains(happened, `href="/">only my rooms</a>`) {
