@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
@@ -93,6 +94,12 @@ type Server struct {
 	scanWake chan struct{}
 	// retractWake asks the retraction loop to look for due jobs.
 	retractWake chan struct{}
+	// standing holds, by session, what its standing responsibilities are
+	// next recorded from while a recording runs, and standingJobs counts
+	// the recordings (WaitStanding).
+	standingMu   sync.Mutex
+	standing     map[string]*standingRequest
+	standingJobs sync.WaitGroup
 }
 
 // New returns a server.
@@ -111,7 +118,7 @@ func New(cfg Config, d Deps) *Server {
 	}
 	return &Server{Deps: d, cfg: cfg, keepAlive: keepAlive, searchPage: searchPage, searchScan: searchScan,
 		postRate: postRate, scanWake: make(chan struct{}, 1),
-		retractWake: make(chan struct{}, 1)}
+		retractWake: make(chan struct{}, 1), standing: map[string]*standingRequest{}}
 }
 
 // Handler returns the API's HTTP handler.

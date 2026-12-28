@@ -142,11 +142,7 @@ func (a *Agent) touchScopes(ctx context.Context, s Session, req api.HelperTouchR
 		cwd = s.workDir()
 	}
 	var scopes []api.Scope
-	add := func(sc api.Scope) {
-		if sc, err := sc.Normalize(); err == nil && !slices.Contains(scopes, sc) && len(scopes) < api.MaxScopes {
-			scopes = append(scopes, sc)
-		}
-	}
+	add := func(sc api.Scope) { scopes = addScope(scopes, sc) }
 	checkouts := map[string]string{} // top of a working tree -> repository
 	if req.Publish {
 		if top, repo := a.repos.workTree(ctx, local.Repository, existingDir(cwd)); repo != "" {
@@ -196,6 +192,53 @@ func (a *Agent) keepTree(hsid, top string) {
 		a.touches.trees = map[string][]string{}
 	}
 	a.touches.trees[hsid] = append(a.touches.trees[hsid], top)
+}
+
+// addScope adds sc to the scopes one request names, unless it is not one, is
+// among them or they are full.
+func addScope(scopes []api.Scope, sc api.Scope) []api.Scope {
+	if sc, err := sc.Normalize(); err == nil && !slices.Contains(scopes, sc) && len(scopes) < api.MaxScopes {
+		return append(scopes, sc)
+	}
+	return scopes
+}
+
+// isDefaultBranch reports whether branch is the default one of the checkout
+// in dir: that of origin/HEAD, and without it main or master.
+func isDefaultBranch(ctx context.Context, dir, branch string) bool {
+	if head := git(ctx, dir, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"); head != "" {
+		return branch == strings.TrimPrefix(strings.TrimSpace(head), "refs/remotes/origin/")
+	}
+	return branch == "main" || branch == "master"
+}
+
+// standingScopes are what a session's attributes show it works on, its
+// branch, ticket and merge request, for the server to hold as the session's
+// while they show it: an attribute named ticket is the ticket (api.Ticket),
+// the others are told by their source. What only the owner sees, what the
+// workstation switched off and what the redactor would change is left out.
+// attrs are as evaluated, before they are redacted, and branch as checked
+// out, which a max_length does not cut; "" holds none, as for the default
+// branch, about which a question would wake everybody on it.
+func (a *Agent) standingScopes(cfg sessionConfig, off map[api.SourceType]bool, repo, branch string, attrs []api.Attribute) []api.Scope {
+	var scopes []api.Scope
+	for _, at := range cfg.attributes {
+		i := slices.IndexFunc(attrs, func(v api.Attribute) bool { return v.Name == at.Name })
+		if i < 0 || attrs[i].Visibility == api.VisibleToOwner || off[at.Source.Type] {
+			continue
+		}
+		switch {
+		case at.Name == "ticket":
+			scopes = addScope(scopes, api.Scope{Kind: api.ScopeTicket, Key: attrs[i].Value})
+		case at.Source.Type == api.SourceGitBranch:
+			scopes = addScope(scopes, api.Scope{Kind: api.ScopeBranch, Repo: repo, Key: branch})
+		case at.Source.Type == api.SourceChangeRequest:
+			if n := mergeRequestNumber(attrs[i].Value, repo); n != "" {
+				scopes = addScope(scopes, api.Scope{Kind: api.ScopeMergeRequest, Repo: repo, Key: n})
+			}
+		}
+	}
+	return a.withoutSecrets(scopes)
 }
 
 // switchedOff are the source types of the attributes the workstation

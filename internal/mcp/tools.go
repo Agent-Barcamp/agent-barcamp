@@ -416,13 +416,23 @@ type PrivateOutput struct {
 // WorkingOnInput is barcamp_working_on's input.
 type WorkingOnInput struct {
 	Text string `json:"text" jsonschema:"what this session works on, a noun phrase of 2 to 6 words, at most 40 characters; empty clears it"`
+	// Scopes is nil when the call leaves claims as they are.
+	Scopes []string `json:"scopes,omitempty" jsonschema:"what you intend to change, claimed while this session runs; claims made here before and not named now are released, an empty list releases them all; leave out to keep claims"`
+	New    bool     `json:"new,omitempty" jsonschema:"the paths in scopes that don't exist yet are files you are about to create"`
 }
 
 // WorkingOnOutput is barcamp_working_on's structured result.
 type WorkingOnOutput struct {
 	// WorkingOn is the text kept, cleaned; "" when cleared.
 	WorkingOn string `json:"working_on"`
-	ActedAs   string `json:"acted_as,omitempty"`
+	// Claimed and Released are the claims the call declared and released,
+	// Overlaps what other sessions hold on its scopes, ClaimError why the
+	// claims were not changed as asked.
+	Claimed    []scopeRow `json:"claimed,omitempty"`
+	Released   []scopeRow `json:"released,omitempty"`
+	Overlaps   []scopeRow `json:"overlaps,omitempty"`
+	ClaimError string     `json:"claim_error,omitempty"`
+	ActedAs    string     `json:"acted_as,omitempty"`
 }
 
 func (s *server) workingOn(ctx context.Context, _ *mcp.CallToolRequest, in WorkingOnInput) (*mcp.CallToolResult, WorkingOnOutput, error) {
@@ -435,10 +445,31 @@ func (s *server) workingOn(ctx context.Context, _ *mcp.CallToolRequest, in Worki
 		return nil, WorkingOnOutput{}, err
 	}
 	out := WorkingOnOutput{WorkingOn: resp.Text, ActedAs: actedAs(me)}
-	if resp.Text == "" {
-		return textResult("Cleared what this session works on." + asNote(me)), out, nil
+	text := "Cleared what this session works on."
+	if resp.Text != "" {
+		text = fmt.Sprintf("This session works on %q; other sessions see it at the next heartbeat.", resp.Text)
 	}
-	return textResult(fmt.Sprintf("This session works on %q; other sessions see it at the next heartbeat.", resp.Text) + asNote(me)), out, nil
+	if in.Scopes == nil {
+		return textResult(text + asNote(me)), out, nil
+	}
+	said, pinned, err := s.claim(ctx, me, in.Scopes, in.New, &out)
+	for _, c := range []struct {
+		done string
+		rows []scopeRow
+	}{{"Claimed", out.Claimed}, {"Released", out.Released}} {
+		var said []string
+		for _, r := range c.rows {
+			said = append(said, r.Scope)
+		}
+		if len(said) > 0 {
+			text += " " + c.done + " " + strings.Join(said, ", ") + "."
+		}
+	}
+	if err != nil {
+		out.ClaimError = err.Error()
+		text += " The claims were not changed as asked: " + out.ClaimError + "."
+	}
+	return overlapping(text+said+asNote(me)+pinned, out.Overlaps, out)
 }
 
 // DeleteMemoryOutput is barcamp_delete_memory's structured result.

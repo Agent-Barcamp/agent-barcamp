@@ -243,6 +243,7 @@ func (a *app) repoRoom(devToken, harnessID, repo string) (api.Session, api.Room)
 		AutoJoin:   []api.RoomRef{{Kind: api.RoomRepo, Key: repo}}}, &res); s != http.StatusOK {
 		a.t.Fatalf("register: %d", s)
 	}
+	a.srv.WaitStanding()
 	for _, r := range res.Rooms {
 		if r.Kind == api.RoomRepo {
 			return res.Session, r

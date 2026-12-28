@@ -553,8 +553,9 @@ func (a *Agent) serverConfig(ctx context.Context, c *client.Client) api.SessionC
 }
 
 // describe computes what the helper tells the server about a session: its
-// repository, its attributes and the rooms it proposes to join.
-func (a *Agent) describe(ctx context.Context, c *client.Client, hsid, cwd string) (string, []api.Attribute, []api.RoomRef) {
+// repository, its attributes, the rooms it proposes to join and what the
+// attributes show it works on (standingScopes), nothing for a private one.
+func (a *Agent) describe(ctx context.Context, c *client.Client, hsid, cwd string) (string, []api.Attribute, []api.RoomRef, []api.Scope) {
 	cfg := a.effectiveConfig(ctx, c)
 	work := resolveWork(ctx, cwd, cfg.repository)
 	in := sourceInput{Cwd: cwd, Branch: work.Branch, Workstation: hostname(), Getenv: os.Getenv}
@@ -588,6 +589,16 @@ func (a *Agent) describe(ctx context.Context, c *client.Client, hsid, cwd string
 		t.Custom, t.Agent, t.Generated = redacted[0], redacted[1], redacted[2]
 	}
 	attrs := evaluateAttributes(ctx, cfg, in, cache)
+	// never nil: an empty list ends what was reported before
+	standing := []api.Scope{}
+	if !in.Private {
+		local, _ := loadSettings(a.cfg.Paths.Config)
+		branch := work.Branch
+		if isDefaultBranch(ctx, cwd, branch) {
+			branch = ""
+		}
+		standing = append(standing, a.standingScopes(cfg, a.switchedOff(local), work.Repo, branch, attrs)...)
+	}
 	if redactor == nil {
 		// without the redactor nothing derived from the transcript leaves
 		attrs = api.WithoutTranscript(attrs)
@@ -601,5 +612,5 @@ func (a *Agent) describe(ctx context.Context, c *client.Client, hsid, cwd string
 			attrs[i].Value = redacted[i]
 		}
 	}
-	return work.Repo, attrs, cfg.autoJoin(work.Repo, attrs, touched)
+	return work.Repo, attrs, cfg.autoJoin(work.Repo, attrs, touched), standing
 }

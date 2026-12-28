@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -177,9 +178,9 @@ func (s *server) responsibility(ctx context.Context, _ *mcp.CallToolRequest, in 
 		if in.Kind == "" {
 			in.Kind = api.Claims
 		}
-		var resp api.DeclareResponse
-		if err := s.o.Helper.Do(ctx, http.MethodPost, path, api.DeclareRequest{Kind: in.Kind, Scopes: scopes, Term: t}, &resp); err != nil {
-			return nil, none, scopeError(err)
+		resp, pinned, err := s.declare(ctx, me, api.DeclareRequest{Kind: in.Kind, Scopes: scopes, Term: t})
+		if err != nil {
+			return nil, none, err
 		}
 		out.Responsibilities, out.Overlaps = scopeRows(resp.Responsibilities, me.Repo), scopeRows(resp.Overlaps, me.Repo)
 		out.ActedAs = actedAs(me)
@@ -187,17 +188,7 @@ func (s *server) responsibility(ctx context.Context, _ *mcp.CallToolRequest, in 
 		for _, r := range out.Responsibilities {
 			declared = append(declared, fmt.Sprintf("%s %s %s", r.Kind, r.Scope, r.Until))
 		}
-		text := "Declared: " + strings.Join(declared, "; ") + "." + said + asNote(me)
-		// what is pinned there; an older helper or server answers nothing
-		var told api.HelperTouchResponse
-		if err := s.o.Helper.Do(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(me.HarnessSessionID)+"/touch",
-			api.HelperTouchRequest{Scopes: scopes}, &told); err == nil && told.Text != "" {
-			text += "\n" + told.Text + "\n"
-		}
-		if len(out.Overlaps) == 0 {
-			return textResult(text), out, nil
-		}
-		return jsonResult(text+" Others hold these too (claims never block: agree with them before you change it).\n"+untrusted, out.Overlaps, out)
+		return overlapping("Declared: "+strings.Join(declared, "; ")+"."+said+asNote(me)+pinned, out.Overlaps, out)
 	case "release", "list":
 		var list []api.Responsibility
 		if err := s.o.Helper.Do(ctx, http.MethodGet, path, nil, &list); err != nil {
@@ -212,6 +203,7 @@ func (s *server) responsibility(ctx context.Context, _ *mcp.CallToolRequest, in 
 			return nil, none, err
 		}
 		var released []string
+		var back string
 		for _, r := range s.held(ctx, me, list, scopes) {
 			if in.Kind != "" && r.Kind != in.Kind {
 				continue
@@ -221,14 +213,111 @@ func (s *server) responsibility(ctx context.Context, _ *mcp.CallToolRequest, in 
 			}
 			out.Responsibilities = append(out.Responsibilities, scopeRows([]api.Responsibility{r}, me.Repo)...)
 			released = append(released, string(r.Kind)+" "+r.Scope.Ref(me.Repo))
+			if r.Origin == api.OriginDerived {
+				back = " What was recorded by itself comes back while the session shows or touches it."
+			}
 		}
 		if len(released) == 0 {
 			return textResult("This session holds none of these; action=list shows what it holds."), out, nil
 		}
 		out.ActedAs = actedAs(me)
-		return textResult("Released " + strings.Join(released, ", ") + "." + asNote(me)), out, nil
+		return textResult("Released " + strings.Join(released, ", ") + "." + back + asNote(me)), out, nil
 	}
 	return nil, none, errors.New("action must be declare, release or list")
+}
+
+// declare declares responsibilities of this session and returns, beside the
+// answer, what is pinned to their scopes, as a paragraph of its own.
+func (s *server) declare(ctx context.Context, me api.HelperSession, req api.DeclareRequest) (api.DeclareResponse, string, error) {
+	var resp api.DeclareResponse
+	if err := s.o.Helper.Do(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(me.SessionID)+"/responsibilities", req, &resp); err != nil {
+		return resp, "", scopeError(err)
+	}
+	// an older helper or server answers nothing
+	var told api.HelperTouchResponse
+	if err := s.o.Helper.Do(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(me.HarnessSessionID)+"/touch",
+		api.HelperTouchRequest{Scopes: req.Scopes}, &told); err != nil || told.Text == "" {
+		return resp, "", nil
+	}
+	return resp, "\n" + told.Text + "\n", nil
+}
+
+// overlapping answers text, with what others hold on the same scopes.
+func overlapping[T any](text string, overlaps []scopeRow, out T) (*mcp.CallToolResult, T, error) {
+	if len(overlaps) == 0 {
+		return textResult(text), out, nil
+	}
+	return jsonResult(text+" Others hold these too (claims never block: agree with them before you change it).\n"+untrusted, overlaps, out)
+}
+
+// claim makes the claims of barcamp_working_on those of texts: it releases
+// the ones it made before that are not named, and claims the named ones,
+// leaving what was claimed otherwise as it is. All are resolved first, as
+// for barcamp_responsibility: one refused leaves every claim as it is. Which
+// claims are its own the helper keeps with the session (api.HelperClaims).
+// It fills out with what it did, also when it fails, and returns what the
+// result has to say about the scopes and what is pinned to them.
+func (s *server) claim(ctx context.Context, me api.HelperSession, texts []string, create bool, out *WorkingOnOutput) (
+	said, pinned string, err error) {
+	var scopes []api.Scope
+	if len(texts) > 0 {
+		if scopes, err = parseScopes(texts, me.Repo); err != nil {
+			return "", "", err
+		}
+		if scopes, said, err = s.resolveScopes(ctx, me, scopes, create); err != nil {
+			return "", "", err
+		}
+	}
+	remember := "/v1/sessions/" + url.PathEscape(me.HarnessSessionID) + "/claims"
+	var made api.HelperClaims
+	if err := s.o.Helper.Do(ctx, http.MethodGet, remember, nil, &made); err != nil {
+		if olderServer(err) {
+			return said, "", errors.New("the running helper is older: use barcamp_responsibility")
+		}
+		return said, "", err
+	}
+	path := "/v1/sessions/" + url.PathEscape(me.SessionID) + "/responsibilities"
+	var list []api.Responsibility
+	if err := s.o.Helper.Do(ctx, http.MethodGet, path, nil, &list); err != nil {
+		return said, "", scopeError(err)
+	}
+	kept := map[string]time.Time{}
+	var others []api.Scope
+	var errs []error
+	for _, r := range list {
+		if r.Kind != api.Claims {
+			continue
+		}
+		at, ok := made.Claims[r.ID]
+		switch {
+		case !ok || !at.Equal(r.UpdatedAt):
+			others = append(others, r.Scope)
+		case slices.ContainsFunc(scopes, r.Scope.Same):
+			kept[r.ID] = at
+		default:
+			if err := s.o.Helper.Do(ctx, http.MethodDelete, path+"/"+url.PathEscape(r.ID), nil, nil); err != nil {
+				kept[r.ID] = at
+				errs = append(errs, err)
+				continue
+			}
+			out.Released = append(out.Released, scopeRows([]api.Responsibility{r}, me.Repo)...)
+		}
+	}
+	if scopes = slices.DeleteFunc(scopes, func(sc api.Scope) bool { return slices.ContainsFunc(others, sc.Same) }); len(scopes) > 0 {
+		resp, told, err := s.declare(ctx, me, api.DeclareRequest{Kind: api.Claims, Scopes: scopes, Term: api.Term{WhileSession: true}})
+		if err != nil {
+			errs = append(errs, err)
+		}
+		pinned = told
+		for _, r := range resp.Responsibilities {
+			kept[r.ID] = r.UpdatedAt
+		}
+		out.Claimed, out.Overlaps = scopeRows(resp.Responsibilities, me.Repo), scopeRows(resp.Overlaps, me.Repo)
+	}
+	if err := s.o.Helper.Do(ctx, http.MethodPut, remember, api.HelperClaims{Claims: kept}, nil); err != nil {
+		errs = append(errs, fmt.Errorf("the helper did not keep them, so this tool will not release them: %w", err))
+	}
+	return said, pinned, errors.Join(errs...)
 }
 
 func (s *server) who(ctx context.Context, _ *mcp.CallToolRequest, in WhoInput) (*mcp.CallToolResult, WhoOutput, error) {

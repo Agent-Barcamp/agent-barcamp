@@ -203,12 +203,14 @@ func (rd *reader) visible(list []store.Responsibility) ([]store.Responsibility, 
 // activity says how recently a responsibility's session was at it.
 func activity(r store.Responsibility, now time.Time) api.ScopeActivity {
 	online := r.Session.EndedAt == nil && now.Sub(r.Session.LastSeen) < offlineAfter
+	// what a session says or shows it is at, it is at while it is there
+	lasting := r.Origin == api.OriginDeclared || r.Standing
 	switch {
-	case online && (r.Origin == api.OriginDeclared || now.Sub(r.UpdatedAt) < activeEdit):
+	case online && (lasting || now.Sub(r.UpdatedAt) < activeEdit):
 		return api.ActiveNow
 	case now.Sub(r.UpdatedAt) < recentActivity:
 		return api.ActiveRecent
-	case r.Origin == api.OriginDeclared && now.Sub(r.Session.LastSeen) < recentActivity:
+	case lasting && now.Sub(r.Session.LastSeen) < recentActivity:
 		return api.ActiveRecent
 	}
 	return ""
@@ -239,15 +241,20 @@ func apiResponsibility(r store.Responsibility, now time.Time) api.Responsibility
 }
 
 // ranked renders responsibilities in lookup order: claims, oldest first,
-// then those at it now, then in the last hour, then the rest.
+// then those at it now, then in the last hour, then the rest, and last the
+// standing ones of a whole repository, which every session in it has.
 func ranked(list []store.Responsibility) []api.Responsibility {
 	now := time.Now()
 	out := make([]api.Responsibility, len(list))
+	everyone := map[string]bool{}
 	for i, r := range list {
 		out[i] = apiResponsibility(r, now)
+		everyone[r.ID] = r.Standing && r.Scope.Kind == api.ScopeRepo
 	}
 	rank := func(r api.Responsibility) int {
 		switch {
+		case everyone[r.ID]:
+			return 4
 		case r.Kind == api.Claims:
 			return 0
 		case r.Activity == api.ActiveNow:

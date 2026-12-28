@@ -333,6 +333,9 @@ type RegisterSessionRequest struct {
 	// accepted until 0.7.0.
 	Branch string `json:"branch,omitempty"`
 	Ticket string `json:"ticket,omitempty"`
+	// Scopes are what the attributes show of what the session works on:
+	// its branch, ticket and merge request. See UpdateSessionRequest.
+	Scopes *[]Scope `json:"scopes,omitempty"`
 }
 
 // RegisterSessionResponse returns the session and the rooms it joined.
@@ -371,6 +374,11 @@ type UpdateSessionRequest struct {
 	// accepted until 0.7.0; they are ignored when Attributes is set.
 	Branch *string `json:"branch,omitempty"`
 	Ticket *string `json:"ticket,omitempty"`
+	// Scopes, when set, are the branch, ticket and merge request the
+	// session's attributes show: the server holds them as the session's
+	// derived working_on responsibilities, and no others of these. Not set
+	// keeps them.
+	Scopes *[]Scope `json:"scopes,omitempty"`
 }
 
 // JoinRoomRequest joins a session to a room keyed by something that exists.

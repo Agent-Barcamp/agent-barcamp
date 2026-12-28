@@ -44,6 +44,14 @@ type HelperWorkingOnRequest struct {
 	Text string `json:"text"`
 }
 
+// HelperClaims are the claims barcamp_working_on made for a session, by
+// responsibility id with when each was declared, which the helper keeps
+// with the session (GET and PUT /v1/sessions/{harness_session_id}/claims).
+// One declared again since is no longer the tool's to release.
+type HelperClaims struct {
+	Claims map[string]time.Time `json:"claims"`
+}
+
 // HelperWorkingOnResponse is the text the helper kept, cleaned
 // (CleanWorkingOn); "" when it was cleared. Text longer than MaxWorkingOn
 // answers 400 too_long and keeps what was set before.
