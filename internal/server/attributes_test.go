@@ -191,3 +191,52 @@ func TestLoadSessionConfig(t *testing.T) {
 		}
 	}
 }
+
+// A message's author and a room's participant carry the session's ticket
+// as their own field, unless only the owner may see it.
+func TestAuthorsCarryTheTicket(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	alice, bob := r.client(t, "dev:alice:acme-devs"), r.client(t, "dev:bob:acme-devs")
+	for _, c := range []struct {
+		harnessID  string
+		visibility api.AttributeVisibility
+		want       string
+	}{
+		{"shown", api.VisibleToReaders, "PROJ-1"},
+		{"hidden", api.VisibleToOwner, ""},
+	} {
+		var res api.RegisterSessionResponse
+		alice.must(http.StatusOK, "POST", "/api/v1/sessions", api.RegisterSessionRequest{
+			Harness: api.HarnessClaudeCode, HarnessSessionID: c.harnessID, Repo: "acme/api",
+			Attributes: []api.Attribute{{Name: "ticket", Value: "PROJ-1", Visibility: c.visibility}},
+			AutoJoin:   []api.RoomRef{{Kind: api.RoomRepo, Key: "acme/api"}},
+		}, &res)
+		room := res.Rooms[0].ID
+		m := alice.post(api.PostMessageRequest{SessionID: res.Session.ID, RoomID: room, Kind: api.KindNote, Body: "hello " + c.harnessID})
+		if m.Author.Ticket != c.want {
+			t.Errorf("%s: posted author ticket %q, want %q", c.harnessID, m.Author.Ticket, c.want)
+		}
+		var lookup api.MessageLookup
+		bob.must(http.StatusOK, "GET", "/api/v1/messages/"+m.ID, nil, &lookup)
+		if lookup.Author.Ticket != c.want {
+			t.Errorf("%s: author ticket %q, want %q", c.harnessID, lookup.Author.Ticket, c.want)
+		}
+		var participants []api.Participant
+		bob.must(http.StatusOK, "GET", "/api/v1/rooms/"+room+"/participants", nil, &participants)
+		var hits []api.SearchHit
+		bob.must(http.StatusOK, "GET", "/api/v1/search?q=hello+"+c.harnessID, nil, &hits)
+		for _, p := range participants {
+			if p.SessionID == res.Session.ID && p.Ticket != c.want {
+				t.Errorf("%s: participant ticket %q, want %q", c.harnessID, p.Ticket, c.want)
+			}
+		}
+		if len(hits) == 0 {
+			t.Fatalf("%s: no search hit", c.harnessID)
+		}
+		for _, h := range hits {
+			if h.SessionID == res.Session.ID && h.Owner.Ticket != c.want {
+				t.Errorf("%s: search hit ticket %q, want %q", c.harnessID, h.Owner.Ticket, c.want)
+			}
+		}
+	}
+}

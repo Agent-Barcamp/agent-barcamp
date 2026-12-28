@@ -64,7 +64,8 @@ func (r *messageRow) message() Message {
 	m.Author.SessionID, m.ThreadID, m.ToSessionID = deref(r.authorSession), deref(r.thread), deref(r.to)
 	// Messages reach every reader of their room, so only attributes
 	// visible to readers name the author's session.
-	m.Author.SessionName = api.SessionName(api.ReaderAttributes(r.attrs), m.Author.SessionID)
+	attrs := api.ReaderAttributes(r.attrs)
+	m.Author.SessionName, m.Author.Ticket = api.SessionName(attrs, m.Author.SessionID), api.Ticket(attrs)
 	if len(m.MentionHandles) == 0 {
 		m.MentionHandles = nil
 	}

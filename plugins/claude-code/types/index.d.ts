@@ -85,6 +85,8 @@ export type Principal = {
   /** What the session works on, else its branch, else a short id; absent from older servers. */
   session_handle?: string
   session_name?: string
+  /** The session's ticket key; absent without one, when only its owner may see it, and from older servers. */
+  ticket?: string
 }
 
 export type Exchange = Message & { room: InboxRoom; peer_id?: string; peer_handle?: string; waiting?: boolean; mentions?: string[] }

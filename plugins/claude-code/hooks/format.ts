@@ -2,7 +2,7 @@
 // under `node --test` against plugins/testdata/statusline.json, the cases the
 // helper's own renderer (Codex, the classic statusLine) must match too.
 
-import type { HelperStatus, InboxItem, InboxRoom, Principal, Session, Snapshot, StatusMemory, StatusRoom } from '../types'
+import type { Attribute, HelperStatus, InboxItem, InboxRoom, Principal, Session, Snapshot, StatusMemory, StatusRoom } from '../types'
 
 /** The colour role of a run of text. `brand` is Agent Barcamp itself, never a state. */
 export type Color = 'brand' | 'ok' | 'error' | 'attention' | 'question' | 'muted'
@@ -190,6 +190,14 @@ export function ruleNames(rules: readonly string[]): string {
 /** A person as people read them. */
 export function personName(who: Principal | undefined): string {
   return who?.display_name || who?.person || 'someone'
+}
+
+/**
+ * A session's ticket key, shown as its own field: the `ticket` of a message's
+ * author, else a session's `ticket` attribute; '' without one.
+ */
+export function ticketOf(who: { ticket?: string; attributes?: Attribute[] } | undefined): string {
+  return displayLine(who?.ticket ?? who?.attributes?.find(a => a.name === 'ticket')?.value ?? '', 40)
 }
 
 /** A session by what it works on, else its branch, else the start of its id. */

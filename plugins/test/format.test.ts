@@ -20,7 +20,7 @@ import {
   roomLabel,
   ruleName,
   ruleNames,
-  sessionName,
+  sessionName, ticketOf,
 } from '../claude-code/hooks/format.ts'
 import type { InboxItem } from '../claude-code/types/index.d.ts'
 
@@ -86,6 +86,14 @@ test('a session is named by what it works on, else its branch, else a short id',
   )
   assert.equal(sessionName({ ...base, attributes: [{ name: 'branch', value: 'feat/x' }] }), 'feat/x')
   assert.equal(sessionName(base), 'abcdef01')
+})
+
+test('the ticket is the author\'s field or the session\'s attribute', () => {
+  assert.equal(ticketOf({ ticket: 'PROJ-319' }), 'PROJ-319')
+  assert.equal(ticketOf({ attributes: [{ name: 'ticket', value: 'PROJ-7' }] }), 'PROJ-7')
+  assert.equal(ticketOf({ ticket: 'PROJ\u001b[31m-1\n' }), 'PROJ-1')
+  assert.equal(ticketOf({}), '')
+  assert.equal(ticketOf(undefined), '')
 })
 
 test('a question for you names the asking session and where it asks, as the web does', () => {

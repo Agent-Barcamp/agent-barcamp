@@ -161,6 +161,16 @@ func AttributeValue(attrs []Attribute, name string) string {
 	return ""
 }
 
+// MaxTicket caps the ticket key shown beside a session, in characters.
+const MaxTicket = 40
+
+// Ticket returns a session's ticket key, its ticket attribute, as one line
+// of at most MaxTicket characters; "" without one. Pass only the attributes
+// the reader may see: it is shown beside the session's handle.
+func Ticket(attrs []Attribute) string {
+	return Cap(OneLine(AttributeValue(attrs, "ticket")), MaxTicket)
+}
+
 // SessionName names a session for people: what it is working on (the
 // working_on attribute), else its branch, else the start of its id. It is
 // "" without a session.
