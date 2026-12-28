@@ -77,6 +77,11 @@ type refusal struct {
 // it.
 func (s *Server) checkScope(sc api.Scope) (api.Scope, *refusal) {
 	out, err := sc.Normalize()
+	// one spelling: a key that is one only in capitals is written so
+	if err == nil && out.Kind == api.ScopeTicket && !providers.ValidKey(s.Tasks, out.Key) &&
+		providers.ValidKey(s.Tasks, strings.ToUpper(out.Key)) {
+		out.Key = strings.ToUpper(out.Key)
+	}
 	if err != nil {
 		return sc, &refusal{http.StatusBadRequest, "bad_request", "scope: " + err.Error()}
 	}
@@ -111,22 +116,29 @@ func scopeCount(w http.ResponseWriter, scopes []api.Scope) bool {
 
 // mayTake returns why a session may not hold, or post about, a scope: a
 // repository its person does not read, or a ticket whose task room they may
-// not join.
-func (s *Server) mayTake(rd *reader, sess store.Session, sc api.Scope) (*refusal, error) {
+// not join. ctx bounds the question to the task provider, whose failure
+// refuses nobody. suggest has the refusal name what the scope may misspell,
+// for a caller who reads it.
+func (s *Server) mayTake(ctx context.Context, rd *reader, sess store.Session, sc api.Scope, suggest bool) (*refusal, error) {
 	switch {
 	case sc.Kind.InRepo():
 		ok, err := rd.repo(sc.Repo)
 		if err != nil || ok {
 			return nil, err
 		}
-		return &refusal{http.StatusForbidden, "forbidden", "you may not read this repository"}, nil
-	case sc.Kind == api.ScopeTicket:
-		task, err := s.Tasks.Lookup(rd.ctx, sc.Key)
-		if err != nil {
-			return nil, err
+		if !suggest {
+			return unreadable(), nil
 		}
-		if !task.Exists {
-			return &refusal{http.StatusNotFound, "not_found", "the provider does not know this ticket"}, nil
+		return s.forbiddenRepo(rd, sess.Repo, sc.Repo)
+	case sc.Kind == api.ScopeTicket:
+		task, err := s.Tasks.Lookup(ctx, sc.Key)
+		if err != nil {
+			s.Log.Warn("ticket lookup failed", "err", err)
+		} else if !task.Exists {
+			if !suggest {
+				return unknown(sc.Kind), nil
+			}
+			return s.unknownSubject(ctx, rd, sc)
 		}
 		ok, err := rd.ticket(sc.Key, sess.Repo)
 		if err != nil || ok {
@@ -352,13 +364,18 @@ func (s *Server) handleDeclare(w http.ResponseWriter, r *http.Request, id auth.I
 		return
 	}
 	rd := s.reader(ctx, id)
-	list := make([]store.NewResponsibility, len(req.Scopes))
-	for i, sc := range req.Scopes {
+	rctx, cancel := context.WithTimeout(ctx, resolveTimeout)
+	defer cancel()
+	var list []store.NewResponsibility
+	var scopes []api.Scope
+	for _, sc := range req.Scopes {
 		if sc, ok = s.scope(w, sc); !ok {
 			return
 		}
-		req.Scopes[i] = sc
-		no, err := s.mayTake(rd, sess, sc)
+		no, err := s.mayTake(rctx, rd, sess, sc, true)
+		if err == nil && no == nil {
+			sc, _, no, err = s.resolveScope(rctx, rd, sc, resolving{linked: sess.Repo})
+		}
 		if err != nil {
 			s.fail(w, r, err)
 			return
@@ -367,10 +384,15 @@ func (s *Server) handleDeclare(w http.ResponseWriter, r *http.Request, id auth.I
 			writeError(w, no.status, no.code, no.reason)
 			return
 		}
-		list[i] = store.NewResponsibility{Scope: sc, Kind: req.Kind, Origin: api.OriginDeclared, LinkedRepo: sess.Repo}
-		if !s.term(w, r, req.Term, &list[i]) {
+		// two spellings of one thing are one
+		if slices.Contains(scopes, sc) {
+			continue
+		}
+		n := store.NewResponsibility{Scope: sc, Kind: req.Kind, Origin: api.OriginDeclared, LinkedRepo: sess.Repo}
+		if !s.term(w, r, req.Term, &n) {
 			return
 		}
+		list, scopes = append(list, n), append(scopes, sc)
 	}
 	ids, err := s.Store.SaveResponsibilities(ctx, sess.ID, list)
 	if errors.Is(err, store.ErrResponsibilityLimit) {
@@ -382,7 +404,7 @@ func (s *Server) handleDeclare(w http.ResponseWriter, r *http.Request, id auth.I
 		s.fail(w, r, err)
 		return
 	}
-	all, err := s.Store.ScopedResponsibilities(ctx, req.Scopes)
+	all, err := s.Store.ScopedResponsibilities(ctx, scopes)
 	if err == nil {
 		all, err = rd.visible(all)
 	}
@@ -486,17 +508,52 @@ func (s *Server) lookup(rd *reader, sc api.Scope) (api.ScopeLookup, []store.Resp
 	return out, list, nil
 }
 
+// handleLookup answers who is responsible for a scope. session names the
+// caller's session, whose repository reads task rooms; checks says that the
+// caller looked for a branch in its checkout, local that it is there: only
+// then is a branch that nothing knows refused.
 func (s *Server) handleLookup(w http.ResponseWriter, r *http.Request, id auth.Identity) {
 	sc, ok := s.requestedScope(w, r)
 	if !ok {
 		return
 	}
-	out, _, err := s.lookup(s.reader(r.Context(), id), sc)
-	if err != nil {
-		s.fail(w, r, err)
-		return
+	ctx, q := r.Context(), r.URL.Query()
+	rd := s.reader(ctx, id)
+	how := resolving{checks: q.Has("checks"), local: q.Has("local")}
+	if sid := q.Get("session"); validID(sid) {
+		sess, err := s.Store.GetSession(ctx, sid)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			s.fail(w, r, err)
+			return
+		}
+		if err == nil && ownsSession(id, sess) {
+			how.linked = sess.Repo
+		}
 	}
-	writeJSON(w, http.StatusOK, out)
+	rctx, cancel := context.WithTimeout(ctx, resolveTimeout)
+	defer cancel()
+	sc, unverified, no, err := s.resolveScope(rctx, rd, sc, how)
+	var out api.ScopeLookup
+	if err == nil {
+		out, _, err = s.lookup(rd, sc)
+	}
+	// a repository the caller may not read answers as one that does not
+	// exist, unless it shows them something
+	if err == nil && no == nil && how.checks && sc.Kind.InRepo() && len(out.Responsibilities) == 0 {
+		var readable bool
+		if readable, err = rd.repo(sc.Repo); err == nil && !readable {
+			no, err = s.forbiddenRepo(rd, how.linked, sc.Repo)
+		}
+	}
+	switch {
+	case err != nil:
+		s.fail(w, r, err)
+	case no != nil:
+		writeError(w, no.status, no.code, no.reason)
+	default:
+		out.Scope, out.Unverified = &sc, unverified
+		writeJSON(w, http.StatusOK, out)
+	}
 }
 
 // Sizes of a page of the overview.
@@ -732,7 +789,7 @@ func (s *Server) handleTouch(w http.ResponseWriter, r *http.Request, id auth.Ide
 			var err error
 			// what a session may not read, it records and is told nothing
 			// about; a provider that fails costs the scope, not the answer
-			if no, err = s.mayTake(rd, sess, checked); err != nil {
+			if no, err = s.mayTake(ctx, rd, sess, checked, false); err != nil {
 				s.Log.Warn("scope check failed", "kind", checked.Kind, "err", err)
 				no = &refusal{http.StatusBadGateway, "provider_failed", "the provider did not answer"}
 			}
@@ -740,6 +797,10 @@ func (s *Server) handleTouch(w http.ResponseWriter, r *http.Request, id auth.Ide
 		if no != nil {
 			out.Refused = append(out.Refused, api.RefusedScope{Scope: sc, Code: no.code, Reason: no.reason})
 			continue
+		}
+		if checked.Kind.InRepo() {
+			// the access check asked for the repository, so this costs nothing
+			checked.Repo, _ = s.spelledRepo(ctx, checked.Repo)
 		}
 		scopes = append(scopes, checked)
 		if !req.Record || sess.Private {
@@ -945,7 +1006,7 @@ func (p *scopeReader) resolve(list []store.Responsibility, members []store.Sessi
 // resolved inside the post's transaction. The returned reach is filled by
 // the resolution. It answers the request itself when it returns false.
 func (s *Server) addressScope(w http.ResponseWriter, r *http.Request, id auth.Identity, room store.Room,
-	post *store.NewMessage, sc api.Scope) (*api.ScopeReach, bool) {
+	post *store.NewMessage, linked string, sc api.Scope) (*api.ScopeReach, bool) {
 	ctx := r.Context()
 	if room.Kind == api.RoomDirect {
 		writeError(w, http.StatusBadRequest, "bad_request", "scope is for a question, warning or note posted to a room")
@@ -959,9 +1020,25 @@ func (s *Server) addressScope(w http.ResponseWriter, r *http.Request, id auth.Id
 			return nil, false
 		}
 		if !ok {
-			writeError(w, http.StatusForbidden, "forbidden", "you may not read this repository")
+			no, err := s.forbiddenRepo(rd, linked, sc.Repo)
+			if err != nil {
+				s.fail(w, r, err)
+				return nil, false
+			}
+			writeError(w, no.status, no.code, no.reason)
 			return nil, false
 		}
+	}
+	rctx, cancel := context.WithTimeout(ctx, resolveTimeout)
+	defer cancel()
+	sc, _, no, err := s.resolveScope(rctx, rd, sc, resolving{linked: linked})
+	if err != nil {
+		s.fail(w, r, err)
+		return nil, false
+	}
+	if no != nil {
+		writeError(w, no.status, no.code, no.reason)
+		return nil, false
 	}
 	p := &scopeReader{s: s, sender: rd, room: room, kind: post.Kind, author: post.Author.SessionID,
 		whole: sc.Kind == api.ScopeRepo, seen: map[string]bool{}, may: map[string]bool{}}

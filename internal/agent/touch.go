@@ -43,6 +43,8 @@ type touchState struct {
 	asked map[touchKey]time.Time
 	// untold are the lines a session's agent was not handed yet.
 	untold map[string][]string
+	// trees are the tops of the working trees a session's touches were in.
+	trees map[string][]string
 	// off is until when the server is not asked: it has no touch endpoint.
 	off time.Time
 }
@@ -55,6 +57,7 @@ type touchKey struct {
 // forget drops what is kept of an ended session.
 func (t *touchState) forget(hsid string) {
 	delete(t.untold, hsid)
+	delete(t.trees, hsid)
 	for k := range t.asked {
 		if k.hsid == hsid {
 			delete(t.asked, k)
@@ -159,6 +162,7 @@ func (a *Agent) touchScopes(ctx context.Context, s Session, req api.HelperTouchR
 			continue
 		}
 		checkouts[top] = repo
+		a.keepTree(s.HarnessSessionID, top)
 		if !off[api.SourceRecentPaths] {
 			add(api.Scope{Kind: api.ScopePath, Repo: repo, Key: rel})
 		}
@@ -178,6 +182,20 @@ func (a *Agent) touchScopes(ctx context.Context, s Session, req api.HelperTouchR
 		}
 	}
 	return a.withoutSecrets(scopes)
+}
+
+// keepTree remembers a working tree the session changes files in, to check
+// the scopes it names later.
+func (a *Agent) keepTree(hsid, top string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if slices.Contains(a.touches.trees[hsid], top) {
+		return
+	}
+	if a.touches.trees == nil {
+		a.touches.trees = map[string][]string{}
+	}
+	a.touches.trees[hsid] = append(a.touches.trees[hsid], top)
 }
 
 // switchedOff are the source types of the attributes the workstation
@@ -363,7 +381,7 @@ func holderName(p api.Principal) string {
 // a slash, and another repository than the session's is named.
 func scopeLabel(sc api.Scope, repo string, touched []api.Scope) string {
 	if sc.Kind == api.ScopePath && slices.ContainsFunc(touched, func(t api.Scope) bool {
-		return t.Kind == api.ScopePath && t.Repo == sc.Repo && strings.HasPrefix(t.Key, sc.Key+"/")
+		return t.Kind == api.ScopePath && strings.EqualFold(t.Repo, sc.Repo) && strings.HasPrefix(t.Key, sc.Key+"/")
 	}) {
 		sc.Key += "/"
 	}

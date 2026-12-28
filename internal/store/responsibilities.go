@@ -246,6 +246,21 @@ func (s *Store) ResponsibilityGroups(ctx context.Context) ([]ResponsibilityGroup
 	})
 }
 
+// scopeKeysLimit bounds the keys ScopeKeys returns.
+const scopeKeysLimit = 5000
+
+// ScopeKeys returns the keys that active responsibilities of a kind in a
+// repository name, each once. The caller must be one who reads it.
+func (s *Store) ScopeKeys(ctx context.Context, kind api.ScopeKind, repo string) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT DISTINCT r.scope_key FROM responsibilities r JOIN sessions s ON s.id = r.session_id
+		WHERE `+activeSQL+` AND r.scope_kind = $1 AND r.scope_repo = $2 ORDER BY r.scope_key LIMIT $3`,
+		string(kind), repo, scopeKeysLimit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 // ResponsibilityFilter selects responsibilities; empty fields match
 // everything.
 type ResponsibilityFilter struct {

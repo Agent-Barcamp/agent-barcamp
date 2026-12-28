@@ -36,10 +36,20 @@ type AccessProvider interface {
 	RepoExists(ctx context.Context, repo string) (bool, error)
 }
 
+// RepoSpeller is an access provider that knows how a repository is spelled.
+type RepoSpeller interface {
+	// RepoSpelling returns the repository's path as the provider writes it,
+	// or "" if it does not know it.
+	RepoSpelling(ctx context.Context, repo string) (string, error)
+}
+
 // Task is what a task provider knows about a ticket.
 type Task struct {
 	Exists bool
 	Done   bool
+	// Key is the key the provider files the ticket under when it is not the
+	// one asked for, else "".
+	Key string
 }
 
 // TaskProvider answers questions about tickets.

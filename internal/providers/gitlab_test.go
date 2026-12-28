@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -132,5 +134,49 @@ func TestGitLabAPIErrorPropagates(t *testing.T) {
 	g, _ := NewGitLab(GitLabConfig{BaseURL: srv.URL, Token: "wrong"})
 	if _, err := g.CanRead(context.Background(), Subject{Person: "alice"}, "acme/api"); err == nil {
 		t.Fatal("want error for refused token")
+	}
+}
+
+func TestGitLabResolves(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		write := func(v any) { _ = json.NewEncoder(w).Encode(v) }
+		switch q := r.URL.Query(); {
+		case strings.EqualFold(r.URL.Path, "/api/v4/projects/acme/api"):
+			write(map[string]any{"id": 10, "path_with_namespace": "Acme/api"})
+		case r.URL.Path == "/api/v4/projects/10/repository/branches" && q.Get("search") == "^fe":
+			write([]map[string]any{{"name": "feat/login"}})
+		case r.URL.Path == "/api/v4/projects/10/merge_requests" && q.Get("source_branch") == "feat/merged":
+			write([]map[string]any{{"iid": 4}})
+		case r.URL.Path == "/api/v4/projects/10/merge_requests" && q.Get("source_branch") == "":
+			write([]map[string]any{{"iid": 4}, {"iid": 12}})
+		case r.URL.Path == "/api/v4/projects/10/merge_requests":
+			write([]map[string]any{})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	g, err := NewGitLab(GitLabConfig{BaseURL: srv.URL, Token: "secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if name, err := g.RepoSpelling(ctx, "ACME/API"); err != nil || name != "Acme/api" {
+		t.Fatalf("spelling %q %v", name, err)
+	}
+	if name, err := g.RepoSpelling(ctx, "acme/none"); err != nil || name != "" {
+		t.Fatalf("unknown %q %v", name, err)
+	}
+	branches := g.Branches()
+	if got, err := branches.(SubjectLister).Keys(ctx, "acme/api", "feat/logn"); err != nil || !slices.Equal(got, []string{"feat/login"}) {
+		t.Fatalf("branches %v %v", got, err)
+	}
+	for name, want := range map[string]bool{"feat/merged": true, "feat/never": false} {
+		if got, err := branches.(SubjectHistory).Existed(ctx, "acme/api", name); err != nil || got != want {
+			t.Fatalf("existed %s: %v %v", name, got, err)
+		}
+	}
+	if got, err := g.MergeRequests().(SubjectLister).Keys(ctx, "acme/api", "21"); err != nil || !slices.Equal(got, []string{"4", "12"}) {
+		t.Fatalf("merge requests %v %v", got, err)
 	}
 }
