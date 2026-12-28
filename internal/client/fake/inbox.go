@@ -164,7 +164,7 @@ func (s *Server) inboxLocked(person string, scope inboxScope) []InboxItem {
 		item := InboxItem{
 			ID: m.ID, Type: InboxQuestion, CreatedAt: m.CreatedAt, Reason: reason,
 			Room:     &InboxRoom{ID: room.ID, Kind: room.Kind, Key: room.Key},
-			ThreadID: thread, Author: author, Body: m.Body, ToSessionID: to,
+			ThreadID: thread, Author: author, Body: m.Body, ToSessionID: s.askedTo[m.ID],
 		}
 		if dismissed {
 			item.DismissedAt = &dismissedAt
@@ -177,7 +177,8 @@ func (s *Server) inboxLocked(person string, scope inboxScope) []InboxItem {
 		}
 		sessionID, seqText, _ := strings.Cut(key, "/")
 		id := "turn:" + sessionID + ":" + seqText
-		if !mine[sessionID] {
+		// held turns are the person's, whichever session is asked about
+		if s.sessions[sessionID].Owner.Person != person {
 			continue
 		}
 		seq, _ := strconv.ParseInt(seqText, 10, 64)

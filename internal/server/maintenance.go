@@ -11,10 +11,11 @@ import (
 const partitionsAhead = 2
 
 // Maintain runs the maintenance jobs once, unless another replica is running
-// them: it creates upcoming partitions, closes idle task rooms and those of
-// done tickets, deletes expired messages, turns and summaries, works through
-// queued object deletions, ends responsibilities and pins whose term or
-// subject ended, drops empty past partitions, and prunes events,
+// them: it creates upcoming partitions, stops sessions silent for longer
+// than their term, closes idle task rooms and those of done tickets,
+// deletes expired messages, turns and summaries, works through queued
+// object deletions, ends responsibilities and pins whose term or subject
+// ended, drops empty past partitions, and prunes events,
 // deliveries, idempotency keys, tombstones, the access log, ended pins and
 // expired web sign-ins.
 func (s *Server) Maintain(ctx context.Context) error {
@@ -34,6 +35,9 @@ func (s *Server) maintain(ctx context.Context) error {
 	now := time.Now()
 	var errs []error
 	if err := s.Store.EnsurePartitions(ctx, now, partitionsAhead); err != nil {
+		errs = append(errs, err)
+	}
+	if err := s.Store.EndSilentSessions(ctx, s.cfg.SessionSilentEnd); err != nil {
 		errs = append(errs, err)
 	}
 	if err := s.closeTaskRooms(ctx, now); err != nil {

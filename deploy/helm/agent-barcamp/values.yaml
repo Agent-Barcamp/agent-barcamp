@@ -35,6 +35,7 @@ config:
   # Comma-separated scope kinds of responsibilities; empty takes all.
   scopeKinds: ""
   responsibilityMaxTerm: 30d
+  sessionSilentEnd: 24h
   taskIdleClose: 14d
   taskRetention: 30d
   repoRetention: 90d

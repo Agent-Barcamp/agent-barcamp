@@ -125,8 +125,9 @@ func (s *Store) RevokeWorkstation(ctx context.Context, id string) error {
 		if tag.RowsAffected() == 0 {
 			return ErrNotFound
 		}
-		_, err = tx.Exec(ctx, `UPDATE sessions SET state = 'ended', ended_at = now()
-			WHERE workstation_id = $1 AND ended_at IS NULL`, id)
+		// those stopped for their silence are over for good too
+		_, err = tx.Exec(ctx, `UPDATE sessions SET state = 'ended', ended_at = COALESCE(ended_at, now()), silent_end = NULL
+			WHERE workstation_id = $1 AND (ended_at IS NULL OR silent_end IS NOT NULL)`, id)
 		return err
 	})
 }

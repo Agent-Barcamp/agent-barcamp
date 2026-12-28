@@ -35,7 +35,7 @@ function world(
   on: On,
   routes: Route[] | null,
   answers: string[] = [],
-  options: { fills?: boolean; draft?: string; delay?: number | (() => Promise<void>); sessionId?: () => string } = {},
+  options: { fills?: boolean; draft?: string; paneOpen?: boolean; delay?: number | (() => Promise<void>); sessionId?: () => string } = {},
 ) {
   const clock = mock.clock(on, { now: Date.parse('2026-12-10T14:00:00Z') })
   mock.env(on, { AGENT_BARCAMP_SOCKET: SOCKET, HOME: '/home/someone' })
@@ -50,7 +50,7 @@ function world(
     opened.push({ id: e.id, focus: e.focus })
     return { value: { isPlaced: true } }
   })
-  on('ui.panes', () => ({ value: [] }))
+  on('ui.panes', () => ({ value: options.paneOpen ? [{ id: 'barcamp' }] : [] }) as never)
   // `$.ui.scroll` and `$.ui.focus` have no implementation under the kit: the
   // mod goes on without them, as on a surface that refuses them.
   on('prompt.read', () => ({ value: { text: options.draft ?? '', cursor: 0 } }))
@@ -313,6 +313,32 @@ test('x puts the question aside, u brings it back for a while, then the band goe
 
   await ui.unmount()
 })
+
+// a helper of 0.12.1 counted the person's inbox, which could miss what waited
+// for the session; the pane emptied its copy at every poll
+for (const forYou of [0, 1]) {
+  test(`a waiting question stays in the pane across polls when the status counts ${forYou}`, async ($, on) => {
+    const routes = inboxRoutes([QUESTION])
+    routes[0] = { method: 'GET', path: '/v1/status', body: status({ state: 'ok' }, forYou) }
+    const { clock, requests } = world(on, routes, [], { paneOpen: true })
+
+    await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+    await clock.advance(1000)
+    await $.command.run({ ...TYPED, args: '' })
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    for (let second = 0; second < 40; second++) {
+      expect(await ui.find({ type: 'Text', text: /Dana/ })).toBeDefined()
+      await clock.advance(1000)
+    }
+    expect(requests.filter(one => one.path === '/v1/inbox?session=srv-1').length).toBeGreaterThan(10)
+    // answered: it goes with the next refresh
+    routes[0] = { method: 'GET', path: '/v1/status', body: status({ state: 'ok' }, 0) }
+    routes[1] = { method: 'GET', path: '/v1/inbox', body: { items: [], count: 0 } }
+    await clock.advance(3000)
+    expect(await ui.find({ type: 'Text', text: /Dana/ })).toBeUndefined()
+    await ui.unmount()
+  })
+}
 
 test('the offer to undo a dismissal goes after a while', async ($, on) => {
   const routes = inboxRoutes([QUESTION])

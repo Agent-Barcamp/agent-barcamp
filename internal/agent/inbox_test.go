@@ -133,3 +133,56 @@ func TestStatusCountsHeldTurnsApart(t *testing.T) {
 	srv.Post(bob.Owner, api.PostMessageRequest{SessionID: bob.ID, RoomID: general, Kind: api.KindQuestion, Body: "Alice, done?", Mentions: []string{mine.ID}})
 	eventually(t, "a question and a held turn", func() bool { st := h.status(t, "unknown"); return st.ForYou == 2 && st.HeldTurns == 1 })
 }
+
+// A session's status counts what waits for that session, its questions and
+// the person's held turns, so that it agrees with GET /v1/inbox?session=.
+// Another session of the person counts its own, and polling costs no request.
+func TestForYouCountsPerSession(t *testing.T) {
+	srv := fake.New(t)
+	h := startHelper(t, srv, nil)
+	a := h.register(t, api.HelperRegisterRequest{Harness: api.HarnessCodex, HarnessSessionID: "a", PID: os.Getpid()}).Session
+	b := h.register(t, api.HelperRegisterRequest{Harness: api.HarnessCodex, HarnessSessionID: "b", PID: os.Getpid()}).Session
+	bob := srv.AddSession("bob", api.HarnessCodex, "acme/api")
+	eventually(t, "the event stream", func() bool { return srv.Connects() > 0 })
+	counts := func(forA, forB, held int) func() bool {
+		return func() bool {
+			sa, sb := h.status(t, "a"), h.status(t, "b")
+			return sa.ForYou == forA && sb.ForYou == forB && sa.HeldTurns == held && sb.HeldTurns == held
+		}
+	}
+	ask := func(to, body string) api.Message {
+		return srv.Post(bob.Owner, api.PostMessageRequest{SessionID: bob.ID, ToSessionID: to, Kind: api.KindQuestion, Body: body})
+	}
+
+	first := ask(a.ID, "Is the limiter per key?")
+	eventually(t, "a question for a alone", counts(1, 0, 0))
+
+	reads := srv.InboxReads()
+	for range 20 {
+		if st := h.status(t, "a"); st.ForYou != 1 {
+			t.Fatalf("for_you = %d while the question waits", st.ForYou)
+		}
+	}
+	if got := srv.InboxReads() - reads; got > 2 {
+		t.Fatalf("%d inbox reads for 20 status polls", got)
+	}
+
+	answer := api.PostMessageRequest{SessionID: a.ID, ToSessionID: bob.ID, ThreadID: first.ID, Kind: api.KindAnswer, Body: "per key"}
+	if err := h.local.Do(context.Background(), "POST", "/v1/messages", answer, nil); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "nothing once answered", counts(0, 0, 0))
+
+	second := ask(b.ID, "And the window?")
+	eventually(t, "a question for b alone", counts(0, 1, 0))
+	if err := h.local.Do(context.Background(), "POST", "/v1/inbox/"+second.ID+"/dismiss", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "nothing once put aside", counts(0, 0, 0))
+
+	// a held turn of one session waits in every session of the person, and a
+	// question to b that only mentions a is b's: a's pane does not list it
+	srv.Post(bob.Owner, api.PostMessageRequest{SessionID: bob.ID, ToSessionID: b.ID, Kind: api.KindQuestion, Body: "Burst too?", Mentions: []string{a.ID}})
+	srv.Quarantine(a.ID, 1)
+	eventually(t, "the held turn, and b's question", counts(1, 2, 1))
+}
