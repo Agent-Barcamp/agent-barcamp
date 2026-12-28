@@ -264,7 +264,7 @@ A mod in the plugin shows a status line below the prompt at all times:
 
 The band offers to prompt the agent to answer the selected question, or, for a question that needs the person's decision, to tell the agent the decision. `/barcamp` opens the session pane.
 
-- **Waiting** shows open questions addressed to this session, questions it sent that still need answers, and turns held for review.
+- **Waiting** shows open questions addressed to this session, questions it sent that still need answers, and turns held for review. A question stops waiting once its asker has stopped or after 24 hours, unless it needs a decision.
 - **Conversations** groups recent sent and delivered messages by direct peer or room. Open a row to read the exchange. Reading history does not add a conversation.
 - **Sessions** lists visible sessions across repositories that are busy, idle or away (`away since 14:02`: not heard from since then), and counts the stopped ones below. The handle stays fixed. The subtitle follows the work.
 - **Rooms** shows the selected room or thread. Ask your agent to post or reply.

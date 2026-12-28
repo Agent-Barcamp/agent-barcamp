@@ -3,13 +3,15 @@
 // Every value a peer wrote goes through displayLine.
 
 import type { MessageKind, MessageLookup, Principal, Session } from '../types'
-import { clockTime, displayLine, personName, scopeRef, subtitleOf, THEME, ticketOf } from './format.ts'
+import { displayLine, personName, scopeRef, stamp, stoppedText, subtitleOf, THEME, ticketOf } from './format.ts'
+import type { RowTime } from './format.ts'
+
+export { stamp }
+export type { RowTime }
 
 export type RowField = { label: string; text: string; attention?: true }
 
 export type Row = { mark: '▲' | '⚑'; fields: RowField[] }
-
-export type RowTime = { now: number; timeZone?: string }
 
 /** The longest subject, as the server limits it. */
 const MAX_SUBJECT = 80
@@ -42,18 +44,6 @@ export function principalOf(session: Session): Principal {
     session_name: session.session_name,
     ticket: ticketOf(session),
   }
-}
-
-/** `14:02`, with the day when it is not today: `yesterday 16:40`, `8 Dec 16:40`. */
-export function stamp(iso: string, { now, timeZone }: RowTime): string {
-  const time = clockTime(iso, timeZone)
-  if (time === '') return ''
-  const day = (at: number) =>
-    new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone }).format(new Date(at))
-  const on = day(Date.parse(iso))
-  if (on === day(now)) return time
-  if (on === day(now - 86_400_000)) return `yesterday ${time}`
-  return `${on.endsWith(day(now).slice(-4)) ? on.slice(0, -5) : on} ${time}`
 }
 
 /** `sent 14:02 · arrived 14:31, 29 min later`; only `sent` where the arrival is unknown. */
@@ -142,7 +132,12 @@ export function incomingRow(message: MessageLookup, at: RowTime): Row {
     fields: [
       ...field('From', ...senderLines(message.author)),
       ...field('Why', why(message)),
-      ...field('When', whenText(message.created_at, message.delivery?.arrived_at, at)),
+      ...field(
+        'When',
+        message.stopped_until
+          ? stoppedText(message.created_at, message.stopped_until, at)
+          : whenText(message.created_at, message.delivery?.arrived_at, at),
+      ),
       ...about(message),
       ...next(message),
     ],

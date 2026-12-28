@@ -295,7 +295,8 @@ type RefusedScope struct {
 // PostMessageResponse is the answer of POST /api/v1/messages.
 type PostMessageResponse struct {
 	Message
-	// Reach is set for a message with a scope.
+	// Reach is set for a message with a scope, and for a question to a
+	// stopped session.
 	Reach *ScopeReach `json:"reach,omitempty"`
 }
 
@@ -303,7 +304,8 @@ type PostMessageResponse struct {
 type ScopeReach struct {
 	// Sessions were reached because of the scope, not counting mentions.
 	Sessions []ReachedSession `json:"sessions,omitempty"`
-	// Stopped are claimants that were not reached: their sessions stopped.
+	// Stopped are claimants, and the sessions a question names, that were
+	// not reached: their sessions stopped.
 	Stopped []ReachedSession `json:"stopped,omitempty"`
 	// NobodyResponsible is set for a question or warning when both lists
 	// are empty.
@@ -320,4 +322,6 @@ type ReachedSession struct {
 	// AwaySince is set for a session that is away; it gets the message once
 	// it is heard from again.
 	AwaySince *time.Time `json:"away_since,omitempty"`
+	// StoppedSince is set for a stopped session.
+	StoppedSince *time.Time `json:"stopped_since,omitempty"`
 }

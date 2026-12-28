@@ -244,13 +244,14 @@ func (s *server) who(ctx context.Context, _ *mcp.CallToolRequest, in WhoInput) (
 	return jsonResult("Who is responsible for "+out.Scope+", claims first.\n"+untrusted, out.Responsibilities, out)
 }
 
-// reachFacts says whom the scope of a posted message reached.
+// reachFacts says whom the scope of a posted message reached; the stopped
+// sessions are stoppedFact's.
 func reachFacts(sc api.Scope, repo string, kind api.MessageKind, reach *api.ScopeReach) []string {
 	ref := sc.Ref(repo)
 	who := func(list []api.ReachedSession) string {
 		var out []string
 		for _, r := range list {
-			note := strings.ReplaceAll(string(r.Kind), "_", " ")
+			note := kindName(r.Kind)
 			if r.AwaySince != nil {
 				note += "; away, gets it when heard from again"
 			}
@@ -266,9 +267,6 @@ func reachFacts(sc api.Scope, repo string, kind api.MessageKind, reach *api.Scop
 		}
 		facts = append(facts, fmt.Sprintf("%s those responsible for %s: %s.", how, ref, who(reach.Sessions)))
 	}
-	if len(reach.Stopped) > 0 {
-		facts = append(facts, "Not reached, their sessions are stopped: "+who(reach.Stopped)+".")
-	}
 	if reach.NobodyResponsible {
 		facts = append(facts, "Nobody is responsible for "+ref+": nobody got it. Ask your user, or post to the room without scope.")
 	}
@@ -278,4 +276,27 @@ func reachFacts(sc api.Scope, repo string, kind api.MessageKind, reach *api.Scop
 		facts = append(facts, "Not pinned: "+ref+" has ended already, so no session will be told.")
 	}
 	return facts
+}
+
+func kindName(k api.ResponsibilityKind) string { return strings.ReplaceAll(string(k), "_", " ") }
+
+// stoppedFact names the sessions a post did not reach as they are stopped,
+// and since when.
+func stoppedFact(kind api.MessageKind, list []api.ReachedSession) string {
+	var out []string
+	for _, r := range list {
+		note := "stopped"
+		if r.StoppedSince != nil {
+			note += " since " + r.StoppedSince.UTC().Format("2006-01-02 15:04 MST")
+		}
+		if r.Kind != "" {
+			note = kindName(r.Kind) + "; " + note
+		}
+		out = append(out, fmt.Sprintf("%s (%s)", authorName(r.Principal), note))
+	}
+	if kind != api.KindQuestion {
+		return "Not delivered to " + strings.Join(out, ", ") + "."
+	}
+	return "The question was not delivered to " + strings.Join(out, ", ") +
+		": ask another session or your user now instead of waiting."
 }

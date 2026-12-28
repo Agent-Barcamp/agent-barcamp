@@ -62,6 +62,20 @@ func (s *Store) GetSession(ctx context.Context, id string) (Session, error) {
 	return getSession(ctx, s.pool, id)
 }
 
+// stoppedUntil selects when the session of the id came back, if the message
+// sent at the time sent falls into its last stop.
+func stoppedUntil(id, sent string) string {
+	return `(SELECT revived_at FROM sessions WHERE id = ` + id + ` AND ` + sent + ` >= stopped_at AND ` + sent + ` < revived_at)`
+}
+
+// StoppedUntil returns when a session came back from the stop during which
+// sent lies, and nil when it lies in none.
+func (s *Store) StoppedUntil(ctx context.Context, id string, sent time.Time) (*time.Time, error) {
+	var until *time.Time
+	err := s.pool.QueryRow(ctx, `SELECT `+stoppedUntil("$1", "$2"), id, sent).Scan(&until)
+	return until, err
+}
+
 // SessionLabel is how readers see a session in lists: its name, ticket,
 // state and when it was last heard from.
 type SessionLabel struct {
@@ -149,6 +163,8 @@ func (s *Store) RegisterSession(ctx context.Context, ws Workstation, n NewSessio
 			ON CONFLICT (workstation_id, harness, harness_session_id) DO UPDATE SET
 				repo = excluded.repo, repos = `+addRepos("sessions.repos", "excluded.repos")+`,
 				attributes = excluded.attributes,
+				stopped_at = COALESCE(sessions.ended_at, sessions.stopped_at),
+				revived_at = CASE WHEN sessions.ended_at IS NULL THEN sessions.revived_at ELSE now() END,
 				state = 'idle', ended_at = NULL, last_seen_at = now()
 			RETURNING id`,
 			ws.Person, ws.DisplayName, ws.ID, string(n.Harness), n.HarnessSessionID, n.Repo, attrs).Scan(&id)
@@ -257,6 +273,8 @@ func updateSession(ctx context.Context, tx pgx.Tx, before Session, upd SessionUp
 			ended_at = CASE WHEN $2 = 'ended' THEN COALESCE(ended_at, now())
 				WHEN $2 IS NOT NULL AND ended_at = silent_end THEN NULL ELSE ended_at END,
 			silent_end = CASE WHEN $2 IS NULL THEN silent_end END,
+			stopped_at = CASE WHEN $2 <> 'ended' AND ended_at = silent_end THEN ended_at ELSE stopped_at END,
+			revived_at = CASE WHEN $2 <> 'ended' AND ended_at = silent_end THEN now() ELSE revived_at END,
 			private = $3,
 			attributes = $4,
 			repo = $5,

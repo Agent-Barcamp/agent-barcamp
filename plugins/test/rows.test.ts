@@ -118,3 +118,15 @@ test('a delivery by scope says whom the message is for', () => {
   assert.equal(why({ ...warning, delivery: delivered('scope') }), 'Why|! warning to whoever is responsible for merge_request:acme/web:7 · #acme/gateway')
   assert.equal(text(outgoingRow(question, [], AT))[0], 'To|whoever is responsible for ci/pipeline')
 })
+
+test('a question sent while this session was stopped says so', () => {
+  const question: MessageLookup = {
+    ...answer,
+    kind: 'question',
+    thread_root: undefined,
+    created_at: '2026-12-10T10:30:00Z',
+    stopped_until: '2026-12-10T14:11:00Z',
+    delivery: { reason: 'question', arrived_at: '2026-12-10T14:12:00Z' },
+  }
+  assert.ok(text(incomingRow(question, AT)).includes('When|sent 10:30 · this session was stopped until 14:11'))
+})

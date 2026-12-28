@@ -700,7 +700,8 @@ func (p *scopeReader) resolve(list []store.Responsibility, members []store.Sessi
 		case r.Session.EndedAt != nil:
 			if r.Kind == api.Claims && !gone[r.Session.ID] {
 				gone[r.Session.ID] = true
-				p.reach.Stopped = append(p.reach.Stopped, api.ReachedSession{Principal: holder(r.Session), Kind: r.Kind})
+				p.reach.Stopped = append(p.reach.Stopped, api.ReachedSession{Principal: holder(r.Session), Kind: r.Kind,
+					StoppedSince: r.Session.EndedAt})
 			}
 		default:
 			warned = append(warned, r)

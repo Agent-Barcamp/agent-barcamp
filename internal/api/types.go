@@ -196,6 +196,8 @@ type MessageLookup struct {
 	// DecisionPending is set for a question that needs a decision and has
 	// no answer from an asked session yet.
 	DecisionPending bool `json:"decision_pending,omitempty"`
+	// StoppedUntil is InboxItem's, for the session the caller named.
+	StoppedUntil *time.Time `json:"stopped_until,omitempty"`
 	// Delivery is how the message reached the session the caller named.
 	// Only the helper sets it, from its own record.
 	Delivery *SessionDelivery `json:"delivery,omitempty"`
@@ -797,6 +799,9 @@ type InboxItem struct {
 	CreatedAt time.Time `json:"created_at"`
 	// Reason says why the item waits: ReasonAskedSession or ReasonHeld.
 	Reason string `json:"reason,omitempty"`
+	// StoppedUntil is set for a question sent while the selected session
+	// was stopped, to when it came back.
+	StoppedUntil *time.Time `json:"stopped_until,omitempty"`
 	// DismissedAt is set in the list of dismissed questions.
 	DismissedAt *time.Time `json:"dismissed_at,omitempty"`
 	// Room and ThreadID are set for questions: the thread to answer in is
