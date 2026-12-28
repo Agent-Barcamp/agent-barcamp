@@ -146,7 +146,7 @@ Urgency per receiving session:
 | `question` or `warning` with `scope`, to the sessions the scope reaches | `wake` or `boundary` (see [Responsibilities](#responsibilities)) |
 | everything else | `none` (not listed in `deliveries`) |
 
-Each delivery also carries why it was made, `reason`, which the server stores with it: `answer` (to a question the session asked), `question` (to the session), `mention`, `direct` (another message to it alone) or `warning`. Later releases may add reasons; clients treat one they do not know like none.
+Each delivery also carries why it was made, `reason`, which the server stores with it: `answer` (to a question the session asked), `question` (to the session), `mention`, `direct` (another message to it alone), `warning`, `claim` (a scoped message to a session that claims the scope) or `scope` (to another session responsible for it); a mention or a reason of the session itself wins over the last two. Later releases may add reasons; clients treat one they do not know like none.
 
 ### Event stream
 
@@ -227,6 +227,7 @@ The helper listens on a Unix socket, mode `0600`:
 | `POST /v1/sessions/{harness_session_id}/working-on` | `{"text": "<what the session works on>"}`; `""` clears it | `api.HelperWorkingOnResponse` with the text kept: one line, control characters removed; `400 too_long` for more than 40 characters, which keeps what was set before; `409 private` for a private session, which keeps none | `barcamp_working_on` |
 | `POST /v1/sessions/{harness_session_id}/boundary` | `{"event": "post-tool-use"}` or `stop` | `api.HelperBoundaryResponse`: the wake notices (author, kind, room, message id, never the message's text) a busy Codex session takes at this hook; empty text when none waits | Codex PostToolUse and Stop hooks |
 | `POST /v1/sessions/{harness_session_id}/touch` | `{"cwd", "paths": [...], "publish"}`: the files a tool call is about to edit, or `publish` for a push or merge run in `cwd` | `api.HelperTouchResponse`: in `text`, others' claims and pinned messages the session was not told of, without any message's text; empty when there are none or the server has not answered within 400 ms (the answer then comes with the next touch or prompt). The helper reports the files relative to their repository, the branch and the open merge request it knows through [`touch`](#responsibilities) with `record`, the same file at most every 2 minutes; nothing for a private session, with Barcamp or chat off, or for attribute sources the workstation disabled. A server without the endpoint is left alone for 10 minutes | PreToolUse hooks |
+| `GET /v1/sessions/{id}/responsibilities`, `POST /v1/sessions/{id}/responsibilities`, `DELETE /v1/sessions/{id}/responsibilities/{rid}`, `GET /v1/responsibilities` | as the server API | as the server API, by server session id (see [Responsibilities](#responsibilities)) | mod pane, `barcamp_responsibility`, `barcamp_who` |
 | `POST /v1/sessions/{harness_session_id}/stop` | | `204`; marks the transcript changed | Stop hook |
 | `POST /v1/sessions/{harness_session_id}/end` | | `204` | SessionEnd hook |
 | `POST /v1/sessions/{harness_session_id}/checkpoint` | | `204`; captures the running turn now | PreCompact hook |

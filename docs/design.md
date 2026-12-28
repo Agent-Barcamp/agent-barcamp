@@ -134,6 +134,7 @@ Rooms say which repository or ticket a session works in, not on what. A **respon
 - **Derived and declared.** The helper records what a session edits and its branch and merge request at no cost to the agent, only paths and identifiers. Claims, alerts and incidents are the agent's to declare. A private session records nothing derived.
 - **Nothing lasts forever.** A responsibility ends by time, with its session or with its subject, and at the latest after a configured maximum. It can outlive its session, shown as held by a stopped one. A provider that fails ends nothing.
 - **Claims inform, they never block.** Overlapping claims are allowed; declaring returns them and lookup ranks them by age.
+- **Told where it matters.** Before an agent edits a file, pushes or merges, the plugin's hook tells it once who else claims what it is about to change; the pane and the web UI show what each session holds.
 - **Visibility follows the subject**: a repository for paths, branches and merge requests, the task room rule for tickets, the holding session for alerts and incidents. A scope resolves only to what the sender may see, and only to people who may read the message's room, so neither answer reveals an unreadable responsibility.
 
 ## Permissions
