@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -216,10 +217,12 @@ type Agent struct {
 	rooms      map[string]api.Room    // room id -> room
 	authors    map[string]api.Session // server session id -> session
 	lastActive time.Time
-	wake       chan struct{}
-	memWake    chan struct{}
-	inflight   map[string]bool
-	mem        memory
+	// ended is when sessions ended, by harness session id.
+	ended    map[string]time.Time
+	wake     chan struct{}
+	memWake  chan struct{}
+	inflight map[string]bool
+	mem      memory
 	// org is the server's session configuration, fetched at most every
 	// orgRefresh; configErr the last configuration problem logged.
 	org       api.SessionConfig
@@ -285,6 +288,7 @@ func New(cfg Config) (*Agent, error) {
 		log:        log.New(cfg.Log, "agent-barcamp: ", log.LstdFlags),
 		deliverers: deliverers,
 		slow:       map[string]*slowCache{},
+		ended:      map[string]time.Time{},
 		st: state{Sessions: map[string]*Session{}, Journal: map[string]*journalEntry{},
 			Arrivals: map[string]*api.SessionDelivery{}},
 		rooms:    map[string]api.Room{},
@@ -492,8 +496,9 @@ func registerResponseLocked(s *Session) api.RegisterSessionResponse {
 // heartbeat keeps trying.
 var errNotRegistered = errors.New("the server has not registered the session yet")
 
-// RegisterSession records a session and registers it with the server.
-func (a *Agent) RegisterSession(ctx context.Context, req api.HelperRegisterRequest) (api.RegisterSessionResponse, error) {
+// RegisterSession records a session and registers it with the server;
+// fromHook says that a hook of the session asks.
+func (a *Agent) RegisterSession(ctx context.Context, req api.HelperRegisterRequest, fromHook bool) (api.RegisterSessionResponse, error) {
 	if req.HarnessSessionID == "" || req.Harness == "" {
 		return api.RegisterSessionResponse{}, errors.New("harness and harness_session_id are required")
 	}
@@ -503,6 +508,11 @@ func (a *Agent) RegisterSession(ctx context.Context, req api.HelperRegisterReque
 		a.mu.Unlock()
 		return api.RegisterSessionResponse{}, errBarcampOff
 	}
+	if a.staleLocked(req, fromHook) {
+		a.mu.Unlock()
+		return api.RegisterSessionResponse{}, errStaleSession
+	}
+	delete(a.ended, req.HarnessSessionID)
 	s, ok := a.st.Sessions[req.HarnessSessionID]
 	if !ok {
 		// with memory switched off every session starts private
@@ -516,19 +526,23 @@ func (a *Agent) RegisterSession(ctx context.Context, req api.HelperRegisterReque
 	if req.Cwd != "" {
 		s.Cwd = req.Cwd
 	}
+	a.lastActive = time.Now()
+	s.LastHook = time.Now()
+	// a pid of an earlier process is not the one the session runs in now
+	if s.PID > 0 && !PIDAlive(s.PID) {
+		s.PID = 0
+	}
 	if req.PID > 0 {
 		s.PID = req.PID
-	} else if d, ok := a.deliverers[s.Harness].(*ClaudeDeliverer); ok && s.PID == 0 {
-		// registered without a pid (the mod, after a sign-in): the registry knows it
-		if e, ok := findClaudeEntry(d.home(), s.HarnessSessionID, 0); ok {
-			s.PID = e.PID
-		}
+		a.endPreviousLocked(s)
+	} else {
+		// without a pid: the mod after a sign-in, or a hook the registry
+		// does not name yet
+		a.learnPIDLocked(s)
 	}
 	if req.InboxSocket != "" {
 		s.InboxSocket, s.InboxToken = req.InboxSocket, req.InboxToken
 	}
-	a.lastActive = time.Now()
-	s.LastHook = time.Now()
 	a.persistLocked()
 	a.syncMemLocked(s)
 	if s.ServerID != "" {
@@ -638,9 +652,18 @@ func (a *Agent) sessionByServerIDLocked(id string) *Session {
 // EndSession ends a session here and on the server.
 func (a *Agent) EndSession(hsid string) bool {
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.endSessionLocked(hsid)
+}
+
+// endSessionLocked is EndSession for a caller that holds a.mu; the server is
+// told in the background.
+func (a *Agent) endSessionLocked(hsid string) bool {
+	// also of an unknown session: its registration may still be under way
+	maps.DeleteFunc(a.ended, func(_ string, at time.Time) bool { return time.Since(at) >= lateAfterEnd })
+	a.ended[hsid] = time.Now()
 	s, ok := a.st.Sessions[hsid]
 	if !ok {
-		a.mu.Unlock()
 		return false
 	}
 	// the end only queues: the capture loop reads what is left
@@ -652,7 +675,6 @@ func (a *Agent) EndSession(hsid string) bool {
 	a.persistLocked()
 	serverID := s.ServerID
 	srv := a.srv
-	a.mu.Unlock()
 	if serverID != "" && srv != nil {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -908,10 +930,15 @@ func (a *Agent) heartbeat(ctx context.Context) {
 		}
 		return
 	}
+	for _, s := range a.st.Sessions {
+		if a.learnPIDLocked(s) {
+			a.persistLocked()
+		}
+	}
 	for hsid, s := range a.st.Sessions {
 		// a session whose process is unknown ends after a day without a hook,
 		// in case its SessionEnd hook never ran
-		if (s.PID > 0 && !PIDAlive(s.PID)) || (s.PID == 0 && time.Since(s.LastHook) > orphanAfter) {
+		if (s.PID > 0 && !PIDAlive(s.PID)) || (s.PID == 0 && time.Since(s.LastHook) > orphanAfter) || a.leftLocked(s) {
 			dead = append(dead, hsid)
 			continue
 		}
@@ -927,7 +954,7 @@ func (a *Agent) heartbeat(ctx context.Context) {
 	}
 	a.mu.Unlock()
 	for _, hsid := range dead {
-		a.log.Printf("session %s: its process exited", hsid)
+		a.log.Printf("session %s: its process exited or left it", hsid)
 		a.EndSession(hsid)
 	}
 	c := a.serverClient()
@@ -1551,22 +1578,14 @@ func roomOrder(proposed []api.RoomRef, r api.Room) int {
 	return len(proposed)
 }
 
-// Resolve finds the session of a caller by harness session id, Claude Code
-// inbox socket or one of its ancestor processes.
+// Resolve finds the session of a caller by harness session id, one of its
+// ancestor processes or Claude Code inbox socket.
 func (a *Agent) Resolve(hsid, inbox string, pids []int) (api.HelperSession, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	var found *Session
 	if s, ok := a.st.Sessions[hsid]; ok && hsid != "" {
 		found = s
-	}
-	for _, s := range a.st.Sessions {
-		if found != nil {
-			break
-		}
-		if inbox != "" && s.InboxSocket == inbox {
-			found = s
-		}
 	}
 	// the nearest ancestor that runs sessions decides; when it runs several
 	// (a shared Codex app-server), the session whose hook ran last is the
@@ -1585,12 +1604,29 @@ func (a *Agent) Resolve(hsid, inbox string, pids []int) (api.HelperSession, bool
 				matches = append(matches, s)
 			}
 		}
+		// a Claude Code process runs the one session its registry entry names:
+		// while the helper does not know that one, no other stands in for it
+		codex := slices.ContainsFunc(matches, func(s *Session) bool { return s.Harness != api.HarnessClaudeCode })
+		if e, ok := a.claudeEntryOf(pid); ok && !codex {
+			if found, ok = a.st.Sessions[e.SessionID]; !ok {
+				return api.HelperSession{}, false
+			}
+			break
+		}
 		for _, m := range matches {
 			if found == nil || m.LastHook.After(found.LastHook) {
 				found = m
 			}
 		}
 		ambiguous = len(matches) > 1
+	}
+	for _, s := range a.st.Sessions {
+		if found != nil {
+			break
+		}
+		if inbox != "" && s.InboxSocket == inbox {
+			found = s
+		}
 	}
 	if found == nil {
 		return api.HelperSession{}, false
