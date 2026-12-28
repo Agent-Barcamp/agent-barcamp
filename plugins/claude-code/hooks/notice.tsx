@@ -10,7 +10,7 @@ import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
 
 import type { HelperStatus, MessageLookup, Presence, Principal, Session } from '../types'
 import type { Segment } from './format'
-import { displayLine, displayLines, headLines, noticeTag, personName, THEME } from './format'
+import { displayLine, displayLines, headLines, HOLDS, noticeTag, noticeText, personName, THEME } from './format'
 import { enc } from './helper'
 import { segmentsText } from './pane'
 import { incomingRow, markColor, outgoingRow, principalOf, subjectOf, threadURL } from './rows'
@@ -48,6 +48,8 @@ type Found = Fetched | { kind: 'gone' } | { kind: 'failed'; at: number }
 // is no place for it, since a drawing may not write there.
 const found = new Map<string, Found>()
 const fetching = new Set<string>()
+/** Messages a draw asked for and has not got, for the next tick. */
+const wanted = new Set<string>()
 
 export async function drawNotice(
   $: EngineInterface,
@@ -57,7 +59,7 @@ export async function drawNotice(
   const tag = PERSON.has(e.props.origin.kind) ? undefined : noticeTag(e.props.text)
   if (tag === undefined) return next()
   const { Box, Text } = $.ui.resolve(e)
-  const header = displayLine(firstLine(e.props.text).replace(/^\s*\[[^\]]*\]\s*/, ''), 400)
+  const header = displayLine(firstLine(noticeText(e.props.text)).replace(/^\s*\[[^\]]*\]\s*/, ''), 400)
 
   if (tag.isRetraction) {
     // the deleted message's row must not keep what was fetched
@@ -106,7 +108,7 @@ export async function drawNotice(
 }
 
 /** A row under its rule, one fact per line, with the link to the web UI at the end of the last. */
-function drawRow($: EngineInterface, e: RenderInput<'UserMessage'> | RenderInput<'ToolUse'>, row: Row, url?: string) {
+function drawRow($: EngineInterface, e: RenderInput<'UserMessage'> | RenderInput<'ToolUse'> | RenderInput<'ToolGroup'>, row: Row, url?: string) {
   const { Box, Text, Link } = $.ui.resolve(e)
   const width = Math.max(40, (e.viewport?.columns ?? 80) - 4)
   const color = markColor(row.mark)
@@ -152,6 +154,8 @@ function firstLine(text: string): string {
  * The message as fetched, or undefined while the helper has not answered: the
  * row draws the engine's notice meanwhile and is drawn again once it has. A
  * decision still pending is read again once the inbox no longer lists it.
+ * The engine cancels the requests of a draw that a newer one replaced; the
+ * next tick asks again for what that lost (fetchWanted).
  */
 async function lookup($: EngineInterface, id: string): Promise<Found | undefined> {
   const known = found.get(id)
@@ -162,15 +166,32 @@ async function lookup($: EngineInterface, id: string): Promise<Found | undefined
   }
   if (isStale && !fetching.has(id)) {
     fetching.add(id)
-    void fetchMessage($, id).then(result => {
-      fetching.delete(id)
-      found.delete(id)
-      found.set(id, result)
-      if (found.size > MAX_KEPT) found.delete(found.keys().next().value ?? id)
-      $.ui.invalidate('ui.render')
-    })
+    wanted.add(id)
+    void load($, id).catch(() => undefined)
   }
   return known?.kind === 'failed' && isStale ? undefined : known
+}
+
+/** Asks again, outside any draw, for the messages the draws did not get. */
+export async function fetchWanted($: EngineInterface): Promise<void> {
+  const ids = [...wanted]
+  wanted.clear()
+  await Promise.all(ids.map(id => load($, id)))
+}
+
+async function load($: EngineInterface, id: string): Promise<void> {
+  const result = await fetchMessage($, id)
+  fetching.delete(id)
+  if (result.kind === 'failed') {
+    // what is drawn already stays
+    if (found.get(id)?.kind === 'ok') return
+  } else {
+    wanted.delete(id)
+  }
+  found.delete(id)
+  found.set(id, result)
+  if (found.size > MAX_KEPT) found.delete(found.keys().next().value ?? id)
+  $.ui.invalidate('ui.render')
 }
 
 async function fetchMessage($: EngineInterface, id: string): Promise<Found> {
@@ -214,7 +235,7 @@ async function peersOf($: EngineInterface, message: MessageLookup, mine: string 
 
 /** The tool a call ran, where it is one of Agent Barcamp's: `post`, `history`. */
 function barcampTool(tool: string): string | undefined {
-  return /(?:^|__)barcamp_(post|message|history|search|presence|working_on)$/.exec(tool)?.[1]
+  return /(?:^|__)barcamp_(post|message|history|search|presence|working_on|who|responsibility)$/.exec(tool)?.[1]
 }
 
 /** The line a read shrinks to; undefined for a housekeeping call, which is not drawn. */
@@ -224,6 +245,12 @@ function readLine(tool: string, input: unknown): string | undefined {
   if (tool === 'message') return 'read a message'
   if (tool === 'history') return `read the history of ${said(args.room, 60) || 'a room'}`
   if (tool === 'search') return `searched ${said(args.query, 60)}`.trim()
+  if (tool === 'who') return `asked who is responsible for ${said(args.scope, 80)}`
+  if (tool === 'responsibility' && Array.isArray(args.scopes)) {
+    const scopes = said(args.scopes.join(', '), 80)
+    if (args.action === 'release') return `released ${scopes}`
+    if (args.action === 'declare') return `declared: ${HOLDS[args.kind as keyof typeof HOLDS] ?? HOLDS.claims} ${scopes}`
+  }
   return undefined
 }
 
@@ -232,10 +259,21 @@ export async function drawTool($: EngineInterface, e: RenderInput<'ToolUse'>, ne
   const p = e.props
   const tool = barcampTool(p.tool)
   if (tool === undefined || p.isRunning || p.isErrored || p.isInterrupted || p.isExpanded) return next()
-  const { Box, Text } = $.ui.resolve(e)
+  const { Box } = $.ui.resolve(e)
+  return (await drawCall($, e, tool, p)) ?? (tool === 'post' ? next() : <Box />)
+}
+
+/** A finished call as its row or line; undefined for housekeeping and for a post that says nothing yet. */
+async function drawCall(
+  $: EngineInterface,
+  e: RenderInput<'ToolUse'> | RenderInput<'ToolGroup'>,
+  tool: string,
+  p: { input: unknown; output?: unknown },
+): Promise<RenderElement | undefined> {
+  const { Text } = $.ui.resolve(e)
   if (tool !== 'post') {
     const line = readLine(tool, p.input)
-    if (line === undefined) return <Box />
+    if (line === undefined) return undefined
     return (
       <Text color={THEME.muted} wrap="truncate-end">
         ▲ barcamp · {line}
@@ -250,8 +288,8 @@ export async function drawTool($: EngineInterface, e: RenderInput<'ToolUse'>, ne
   }
   // until the message is read, what the call said
   const input = (p.input ?? {}) as Record<string, unknown>
-  if (typeof input.body !== 'string') return next()
-  const to = displayLine(String(input.session ?? input.room ?? ''), 80)
+  if (typeof input.body !== 'string') return undefined
+  const to = displayLine(String(input.session ?? input.room ?? input.scope ?? ''), 80)
   const subject = subjectOf({ subject: typeof input.subject === 'string' ? input.subject : '', body: input.body })
   return drawRow($, e, {
     mark: '▲',
@@ -275,27 +313,18 @@ export function drawToolResult($: EngineInterface, e: RenderInput<'ToolResult'>,
   return <Box />
 }
 
-/** A folded run of nothing but reads and housekeeping draws as their own lines. */
-export function drawToolGroup($: EngineInterface, e: RenderInput<'ToolGroup'>, next: () => Promise<RenderElement>) {
-  const calls = e.props.calls
-  const isOurs = calls.every(call => {
+/**
+ * A folded run of nothing but Barcamp calls draws as their own rows and lines;
+ * the call that loads the tools (ToolSearch) is left out.
+ */
+export async function drawToolGroup($: EngineInterface, e: RenderInput<'ToolGroup'>, next: () => Promise<RenderElement>) {
+  const calls = e.props.calls.filter(call => call.tool !== 'ToolSearch')
+  const isOurs = calls.length > 0 && calls.every(call => {
     const tool = barcampTool(call.tool)
-    return tool !== undefined && tool !== 'post' && !call.isRunning && !call.isErrored && !call.isInterrupted
+    return tool !== undefined && !call.isRunning && !call.isErrored && !call.isInterrupted
   })
   if (e.props.isExpanded || e.props.isCallsOnly === false || !isOurs) return next()
-  const { Box, Text } = $.ui.resolve(e)
-  return (
-    <Box flexDirection="column">
-      {calls.flatMap(call => {
-        const line = readLine(barcampTool(call.tool) ?? '', call.input)
-        return line === undefined
-          ? []
-          : [
-              <Text color={THEME.muted} wrap="truncate-end">
-                ▲ barcamp · {line}
-              </Text>,
-            ]
-      })}
-    </Box>
-  )
+  const { Box } = $.ui.resolve(e)
+  const drawn = await Promise.all(calls.map(call => drawCall($, e, barcampTool(call.tool) ?? '', call)))
+  return <Box flexDirection="column">{drawn.filter(one => one !== undefined)}</Box>
 }

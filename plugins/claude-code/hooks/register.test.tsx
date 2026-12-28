@@ -35,7 +35,7 @@ function world(
   on: On,
   routes: Route[] | null,
   answers: string[] = [],
-  options: { fills?: boolean; draft?: string; delay?: number } = {},
+  options: { fills?: boolean; draft?: string; delay?: number | (() => Promise<void>) } = {},
 ) {
   const clock = mock.clock(on, { now: Date.parse('2026-12-10T14:00:00Z') })
   mock.env(on, { AGENT_BARCAMP_SOCKET: SOCKET, HOME: '/home/someone' })
@@ -78,7 +78,9 @@ function world(
     asked.push(question)
     return { result: { questions: e.questions, answers: { [question]: answers.shift() ?? 'Cancel' } } }
   })
-  return { clock, requests: fakeHelper(on, routes, options.delay ? () => clock.sleep(options.delay ?? 0) : undefined), toasts, statuses, asked, opened, filled }
+  const { delay } = options
+  const held = typeof delay === 'number' ? () => clock.sleep(delay) : delay
+  return { clock, requests: fakeHelper(on, routes, held), toasts, statuses, asked, opened, filled }
 }
 
 /** `/barcamp <args>` as the person types it at the terminal. */
@@ -1091,6 +1093,14 @@ test('a notice row says who wrote, why, when, the subject and what happens, and 
   await ui.unmount()
 })
 
+test('a notice under the line Claude Code puts before a peer’s message still draws its row', async ($, on) => {
+  world(on, rowRoutes(FULL))
+  const ui = await $.ui.mount(noticeRow(`Another Claude session sent a message:\n${FULL_NOTICE}`))
+  expect(await ui.keepsBeneath()).toBe(false)
+  expect((await lines(ui)).join('\n')).toContain('From      quiet-heron · Lee · PROJ-319')
+  await ui.unmount()
+})
+
 test('a question that needs a decision is flagged in its row, the band and the status line', async ($, on) => {
   const item: InboxItem = { ...QUESTION, id: ID, thread_id: ID, room: { id: ROOM, kind: 'repo', key: 'acme/api' }, needs_decision: true, subject: 'Can I force-push feature/limits?', author: FULL.author }
   const routes = rowRoutes({ ...FULL, needs_decision: true, decision_pending: true }, [
@@ -1183,6 +1193,21 @@ test('a slow helper leaves the engine’s drawing up until the message arrives',
   await ui.unmount()
 })
 
+test('a message whose request the engine cancelled with its draw comes with the next tick', async ($, on) => {
+  let isCancelled = false
+  const delay = () => (isCancelled ? Promise.reject(new Error('ui.render: superseded')) : Promise.resolve())
+  const { clock } = world(on, rowRoutes(FULL), [], { delay })
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  isCancelled = true
+  const ui = await $.ui.mount(noticeRow(FULL_NOTICE))
+  expect(await ui.keepsBeneath()).toBe(true)
+  isCancelled = false
+  await clock.advance(1000)
+  expect(await ui.keepsBeneath()).toBe(false)
+  await ui.unmount()
+})
+
 test('the peer’s text is drawn as plain text: control and escape characters are stripped', async ($, on) => {
   world(on, [
     lookupRoute({
@@ -1260,6 +1285,33 @@ test('reads shrink to a line, housekeeping is not drawn, and failures and runnin
       await ui.unmount()
     }
   }
+})
+
+test('a folded group draws its posts as rows and its reads as lines', async ($, on) => {
+  world(on, rowRoutes({ ...FULL, author: { person: 'p1', session_id: 'srv-1' }, delivery: undefined }))
+  const call = (tool: string, input: unknown, output?: unknown) => {
+    const { tool_use_id, ...props } = toolRow(tool, input, { output }).props
+    return { ...props, tool_use_id: `${tool_use_id}-${tool}` }
+  }
+  const ui = await $.ui.mount({
+    plugin: 'agent-barcamp', surface: 'terminal', component: 'ToolGroup', requestId: 'group-1',
+    props: {
+      calls: [
+        // Claude Code loads the tools of an MCP server through a call of its own
+        { ...call('who', { query: 'select:barcamp_who' }), tool: 'ToolSearch' },
+        call('who', { scope: 'ci/pipeline/' }),
+        call('responsibility', { action: 'declare', scopes: ['ci/pipeline/', '!463'] }),
+        call('post', { kind: 'question', room: '#acme/api', body: 'x' }, JSON.stringify({ message_id: ID })),
+      ],
+      isActive: false, isExpanded: false, isCallsOnly: true,
+    },
+  } as const)
+  expect(await ui.keepsBeneath()).toBe(false)
+  const drawn = (await ui.findAll({ type: 'Text' })).map(one => one.text).join('\n')
+  expect(drawn).toContain('▲ barcamp · asked who is responsible for ci/pipeline/')
+  expect(drawn).toContain('▲ barcamp · declared: claims ci/pipeline/, !463')
+  expect(drawn).toContain('Subject   Changing the 429 handling in acme/api?')
+  await ui.unmount()
 })
 
 test('/rename to more than a subtitle holds is refused while sessions show what they work on', async ($, on) => {
