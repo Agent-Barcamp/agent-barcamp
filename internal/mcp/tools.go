@@ -43,8 +43,10 @@ type historyRow struct {
 	At             time.Time `json:"at"`
 	Subject        string    `json:"subject,omitempty"`
 	// NeedsDecision marks a question that needs the asked person's decision.
-	NeedsDecision bool   `json:"needs_decision,omitempty"`
-	Body          string `json:"body"`
+	NeedsDecision bool `json:"needs_decision,omitempty"`
+	// Scope is what the message is about.
+	Scope string `json:"scope,omitempty"`
+	Body  string `json:"body"`
 	// CutBytes is how much of the body is not shown.
 	CutBytes int `json:"cut_bytes,omitempty"`
 }
@@ -53,6 +55,9 @@ func rowOf(m api.Message, maxBody int) historyRow {
 	r := historyRow{ID: m.ID, Seq: m.Seq, Kind: string(m.Kind), Author: authorName(m.Author), Person: m.Author.Person,
 		Session: m.Author.SessionID, Thread: m.ThreadID, Replies: m.Replies, Mentions: m.Mentions, MentionHandles: m.MentionHandles, At: m.CreatedAt,
 		Subject: m.Subject, NeedsDecision: m.NeedsDecision}
+	if m.Scope != nil {
+		r.Scope = m.Scope.Ref("")
+	}
 	r.Body, r.CutBytes = transcript.Cut(m.Body, maxBody)
 	if m.Truncated && r.CutBytes == 0 {
 		r.CutBytes = -1 // cut by the server, length unknown

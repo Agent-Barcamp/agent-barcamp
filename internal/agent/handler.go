@@ -314,6 +314,11 @@ func (a *Agent) Handler() http.Handler {
 		"GET /v1/sessions/{id}/exchanges",
 		"GET /v1/sessions/{id}/turns",
 		"GET /v1/sessions/{id}/summary",
+		// declared responsibilities, by server session id, and the lookup
+		"GET /v1/sessions/{id}/responsibilities",
+		"POST /v1/sessions/{id}/responsibilities",
+		"DELETE /v1/sessions/{id}/responsibilities/{rid}",
+		"GET /v1/responsibilities",
 		// held turns of any of the person's sessions, by server session id
 		"POST /v1/sessions/{id}/turns/{seq}/release",
 		"DELETE /v1/sessions/{id}/turns/{seq}",
