@@ -55,14 +55,19 @@ const (
 	UrgencyNone Urgency = "none"
 )
 
-// SessionState is what a session reports about itself.
+// SessionState is what a session reports about itself, or away.
 type SessionState string
 
 // Session states.
 const (
-	StateIdle  SessionState = "idle"
-	StateBusy  SessionState = "busy"
+	StateIdle SessionState = "idle"
+	StateBusy SessionState = "busy"
+	// StateEnded is shown to people as "stopped".
 	StateEnded SessionState = "ended"
+	// StateAway is a session that has not ended and was not heard from
+	// for 3 minutes. The server says so when it is read; it is never
+	// reported or stored.
+	StateAway SessionState = "away"
 )
 
 // Principal identifies who wrote or owns an item.
@@ -224,6 +229,13 @@ type Session struct {
 	Private    bool         `json:"private"`
 	StartedAt  time.Time    `json:"started_at"`
 	EndedAt    *time.Time   `json:"ended_at,omitempty"`
+	// AwaySince is when an away session was last heard from.
+	AwaySince *time.Time `json:"away_since,omitempty"`
+}
+
+// SessionCount is the answer of GET /api/v1/sessions/count.
+type SessionCount struct {
+	Count int `json:"count"`
 }
 
 // Presence is one connected session as others see it.

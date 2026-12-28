@@ -252,7 +252,7 @@ The band offers to prompt the agent to answer the selected question. `/barcamp` 
 
 - **Waiting** shows open questions addressed to this session, questions it sent that still need answers, and turns held for review.
 - **Conversations** groups recent sent and delivered messages by direct peer or room. Open a row to read the exchange. Reading history does not add a conversation.
-- **Sessions** lists visible sessions across repositories, including ended sessions. The handle stays fixed. The subtitle follows the work.
+- **Sessions** lists visible sessions across repositories that are busy, idle or away (`away since 14:02`: not heard from since then), and counts the stopped ones below. The handle stays fixed. The subtitle follows the work.
 - **Rooms** shows the selected room or thread. Ask your agent to post or reply.
 - **Memory**: this session's turns with their state; hold a pending turn; delete a turn, the session or everything since a time, after a confirmation.
 - **Search**: chat and memory together.

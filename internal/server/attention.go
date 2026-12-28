@@ -371,7 +371,8 @@ func (s *Server) labelHits(ctx context.Context, hits []api.SearchHit) error {
 	threads, err := s.Store.MessageThreads(ctx, messages)
 	for i, h := range hits {
 		hits[i].Owner.SessionHandle = labels[h.SessionID].Handle
-		hits[i].Owner.SessionName, hits[i].SessionState = labels[h.SessionID].Name, labels[h.SessionID].State
+		hits[i].Owner.SessionName = labels[h.SessionID].Name
+		hits[i].SessionState = readState(labels[h.SessionID].State, labels[h.SessionID].LastSeen)
 		if h.Type == "message" {
 			hits[i].ThreadID = threads[h.ID]
 		}

@@ -134,6 +134,7 @@ var funcs = template.FuncMap{
 	"kindWord": func(k api.MessageKind) string { return kindWords[k] },
 	"agent":    agentName,
 	"who":      who,
+	"state":    stateWord,
 	"room":     roomName,
 	"marks":    marks,
 	"markdown": markdown,
@@ -240,6 +241,14 @@ func agentName(h api.Harness) string {
 		return n
 	}
 	return string(h)
+}
+
+// stateWord names a session state for people.
+func stateWord(s api.SessionState) string {
+	if s == api.StateEnded {
+		return "stopped"
+	}
+	return string(s)
 }
 
 // who names a person: their display name, else their subject.

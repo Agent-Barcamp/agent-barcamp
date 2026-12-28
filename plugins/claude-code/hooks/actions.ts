@@ -280,20 +280,28 @@ async function refreshRoom($: EngineInterface, status: HelperStatus): Promise<vo
 async function refreshSeats($: EngineInterface, status: HelperStatus): Promise<void> {
   const { helper } = await bind($)
   const seats: Seat[] = []
+  let stopped = 0
   let before = ''
   while (true) {
-    const page = await helper.call<Session[]>('GET', '/v1/sessions?limit=200' + before)
-    if (page.kind !== 'ok') return updatePane($, { seats: [], exchanges: [], notice: failure('Sessions', page) })
+    const page = await helper.call<Session[]>('GET', '/v1/sessions?state=busy&state=idle&state=away&limit=200' + before)
+    if (page.kind !== 'ok') return updatePane($, { seats: [], stopped: 0, exchanges: [], notice: failure('Sessions', page) })
     const sessions = page.data ?? []
-    for (const session of sessions) seats.push({ session, rooms: [] })
+    for (const session of sessions) {
+      // a server without the state filter lists stopped sessions too
+      if (session.state === 'ended') stopped++
+      else seats.push({ session, rooms: [] })
+    }
     const last = sessions.at(-1)?.started_at
     if (sessions.length < 200 || !last || before === '&before=' + enc(last)) break
     before = '&before=' + enc(last)
   }
+  // a server without the count answers 404, and its list held every session
+  const count = await helper.call<{ count: number }>('GET', '/v1/sessions/count?state=ended')
+  if (count.kind === 'ok') stopped = count.data.count
   const id = status.session_id
-  if (!id) return updatePane($, { seats, exchanges: [] })
+  if (!id) return updatePane($, { seats, stopped, exchanges: [] })
   const reply = await helper.call<{items?: Exchange[]}>('GET', '/v1/sessions/' + enc(id) + '/exchanges')
-  await updatePane($, { seats, exchanges: reply.kind === 'ok' ? reply.data.items ?? [] : [] })
+  await updatePane($, { seats, stopped, exchanges: reply.kind === 'ok' ? reply.data.items ?? [] : [] })
 }
 
 async function refreshTurns($: EngineInterface): Promise<void> {

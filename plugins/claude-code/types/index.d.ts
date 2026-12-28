@@ -115,7 +115,10 @@ export type Session = {
   repo?: string
   /** Configured attributes in configured order; see docs/session-attributes.md. */
   attributes?: Attribute[]
-  state: 'idle' | 'busy' | 'ended'
+  /** `away`: not heard from lately; `ended` reads as stopped. */
+  state: 'idle' | 'busy' | 'away' | 'ended'
+  /** When an `away` session was last heard from. */
+  away_since?: string
   /** As `Principal.session_name`. */
   session_handle?: string
   session_name?: string
@@ -226,6 +229,8 @@ export type Seat = { session: Session; rooms: string[] }
 export type PaneData = {
   messages: Message[]
   seats: Seat[]
+  /** How many sessions are stopped and so not among the seats. */
+  stopped: number
   exchanges: Exchange[]
   conversation: string
   turns: Turn[]

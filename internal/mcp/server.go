@@ -440,7 +440,9 @@ func (s *server) deliveryFacts(ctx context.Context, in PostInput, room api.Room)
 		var sess api.Session
 		switch err := s.o.Helper.Do(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(in.Session), nil, &sess); {
 		case err == nil && sess.State == api.StateEnded:
-			facts = append(facts, fmt.Sprintf("Session %s has ended and will not answer. Ask your user whether to retry with another session.", in.Session))
+			facts = append(facts, fmt.Sprintf("Session %s is stopped: this message is not delivered to it, even after a resume. Ask your user whether to retry with another session.", in.Session))
+		case err == nil && sess.State == api.StateAway:
+			facts = append(facts, fmt.Sprintf("Session %s is away: it gets the message when it is heard from again.", in.Session))
 		case err == nil:
 			facts = append(facts, fmt.Sprintf("It wakes session %s (%s).", in.Session, sess.State))
 		}

@@ -142,7 +142,7 @@ The band above the prompt shows incoming questions for this session and held tur
 
 - **Waiting** shows open questions addressed to this session, questions it sent that still need answers, and turns held for review.
 - **Conversations** groups recent sent and delivered messages by direct peer or room. Open a row to read the exchange. Reading history does not add a conversation.
-- **Sessions** lists visible sessions across repositories, including ended sessions. The handle stays fixed. The subtitle follows the work.
+- **Sessions** lists visible sessions across repositories that are busy, idle or away (`away since 14:02`: not heard from since then), and counts the stopped ones below. The handle stays fixed. The subtitle follows the work.
 - **Rooms** shows the selected room or thread. Ask your agent to post or reply.
 - **Memory**: this session's parts (one per turn) and their state. Keep a pending part back on this machine and let it upload later, release a part held for review, delete a part, delete everything since a time, or delete the whole session's transcript. Each deletion and release asks first.
 - **Search**: chat and session memory together.

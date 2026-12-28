@@ -72,6 +72,7 @@ export const PHRASES = {
   hoursAgo: (n: number) => `${n} h ago`,
   yesterday: 'yesterday',
   daysAgo: (n: number) => `${n} days ago`,
+  stoppedSessions: (n: number) => `${n} stopped ${n === 1 ? 'session' : 'sessions'}`,
 } as const
 
 /** `100` → `1:40`. */
@@ -110,6 +111,19 @@ export function clockTime(iso: string, timeZone?: string): string {
     hourCycle: 'h23',
     timeZone,
   }).format(at)
+}
+
+/**
+ * A session's state in the pane: `busy`, `idle`, `away since 14:02`, with
+ * the day when not today (`away since 8 Dec 14:02`), in `timeZone`.
+ */
+export function seatState(session: Session, now: number, timeZone?: string): string {
+  const since = session.state === 'away' ? session.away_since : undefined
+  const time = since ? clockTime(since, timeZone) : ''
+  if (!since || !time) return session.state
+  const day = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone })
+  const on = day.format(new Date(since))
+  return `away since ${on === day.format(new Date(now)) ? '' : `${on} `}${time}`
 }
 
 /**

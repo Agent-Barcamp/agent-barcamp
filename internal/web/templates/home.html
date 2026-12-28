@@ -86,7 +86,7 @@
       {{with .More}}<span class="meta more">and {{plural . "more note"}} by {{who $h.Author}}</span>{{end}}
       {{else}}
       <span class="glyph" aria-hidden="true">○</span>
-      <span class="line"><a href="/sessions/{{.SessionID}}" class="session-name">{{with .SessionHandle}}{{.}} · {{end}}{{.SessionName}}</a> of {{who .Author}} ended</span>
+      <span class="line"><a href="/sessions/{{.SessionID}}" class="session-name">{{with .SessionHandle}}{{.}} · {{end}}{{.SessionName}}</a> of {{who .Author}} stopped</span>
       {{with .More}}<span class="meta more">and {{plural . "more session"}} of {{who $h.Author}}</span>{{end}}
       {{end}}
       {{template "ago" .At}}
@@ -112,7 +112,7 @@
     <li class="seat">
       <span class="dot dot-{{.Session.State}}" aria-hidden="true">●</span>
       <a href="/sessions/{{.Session.ID}}">{{with .Session.SessionHandle}}{{.}} · {{end}}{{.Session.SessionName}}</a>
-      <span class="state">{{.Session.State}}</span>
+      <span class="state">{{state .Session.State}}</span>
       <span class="meta">{{who .Session.Owner}} · {{agent .Session.Harness}} · {{range $i, $r := .Rooms}}{{if $i}}, {{end}}#{{room $r.Kind $r.Key}}{{end}}</span>
     </li>
   {{end}}

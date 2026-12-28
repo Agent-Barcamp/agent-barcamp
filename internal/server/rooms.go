@@ -95,7 +95,7 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request, id auth.Iden
 		return
 	}
 	if sess.EndedAt != nil {
-		writeError(w, http.StatusConflict, "session_ended", "the session has ended")
+		writeError(w, http.StatusConflict, "session_ended", "the session is stopped")
 		return
 	}
 	if off, err := s.chatOff(r.Context(), id.Person); err != nil || off {

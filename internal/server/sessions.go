@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/auth"
@@ -223,13 +224,26 @@ func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request, id aut
 	writeJSON(w, http.StatusOK, visibleSession(id, sess))
 }
 
-// visibleSession returns the session as the caller may see it: someone
-// other than its owner sees only the attributes visible to readers.
+// readState is a session's state as read: away once a session that has not
+// ended is silent for longer than the online window.
+func readState(state api.SessionState, lastSeen time.Time) api.SessionState {
+	if state != api.StateEnded && lastSeen.Before(time.Now().Add(-offlineAfter)) {
+		return api.StateAway
+	}
+	return state
+}
+
+// visibleSession returns the session as the caller may see it now: someone
+// other than its owner sees only the attributes visible to readers, and a
+// silent session is away.
 func visibleSession(id auth.Identity, sess store.Session) api.Session {
 	out := sess.Session
 	if !id.Owns(out.Owner.Person) {
 		out.Attributes = api.ReaderAttributes(out.Attributes)
 		out.SessionName = api.SessionName(out.Attributes, out.ID)
+	}
+	if out.State = readState(out.State, sess.LastSeen); out.State == api.StateAway {
+		out.AwaySince = &sess.LastSeen
 	}
 	return out
 }

@@ -16,6 +16,7 @@ import (
 func (s *Server) registerListRoutes(authed func(string, func(http.ResponseWriter, *http.Request, auth.Identity))) {
 	authed("GET /api/v1/rooms/{id}", s.handleGetRoom)
 	authed("GET /api/v1/sessions", s.handleListSessions)
+	authed("GET /api/v1/sessions/count", s.handleCountSessions)
 	authed("GET /api/v1/me/messages", s.handleMyMessages)
 }
 
@@ -82,8 +83,33 @@ func (s *Server) handleGetRoom(w http.ResponseWriter, r *http.Request, id auth.I
 	writeJSON(w, http.StatusOK, rooms[0])
 }
 
+// sessionFilter reads the query parameters that select sessions. It answers
+// the request itself when it returns false.
+func sessionFilter(w http.ResponseWriter, r *http.Request, id auth.Identity) (store.SessionFilter, bool) {
+	attrs, ok := attributeParams(w, r)
+	if !ok {
+		return store.SessionFilter{}, false
+	}
+	q := r.URL.Query()
+	f := store.SessionFilter{
+		Repo: strings.Trim(q.Get("repo"), "/"), Person: q.Get("person"),
+		Attributes: attrs, Own: id.Owners(), AwayBefore: time.Now().Add(-offlineAfter),
+	}
+	for _, v := range q["state"] {
+		switch st := api.SessionState(v); st {
+		case api.StateIdle, api.StateBusy, api.StateAway, api.StateEnded:
+			f.States = append(f.States, st)
+		default:
+			writeError(w, http.StatusBadRequest, "bad_request", "state must be idle, busy, away or ended")
+			return f, false
+		}
+	}
+	return f, true
+}
+
 // handleListSessions lists the sessions the caller may read, the most
-// recently started first, filtered by repository, attributes and person.
+// recently started first, filtered by repository, attributes, person and
+// state.
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request, id auth.Identity) {
 	limit, ok := pageLimit(w, r)
 	if !ok {
@@ -93,15 +119,11 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request, id a
 	if !ok {
 		return
 	}
-	attrs, ok := attributeParams(w, r)
+	f, ok := sessionFilter(w, r, id)
 	if !ok {
 		return
 	}
-	q := r.URL.Query()
-	f := store.SessionFilter{
-		Repo: strings.Trim(q.Get("repo"), "/"), Person: q.Get("person"),
-		Attributes: attrs, Own: id.Owners(), Before: before, Limit: limit,
-	}
+	f.Before, f.Limit = before, limit
 	rd := s.reader(r.Context(), id)
 	out := []api.Session{}
 	// Permission filtering happens after the query, so fetch further
@@ -126,6 +148,47 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request, id a
 			break
 		}
 		f.Before = batch[len(batch)-1].StartedAt
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// handleCountSessions counts the sessions the list would return without
+// paging. It asks the access provider once per repository, however many
+// sessions share it.
+func (s *Server) handleCountSessions(w http.ResponseWriter, r *http.Request, id auth.Identity) {
+	f, ok := sessionFilter(w, r, id)
+	if !ok {
+		return
+	}
+	groups, err := s.Store.CountSessions(r.Context(), f)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	rd := s.reader(r.Context(), id)
+	// ask for all repositories at once, which prefetch does concurrently
+	if !s.isOperator(id) {
+		var repos []string
+		for _, g := range groups {
+			if !id.Owns(g.Owner.Person) {
+				repos = append(repos, sessionRepos(g.Session)...)
+			}
+		}
+		if err := rd.prefetch(repos); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
+	var out api.SessionCount
+	for _, g := range groups {
+		ok, err := rd.session(g.Session)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if ok {
+			out.Count += g.Count
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }

@@ -51,6 +51,7 @@ import {
   questionSegments,
   roomLabel,
   ruleNames,
+  seatState,
   sessionName,
   statusSegments,
   THEME,
@@ -75,7 +76,7 @@ const KIND_MARK: Record<MessageKind, { mark: string; color: Color }> = {
 }
 
 /** A busy session's seat burns in the ember; an idle one is calm. */
-const SEAT_COLOR: Record<Session['state'], Color> = { busy: 'brand', idle: 'ok', ended: 'muted' }
+const SEAT_COLOR: Record<Session['state'], Color> = { busy: 'brand', idle: 'ok', away: 'muted', ended: 'muted' }
 
 const HARNESS_NAME: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex' }
 
@@ -125,7 +126,7 @@ export async function drawPane($: EngineInterface, e: RenderInput) {
         <Box flexDirection="column" gap={1}>
           {forYou($, e, inbox, first?.id ?? '', selected.count, now, mine, data.exchanges.filter(m => m.waiting && m.author.session_id === mine))}
           {conversations($, e, data.exchanges, data.conversation, now)}
-          {aroundTheFire($, e, data.seats, mine, data.exchanges)}
+          {aroundTheFire($, e, data.seats, data.stopped, mine, data.exchanges, now)}
           {await rooms($, e, current, data.messages, now)}
           {memory($, e, current, data.turns, now, inbox)}
           {searchSection($, e, data.query, data.hits)}
@@ -234,7 +235,15 @@ function forYou(
   )
 }
 
-function aroundTheFire($: EngineInterface, e: RenderInput, seats: Seat[], mine: string, exchanges: Exchange[]) {
+function aroundTheFire(
+  $: EngineInterface,
+  e: RenderInput,
+  seats: Seat[],
+  stopped: number,
+  mine: string,
+  exchanges: Exchange[],
+  now: number,
+) {
   const { Box, Text } = $.ui.resolve(e)
   return (
     <Box flexDirection="column">
@@ -242,7 +251,7 @@ function aroundTheFire($: EngineInterface, e: RenderInput, seats: Seat[], mine: 
       {!seats.some(s => s.session.id !== mine) && <Text dimColor>Nobody else is here yet.</Text>}
       {seats.map(({ session }) => (
         <Text wrap="truncate-end">
-          <Text color={THEME[SEAT_COLOR[session.state]]}>{`● ${session.state}`}</Text>
+          <Text color={THEME[SEAT_COLOR[session.state]]}>{`● ${seatState(session, now)}`}</Text>
           <Text weight="bold">{` ${sessionName(session)}`}</Text>
           <Text color={THEME.muted}>
             {` ${[
@@ -254,6 +263,7 @@ function aroundTheFire($: EngineInterface, e: RenderInput, seats: Seat[], mine: 
           </Text>
         </Text>
       ))}
+      {stopped > 0 && <Text dimColor>{PHRASES.stoppedSessions(stopped)}</Text>}
     </Box>
   )
 }
