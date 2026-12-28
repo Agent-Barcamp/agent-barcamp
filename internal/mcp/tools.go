@@ -282,6 +282,8 @@ type inboxRow struct {
 	Subject       string `json:"subject,omitempty"`
 	NeedsDecision bool   `json:"needs_decision,omitempty"`
 	Body          string `json:"body,omitempty"`
+	// StoppedUntil marks a question sent while this session was stopped.
+	StoppedUntil *time.Time `json:"stopped_until,omitempty"`
 	// Answer is the barcamp_post call that answers the question.
 	Answer string `json:"answer_with,omitempty"`
 	// Session and Turn name a held turn; Rules what the scan matched.
@@ -330,7 +332,7 @@ func (s *server) inbox(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) 
 			r.Room = roomName(api.Room{ID: it.Room.ID, Kind: it.Room.Kind, Key: it.Room.Key})
 			r.Body, _ = transcript.Cut(it.Body, maxHistoryBody)
 			r.Answer = answerCall(it)
-			r.Subject, r.NeedsDecision = it.Subject, it.NeedsDecision
+			r.Subject, r.NeedsDecision, r.StoppedUntil = it.Subject, it.NeedsDecision, it.StoppedUntil
 		}
 		rows = append(rows, r)
 	}

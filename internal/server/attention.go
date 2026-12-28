@@ -87,7 +87,7 @@ func (s *Server) inbox(ctx context.Context, id auth.Identity, scope inboxScope) 
 			thread = q.ID
 		}
 		items = append(items, api.InboxItem{ID: q.ID, Type: api.InboxQuestion, CreatedAt: q.CreatedAt, Reason: api.ReasonAskedSession,
-			DismissedAt: q.DismissedAt, Room: roomLink(q.Room), ThreadID: thread, Author: q.Author, Body: q.Body,
+			DismissedAt: q.DismissedAt, StoppedUntil: q.StoppedUntil, Room: roomLink(q.Room), ThreadID: thread, Author: q.Author, Body: q.Body,
 			Subject: q.Subject, NeedsDecision: q.NeedsDecision,
 			ToSessionID: q.ToSessionID})
 	}

@@ -124,3 +124,15 @@ test('a delivery by scope says whom the message is for', () => {
   const newer: MessageLookup = { ...question, scope: { kind: 'later', key: 'x' } }
   assert.equal(text(outgoingRow(newer, [], AT))[0], 'To|whoever is responsible for later:x')
 })
+
+test('a question sent while this session was stopped says so', () => {
+  const question: MessageLookup = {
+    ...answer,
+    kind: 'question',
+    thread_root: undefined,
+    created_at: '2026-12-10T10:30:00Z',
+    stopped_until: '2026-12-10T14:11:00Z',
+    delivery: { reason: 'question', arrived_at: '2026-12-10T14:12:00Z' },
+  }
+  assert.ok(text(incomingRow(question, AT)).includes('When|sent 10:30 · this session was stopped until 14:11'))
+})

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -461,12 +462,12 @@ func (s *server) post(ctx context.Context, _ *mcp.CallToolRequest, in PostInput)
 	out := PostOutput{MessageID: m.ID, Kind: m.Kind, RoomID: m.RoomID, Thread: m.ThreadID, ActedAs: actedAs(me), Reach: m.Reach}
 	switch {
 	case req.Scope == nil:
-		out.Delivery = s.deliveryFacts(ctx, in, room)
+		out.Delivery = s.deliveryFacts(ctx, in, room, m.Reach)
 	case m.Scope == nil:
 		in.Scope = ""
-		out.Delivery = "The server is older and ignored the scope: this was posted to the whole room. " + s.deliveryFacts(ctx, in, room)
+		out.Delivery = "The server is older and ignored the scope: this was posted to the whole room. " + s.deliveryFacts(ctx, in, room, m.Reach)
 	default:
-		facts := []string{s.deliveryFacts(ctx, in, room)}
+		facts := []string{s.deliveryFacts(ctx, in, room, m.Reach)}
 		if m.Reach != nil {
 			facts = append(facts, reachFacts(*m.Scope, me.Repo, m.Kind, m.Reach)...)
 		}
@@ -485,10 +486,19 @@ func (s *server) post(ctx context.Context, _ *mcp.CallToolRequest, in PostInput)
 }
 
 // deliveryFacts says who a post reaches, so that an agent knows whether
-// to wait for an answer.
-func (s *server) deliveryFacts(ctx context.Context, in PostInput, room api.Room) string {
+// to wait for an answer. reach names the stopped sessions, where the server
+// tells them.
+func (s *server) deliveryFacts(ctx context.Context, in PostInput, room api.Room, reach *api.ScopeReach) string {
 	var facts []string
-	if in.Session != "" {
+	var stopped []api.ReachedSession
+	if reach != nil {
+		stopped = reach.Stopped
+	}
+	isStopped := func(id string) bool {
+		return slices.ContainsFunc(stopped, func(r api.ReachedSession) bool { return r.SessionID == id })
+	}
+	woken := slices.DeleteFunc(slices.Clone(in.Mentions), isStopped)
+	if in.Session != "" && !isStopped(in.Session) {
 		var sess api.Session
 		switch err := s.o.Helper.Do(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(in.Session), nil, &sess); {
 		case err == nil && sess.State == api.StateEnded:
@@ -499,8 +509,11 @@ func (s *server) deliveryFacts(ctx context.Context, in PostInput, room api.Room)
 			facts = append(facts, fmt.Sprintf("It wakes session %s (%s).", in.Session, sess.State))
 		}
 	}
-	if len(in.Mentions) > 0 {
-		facts = append(facts, "It wakes the mentioned sessions that are connected: "+strings.Join(in.Mentions, ", ")+".")
+	if len(woken) > 0 {
+		facts = append(facts, "It wakes the mentioned sessions that are connected: "+strings.Join(woken, ", ")+".")
+	}
+	if len(stopped) > 0 {
+		facts = append(facts, stoppedFact(in.Kind, stopped))
 	}
 	switch {
 	case in.Scope != "":

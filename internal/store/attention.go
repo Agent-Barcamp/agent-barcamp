@@ -86,6 +86,9 @@ type InboxQuestion struct {
 	// DismissedAt is when the person dismissed the question, for
 	// dismissed questions.
 	DismissedAt *time.Time
+	// StoppedUntil is set for a question sent while the selected session was
+	// stopped, to when it came back.
+	StoppedUntil *time.Time
 }
 
 // InboxFilter selects the questions of an inbox.
@@ -107,9 +110,16 @@ const unansweredSQL = `NOT EXISTS (SELECT FROM messages a
  AND (NOT messages.needs_decision OR (messages.to_session_id IS NULL AND cardinality(messages.mentions)=0)
  OR a.author_session=messages.to_session_id OR a.author_session::text=ANY(messages.mentions)))`
 
-// InboxQuestions selects unanswered questions addressed to one owned session.
+// openSQL selects the questions that still wait: the unanswered ones whose
+// asker still waits, as it is not stopped and asked in the last 24 hours. A
+// question that needs a decision waits for a person until it is answered.
+const openSQL = unansweredSQL + ` AND (messages.needs_decision OR (messages.created_at > now() - interval '24 hours'
+ AND NOT EXISTS (SELECT FROM sessions asker WHERE asker.id=messages.author_session AND asker.ended_at IS NOT NULL)))`
+
+// InboxQuestions selects the open questions addressed to one owned session.
 func (s *Store) InboxQuestions(ctx context.Context, f InboxFilter) ([]InboxQuestion, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+messageColumns+`, `+roomColumns+`, d.dismissed_at
+	rows, err := s.pool.Query(ctx, `SELECT `+messageColumns+`, `+roomColumns+`, d.dismissed_at,
+ `+stoppedUntil("NULLIF($3,'')::uuid", "messages.created_at")+`
  FROM messages JOIN rooms r ON r.id=messages.room_id
  LEFT JOIN inbox_dismissals d ON d.person=$1 AND d.message_id=messages.id
  WHERE messages.kind='question' AND messages.retracted_at IS NULL
@@ -117,7 +127,7 @@ func (s *Store) InboxQuestions(ctx context.Context, f InboxFilter) ([]InboxQuest
  AND messages.author_session IS DISTINCT FROM mine.id
  AND (messages.to_session_id=mine.id OR mine.id::text=ANY(messages.mentions) OR mine.id=ANY(messages.scoped_to)
  OR (r.kind='direct' AND EXISTS (SELECT FROM memberships mb WHERE mb.room_id=r.id AND mb.session_id=mine.id))))
- AND `+unansweredSQL+`
+ AND `+openSQL+`
  AND CASE WHEN $4 THEN d.dismissed_at >= $5 AND NOT messages.needs_decision
  ELSE d.dismissed_at IS NULL OR messages.needs_decision END
  ORDER BY messages.created_at DESC LIMIT $2`, f.Person, f.Limit, f.Session, f.Dismissed, f.DismissedSince, f.SeenSince)
@@ -129,7 +139,7 @@ func (s *Store) InboxQuestions(ctx context.Context, f InboxFilter) ([]InboxQuest
 			m messageRow
 			q InboxQuestion
 		)
-		err := row.Scan(append(append(m.fields(), roomFields(&q.Room)...), &q.DismissedAt)...)
+		err := row.Scan(append(append(m.fields(), roomFields(&q.Room)...), &q.DismissedAt, &q.StoppedUntil)...)
 		q.Message = m.message()
 		return q, err
 	})
@@ -322,7 +332,7 @@ type ExchangeRow struct {
 func (s *Store) Exchanges(ctx context.Context, id string) ([]ExchangeRow, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+messageColumns+`, `+roomColumns+`,
  COALESCE(peer.session_id::text,''), COALESCE(peer.handle,''),
- (messages.kind='question' AND `+unansweredSQL+` AND
+ (messages.kind='question' AND `+openSQL+` AND
  (messages.author_session=$1 OR NOT EXISTS (SELECT FROM inbox_dismissals d JOIN sessions me ON me.person=d.person WHERE me.id=$1 AND d.message_id=messages.id))) AS waiting
  FROM (
    SELECT id FROM messages WHERE author_session=$1

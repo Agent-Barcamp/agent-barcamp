@@ -15,6 +15,7 @@ import {
   holdsText,
   noticeTag,
   PHRASES,
+  decisionLine,
   plain,
   questionAt,
   questionSegments,
@@ -212,4 +213,12 @@ test('a session’s responsibilities fit one line, claims first', () => {
   const list = [held('working_on', 'a.go'), held('working_on', 'b.go'), held('working_on', 'c.go'), held('working_on', 'd.go'), held('claims', 'ci\u001b[31m')]
   assert.equal(holdsText(list, 'acme/api'), 'claims ci · works on a.go, b.go, c.go +1')
   assert.equal(holdsText([], 'acme/api'), '')
+})
+
+test('a waiting question sent while the session was stopped says so', () => {
+  const stale: InboxItem = { ...question, created_at: '2026-12-10T10:30:00Z', stopped_until: '2026-12-10T14:11:00Z', needs_decision: true }
+  const now = Date.parse('2026-12-10T15:00:00Z')
+  const mark = 'sent 10:30 · this session was stopped until 14:11'
+  assert.ok(plain(questionSegments(stale, now, '', 'UTC')).includes(`in #acme/api · ${mark}  `))
+  assert.ok(decisionLine(stale, now, 'UTC').includes(` · ${mark} · `))
 })

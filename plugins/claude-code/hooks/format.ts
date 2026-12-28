@@ -113,6 +113,25 @@ export function clockTime(iso: string, timeZone?: string): string {
   }).format(at)
 }
 
+export type RowTime = { now: number; timeZone?: string }
+
+/** `14:02`, with the day when it is not today: `yesterday 16:40`, `8 Dec 16:40`. */
+export function stamp(iso: string, { now, timeZone }: RowTime): string {
+  const time = clockTime(iso, timeZone)
+  if (time === '') return ''
+  const day = (at: number) =>
+    new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone }).format(new Date(at))
+  const on = day(Date.parse(iso))
+  if (on === day(now)) return time
+  if (on === day(now - 86_400_000)) return `yesterday ${time}`
+  return `${on.endsWith(day(now).slice(-4)) ? on.slice(0, -5) : on} ${time}`
+}
+
+/** `sent 10:30 · this session was stopped until 14:11`, for what was sent to a stopped session. */
+export function stoppedText(sent: string, until: string, at: RowTime): string {
+  return `sent ${stamp(sent, at)} · this session was stopped until ${stamp(until, at)}`
+}
+
 /**
  * A session's state in the pane: `busy`, `idle`, `away since 14:02`, with
  * the day when not today (`away since 8 Dec 14:02`), in `timeZone`.
@@ -305,17 +324,22 @@ export function agentMayAnswer(item: InboxItem, mySession: string): boolean {
  * A question for the person:
  * `? Dana · rate limiter · asks this session in #acme/api · 4 min ago · no answer yet  Is anyone changing the rate limiter?`.
  */
-export function questionSegments(item: InboxItem, now: number, mySession = ''): Segment[] {
+export function questionSegments(item: InboxItem, now: number, mySession = '', timeZone?: string): Segment[] {
   const who = sessionFields(item.author, personName(item.author))
   return [
     item.needs_decision ? { text: '⚑ ', color: 'attention', bold: true } : { text: '? ', color: 'question', bold: true },
     { text: who[0] ?? '', bold: true },
     { text: who.slice(1).map(one => ` · ${one}`).join(''), color: 'muted' },
-    { text: ` · ${asks(item, mySession)} · ${age(item.created_at, now)}`, color: 'muted' },
+    { text: ` · ${asks(item, mySession)} · ${waitedText(item, { now, timeZone }) || age(item.created_at, now)}`, color: 'muted' },
     ...(item.reason === 'unanswered' ? [{ text: ` · ${PHRASES.noAnswerYet}`, color: 'question' } as Segment] : []),
     { text: '  ' },
     { text: item.body ?? '' },
   ]
+}
+
+/** `stoppedText` for a question sent while the session was stopped, else ''. */
+function waitedText(item: InboxItem, at: RowTime): string {
+  return item.stopped_until ? stoppedText(item.created_at, item.stopped_until, at) : ''
 }
 
 /**
@@ -340,10 +364,10 @@ export function questionAt(
 }
 
 /** The line that says a session waits for the person's decision: `⚑ quiet-heron (Lee) waits for your decision · 6 min · …`. */
-export function decisionLine(item: InboxItem, now: number): string {
+export function decisionLine(item: InboxItem, now: number, timeZone?: string): string {
   const owner = [displayLine(personName(item.author), 60), ticketOf(item.author)].filter(Boolean).join(' · ')
   const who = item.author?.session_handle ? `${displayLine(item.author.session_handle, 40)} (${owner})` : owner
-  const waited = age(item.created_at, now).replace(/ ago$/, '')
+  const waited = waitedText(item, { now, timeZone }) || age(item.created_at, now).replace(/ ago$/, '')
   return `⚑ ${who} waits for your decision · ${waited} · ${displayLine(item.subject || item.body || '', 80)}`
 }
 

@@ -201,11 +201,16 @@ func (s *Server) ownSession(w http.ResponseWriter, r *http.Request, id auth.Iden
 		s.fail(w, r, err)
 		return store.Session{}, false
 	}
-	if sess.Owner.Person != id.Person || (id.Service != nil && sess.WorkstationID != id.WorkstationID) {
+	if !ownsSession(id, sess) {
 		writeError(w, http.StatusForbidden, "forbidden", "not your session")
 		return store.Session{}, false
 	}
 	return sess, true
+}
+
+// ownsSession reports whether the caller acts for the session.
+func ownsSession(id auth.Identity, sess store.Session) bool {
+	return sess.Owner.Person == id.Person && (id.Service == nil || sess.WorkstationID == id.WorkstationID)
 }
 
 // Join refusals.

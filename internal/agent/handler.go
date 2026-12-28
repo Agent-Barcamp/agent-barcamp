@@ -383,6 +383,10 @@ func (a *Agent) forwardTo(w http.ResponseWriter, r *http.Request, path string) {
 	hsid := query.Get("harness_session_id")
 	if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/messages/") && hsid != "" {
 		query.Del("harness_session_id")
+		// the server marks what was sent while this session was stopped
+		if id, ok := a.serverIDOf(hsid); ok && id != "" {
+			query.Set("session", id)
+		}
 		r.URL.RawQuery = query.Encode()
 	} else {
 		hsid = ""

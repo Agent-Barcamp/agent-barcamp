@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -227,6 +228,12 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request, id au
 	if !existing {
 		s.Metrics.messagesPosted.Inc()
 	}
+	if msg.Kind == api.KindQuestion {
+		// the message is posted: a failure here must not make the client retry
+		if reach, err = s.reachStopped(r.Context(), id, msg, reach); err != nil {
+			s.Log.Warn("post: stopped sessions", "err", err)
+		}
+	}
 	writeJSON(w, http.StatusOK, api.PostMessageResponse{Message: msg.Message, Reach: reach})
 }
 
@@ -342,6 +349,12 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request, id aut
 			return
 		}
 	}
+	if sessionID := r.URL.Query().Get("session"); sessionID != "" && msg.Kind == api.KindQuestion {
+		if out.StoppedUntil, err = s.stoppedUntil(ctx, id, sessionID, room, msg); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
 	if msg.ThreadID != "" {
 		root, err := s.Store.GetMessage(ctx, msg.ThreadID)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -353,6 +366,57 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request, id aut
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// stoppedUntil is when the session came back from the stop during which the
+// question was sent to it. Only its own person learns that; for anybody
+// else, and for a question to others, it is nil.
+func (s *Server) stoppedUntil(ctx context.Context, id auth.Identity, sessionID string, room store.Room, msg store.Message) (*time.Time, error) {
+	asked := msg.ToSessionID == sessionID || slices.Contains(msg.Mentions, sessionID) || slices.Contains(msg.ScopedTo, sessionID) ||
+		room.Kind == api.RoomDirect && slices.Contains(strings.Split(room.Key, "|"), "session:"+sessionID)
+	if !validID(sessionID) || msg.Author.SessionID == sessionID || !asked {
+		return nil, nil
+	}
+	sess, err := s.Store.GetSession(ctx, sessionID)
+	if errors.Is(err, store.ErrNotFound) || err == nil && !ownsSession(id, sess) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.Store.StoppedUntil(ctx, sessionID, msg.CreatedAt)
+}
+
+// reachStopped adds to a question's reach the sessions it names that are
+// stopped, so that the asker does not wait for them. Sessions the asker may
+// not read are left out.
+func (s *Server) reachStopped(ctx context.Context, id auth.Identity, msg store.Message, reach *api.ScopeReach) (*api.ScopeReach, error) {
+	rd := s.reader(ctx, id)
+	for _, target := range append(slices.Clone(msg.Mentions), msg.ToSessionID) {
+		if !validID(target) || target == msg.Author.SessionID || reach != nil &&
+			slices.ContainsFunc(reach.Stopped, func(r api.ReachedSession) bool { return r.SessionID == target }) {
+			continue
+		}
+		sess, err := s.Store.GetSession(ctx, target)
+		if errors.Is(err, store.ErrNotFound) || err == nil && sess.EndedAt == nil {
+			continue
+		}
+		if err != nil {
+			return reach, err
+		}
+		ok, err := rd.session(sess)
+		if err != nil {
+			return reach, err
+		}
+		if !ok {
+			continue
+		}
+		if reach == nil {
+			reach = &api.ScopeReach{}
+		}
+		reach.Stopped = append(reach.Stopped, api.ReachedSession{Principal: holder(sess), StoppedSince: sess.EndedAt})
+	}
+	return reach, nil
 }
 
 func (s *Server) handleDeleteMessage(w http.ResponseWriter, r *http.Request, id auth.Identity) {

@@ -70,6 +70,16 @@ type Server struct {
 	inboxCounts map[string]int                  // person -> inbox size last told
 	inboxPerson map[int64]string                // inbox.changed seq -> its person
 	inboxReads  int
+
+	stoppedUntil map[string]time.Time // session id -> when it came back
+}
+
+// SetStoppedUntil answers message lookups for the session as for a message
+// sent while it was stopped.
+func (s *Server) SetStoppedUntil(sessionID string, t time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stoppedUntil[sessionID] = t
 }
 
 // TurnUpload records one PUT or DELETE of a turn.
@@ -192,6 +202,7 @@ func New(t testing.TB) *Server {
 		askedTo:      map[string]string{},
 		inboxCounts:  map[string]int{},
 		inboxPerson:  map[int64]string{},
+		stoppedUntil: map[string]time.Time{},
 		subs:         map[*subscriber]struct{}{},
 		notify:       make(chan struct{}),
 	}
@@ -595,6 +606,9 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, c caller) {
 		out := api.MessageLookup{Message: *m, Room: &api.RoomLink{ID: room.ID, Kind: room.Kind, Key: room.Key}}
 		if root, ok := s.messages[m.ThreadID]; ok {
 			out.ThreadRoot = root
+		}
+		if until, ok := s.stoppedUntil[r.URL.Query().Get("session")]; ok {
+			out.StoppedUntil = &until
 		}
 		writeJSON(w, 200, out)
 	case len(parts) == 3 && parts[0] == "rooms" && parts[2] == "presence" && r.Method == "GET":

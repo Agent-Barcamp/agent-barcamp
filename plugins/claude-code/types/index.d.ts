@@ -131,6 +131,8 @@ export type MessageLookup = Message & {
   thread_root?: Message
   /** For a question that needs a decision: no asked session answered yet. */
   decision_pending?: boolean
+  /** As `InboxItem.stopped_until`, for this session. */
+  stopped_until?: string
   /** How the helper delivered it into this session; absent where it did not. */
   delivery?: { reason?: DeliveryReason; arrived_at: string }
 }
@@ -212,6 +214,8 @@ export type InboxItem = {
   subject?: string
   needs_decision?: boolean
   to_session_id?: string
+  /** For a question sent while this session was stopped: when it came back. */
+  stopped_until?: string
   session_id?: string
   turn_seq?: number
   rules?: string[]

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/client/fake"
@@ -34,6 +35,8 @@ func TestLookupCarriesTheDelivery(t *testing.T) {
 		strings.Contains(got, "If you can answer from what you know") {
 		t.Fatalf("notice %q", got)
 	}
+	until := time.Now().Add(time.Hour).UTC()
+	srv.SetStoppedUntil(me, until)
 	lookup := func(query string) api.MessageLookup {
 		var out api.MessageLookup
 		if err := h.local.Do(context.Background(), "GET", "/v1/messages/"+m.ID+query, nil, &out); err != nil {
@@ -46,9 +49,13 @@ func TestLookupCarriesTheDelivery(t *testing.T) {
 		out.Delivery.ArrivedAt.Before(m.CreatedAt) {
 		t.Fatalf("lookup %+v %+v", out, out.Delivery)
 	}
+	// the server is asked about the caller's session, for its stops
+	if out.StoppedUntil == nil || !out.StoppedUntil.Equal(until) {
+		t.Fatalf("stopped until %v", out.StoppedUntil)
+	}
 	for _, query := range []string{"", "?harness_session_id=other"} {
-		if d := lookup(query).Delivery; d != nil {
-			t.Fatalf("%q: delivery %+v", query, d)
+		if o := lookup(query); o.Delivery != nil || o.StoppedUntil != nil {
+			t.Fatalf("%q: %+v", query, o)
 		}
 	}
 }
