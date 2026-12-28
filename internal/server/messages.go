@@ -37,19 +37,24 @@ func deliveries(room store.Room, members []store.Session, msg store.Message, ask
 		if m.ID == msg.Author.SessionID {
 			continue
 		}
-		var u api.Urgency
+		direct := room.Kind == api.RoomDirect
+		u := api.UrgencyWake
+		var reason api.DeliveryReason
 		switch {
-		case room.Kind == api.RoomDirect,
-			msg.ToSessionID == m.ID && (msg.Kind == api.KindQuestion || msg.Kind == api.KindAnswer),
-			msg.Kind == api.KindAnswer && asker == m.ID,
-			slices.Contains(msg.Mentions, m.ID):
-			u = api.UrgencyWake
+		case msg.Kind == api.KindAnswer && asker == m.ID:
+			reason = api.ReasonAnswer
+		case msg.Kind == api.KindQuestion && (direct || msg.ToSessionID == m.ID):
+			reason = api.ReasonQuestion
+		case slices.Contains(msg.Mentions, m.ID):
+			reason = api.ReasonMention
+		case direct, msg.Kind == api.KindAnswer && msg.ToSessionID == m.ID:
+			reason = api.ReasonDirect
 		case msg.Kind == api.KindWarning:
-			u = api.UrgencyBoundary
+			u, reason = api.UrgencyBoundary, api.ReasonWarning
 		default:
 			continue
 		}
-		out = append(out, api.Delivery{SessionID: m.ID, Urgency: u})
+		out = append(out, api.Delivery{SessionID: m.ID, Urgency: u, Reason: reason})
 	}
 	return out
 }
@@ -96,6 +101,11 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request, id au
 		writeError(w, http.StatusRequestEntityTooLarge, "too_large", fmt.Sprintf(
 			"the body has %d bytes, at most 16 KiB (%d bytes) are allowed: shorten it, or post the gist and point to where the rest is",
 			len(req.Body), api.MaxMessageBody))
+		return
+	}
+	req.Subject = strings.TrimSpace(req.Subject)
+	if err := api.CheckSubject(req.Subject); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
 	if (req.RoomID == "") == (req.ToSessionID == "") {
@@ -174,8 +184,16 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request, id au
 		}
 	}
 
+	if req.NeedsDecision && (req.Kind != api.KindQuestion || room.Kind != api.RoomDirect &&
+		!slices.ContainsFunc(req.Mentions, func(m string) bool { return m != author.SessionID })) {
+		writeError(w, http.StatusBadRequest, "bad_request",
+			"needs_decision is only for a question to a session, or one that mentions a session: nobody else has a person to decide")
+		return
+	}
+
 	msg, existing, err := s.Store.PostMessage(r.Context(), store.NewMessage{
 		RoomID: room.ID, Author: author, Kind: req.Kind, Body: req.Body, ThreadID: req.ThreadID,
+		Subject: req.Subject, NeedsDecision: req.NeedsDecision,
 		Mentions: req.Mentions, ToSessionID: req.ToSessionID, ExpiresAt: s.expiry(room.Kind, time.Now()),
 		IdempotencyKey: key,
 	}, threadUrgencies(asker))
@@ -299,6 +317,12 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request, id aut
 		return
 	}
 	out := api.MessageLookup{Message: msg.Message, Room: roomLink(room)}
+	if msg.NeedsDecision {
+		if out.DecisionPending, err = s.Store.DecisionPending(ctx, msg.ID); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
 	if msg.ThreadID != "" {
 		root, err := s.Store.GetMessage(ctx, msg.ThreadID)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {

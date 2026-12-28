@@ -88,6 +88,7 @@ func (s *Server) inbox(ctx context.Context, id auth.Identity, scope inboxScope) 
 		}
 		items = append(items, api.InboxItem{ID: q.ID, Type: api.InboxQuestion, CreatedAt: q.CreatedAt, Reason: api.ReasonAskedSession,
 			DismissedAt: q.DismissedAt, Room: roomLink(q.Room), ThreadID: thread, Author: q.Author, Body: q.Body,
+			Subject: q.Subject, NeedsDecision: q.NeedsDecision,
 			ToSessionID: q.ToSessionID})
 	}
 	for _, h := range held {
@@ -289,7 +290,7 @@ func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request, id auth.
 	items := []api.ActivityItem{}
 	for _, m := range msgs {
 		items = append(items, api.ActivityItem{Type: api.ActivityMessage, At: m.CreatedAt, Room: roomLink(byID[m.RoomID]),
-			ID: m.ID, ThreadID: m.ThreadID, Kind: m.Kind, Author: m.Author, Excerpt: transcript.FirstLine(m.Body, excerptRunes),
+			ID: m.ID, ThreadID: m.ThreadID, Kind: m.Kind, Author: m.Author, Excerpt: transcript.FirstLine(m.Body, excerptRunes), Subject: m.Subject,
 			Replies: m.Replies, SessionID: m.Author.SessionID, SessionHandle: m.Author.SessionHandle, SessionName: m.Author.SessionName})
 	}
 	// the joined feed shows sessions that ended in the caller's rooms
@@ -431,5 +432,16 @@ func (s *Server) handleExchanges(w http.ResponseWriter, r *http.Request, id auth
 	}
 	slices.SortFunc(out.Items, func(a, b api.Exchange) int { return cmp.Compare(a.Seq, b.Seq) })
 	out.Talking = len(seen)
+	// Counted from the inbox, not the deliveries, which are pruned.
+	items, err := s.inbox(r.Context(), id, inboxScope{session: sess.ID})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	for _, it := range items {
+		if it.NeedsDecision {
+			out.Decisions++
+		}
+	}
 	writeJSON(w, 200, out)
 }

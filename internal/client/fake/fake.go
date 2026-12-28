@@ -849,6 +849,7 @@ func (s *Server) postLocked(author api.Principal, req api.PostMessageRequest) (a
 	m := api.Message{
 		ID: s.id("msg"), Seq: s.seq, RoomID: roomID, Author: author, Kind: req.Kind,
 		Body: req.Body, ThreadID: req.ThreadID, Mentions: req.Mentions,
+		Subject: req.Subject, NeedsDecision: req.NeedsDecision,
 		CreatedAt: now, ExpiresAt: now.Add(90 * 24 * time.Hour),
 	}
 	s.messages[m.ID] = &m
@@ -859,10 +860,16 @@ func (s *Server) postLocked(author api.Principal, req api.PostMessageRequest) (a
 		}
 		member := s.members[roomID][id]
 		switch {
-		case req.ToSessionID == id, slices.Contains(req.Mentions, id), req.Kind == api.KindAnswer && asker == id:
-			deliveries = append(deliveries, api.Delivery{SessionID: id, Urgency: api.UrgencyWake})
+		case req.Kind == api.KindAnswer && asker == id:
+			deliveries = append(deliveries, api.Delivery{SessionID: id, Urgency: api.UrgencyWake, Reason: api.ReasonAnswer})
+		case req.ToSessionID == id && req.Kind == api.KindQuestion:
+			deliveries = append(deliveries, api.Delivery{SessionID: id, Urgency: api.UrgencyWake, Reason: api.ReasonQuestion})
+		case slices.Contains(req.Mentions, id):
+			deliveries = append(deliveries, api.Delivery{SessionID: id, Urgency: api.UrgencyWake, Reason: api.ReasonMention})
+		case req.ToSessionID == id:
+			deliveries = append(deliveries, api.Delivery{SessionID: id, Urgency: api.UrgencyWake, Reason: api.ReasonDirect})
 		case member && req.Kind == api.KindWarning:
-			deliveries = append(deliveries, api.Delivery{SessionID: id, Urgency: api.UrgencyBoundary})
+			deliveries = append(deliveries, api.Delivery{SessionID: id, Urgency: api.UrgencyBoundary, Reason: api.ReasonWarning})
 		}
 	}
 	sort.Slice(deliveries, func(i, j int) bool { return deliveries[i].SessionID < deliveries[j].SessionID })

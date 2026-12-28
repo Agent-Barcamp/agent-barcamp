@@ -265,12 +265,13 @@ func TestUrgencies(t *testing.T) {
 	}{
 		{"note", repo, msg(api.KindNote, ""), nil},
 		{"question to nobody", repo, msg(api.KindQuestion, ""), nil},
-		{"warning", repo, msg(api.KindWarning, ""), []api.Delivery{{SessionID: "a", Urgency: api.UrgencyBoundary}, {SessionID: "b", Urgency: api.UrgencyBoundary}}},
-		{"mention", repo, msg(api.KindNote, "", "b"), []api.Delivery{{SessionID: "b", Urgency: api.UrgencyWake}}},
-		{"warning with mention", repo, msg(api.KindWarning, "", "a"), []api.Delivery{{SessionID: "a", Urgency: api.UrgencyWake}, {SessionID: "b", Urgency: api.UrgencyBoundary}}},
-		{"question to a", repo, msg(api.KindQuestion, "a"), []api.Delivery{{SessionID: "a", Urgency: api.UrgencyWake}}},
+		{"warning", repo, msg(api.KindWarning, ""), []api.Delivery{{SessionID: "a", Urgency: api.UrgencyBoundary, Reason: api.ReasonWarning}, {SessionID: "b", Urgency: api.UrgencyBoundary, Reason: api.ReasonWarning}}},
+		{"mention", repo, msg(api.KindNote, "", "b"), []api.Delivery{{SessionID: "b", Urgency: api.UrgencyWake, Reason: api.ReasonMention}}},
+		{"warning with mention", repo, msg(api.KindWarning, "", "a"), []api.Delivery{{SessionID: "a", Urgency: api.UrgencyWake, Reason: api.ReasonMention}, {SessionID: "b", Urgency: api.UrgencyBoundary, Reason: api.ReasonWarning}}},
+		{"question to a", repo, msg(api.KindQuestion, "a"), []api.Delivery{{SessionID: "a", Urgency: api.UrgencyWake, Reason: api.ReasonQuestion}}},
 		{"note to a", repo, msg(api.KindNote, "a"), nil},
-		{"direct note", direct, msg(api.KindNote, "a"), []api.Delivery{{SessionID: "a", Urgency: api.UrgencyWake}, {SessionID: "b", Urgency: api.UrgencyWake}}},
+		{"direct note", direct, msg(api.KindNote, "a"), []api.Delivery{{SessionID: "a", Urgency: api.UrgencyWake, Reason: api.ReasonDirect}, {SessionID: "b", Urgency: api.UrgencyWake, Reason: api.ReasonDirect}}},
+		{"direct question", direct, msg(api.KindQuestion, ""), []api.Delivery{{SessionID: "a", Urgency: api.UrgencyWake, Reason: api.ReasonQuestion}, {SessionID: "b", Urgency: api.UrgencyWake, Reason: api.ReasonQuestion}}},
 	}
 	for _, c := range cases {
 		if got := urgencies(c.room, members, c.msg); !slices.Equal(got, c.want) {
@@ -301,7 +302,7 @@ func TestEndToEnd(t *testing.T) {
 	if !ev.HasID || ev.ID != strconv.FormatInt(ev.Event.Seq, 10) || ev.Event.Message.ID != m1.ID {
 		t.Fatalf("live event %+v", ev)
 	}
-	if !slices.Equal(ev.Event.Deliveries, []api.Delivery{{SessionID: sb.Session.ID, Urgency: api.UrgencyWake}}) {
+	if !slices.Equal(ev.Event.Deliveries, []api.Delivery{{SessionID: sb.Session.ID, Urgency: api.UrgencyWake, Reason: api.ReasonMention}}) {
 		t.Fatalf("deliveries %+v", ev.Event.Deliveries)
 	}
 	lastID := ev.ID
@@ -317,7 +318,7 @@ func TestEndToEnd(t *testing.T) {
 	}
 	replayed := st2.next(api.EventMessageCreated)
 	if !replayed.HasID || replayed.Event.Message.ID != m2.ID ||
-		!slices.Equal(replayed.Event.Deliveries, []api.Delivery{{SessionID: sb.Session.ID, Urgency: api.UrgencyBoundary}}) {
+		!slices.Equal(replayed.Event.Deliveries, []api.Delivery{{SessionID: sb.Session.ID, Urgency: api.UrgencyBoundary, Reason: api.ReasonWarning}}) {
 		t.Fatalf("replayed %+v", replayed)
 	}
 

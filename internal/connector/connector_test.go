@@ -445,6 +445,21 @@ func TestQuestionTrigger(t *testing.T) {
 	}
 }
 
+// A question that needs a person's decision is not the agent's to answer.
+func TestNeedsDecisionNotForwarded(t *testing.T) {
+	agent := newFakeAgent(t, func(string) string { return "yes, go" })
+	w := newWorld(t, agent, false, nil)
+	if _, err := w.alice.PostMessage(context.Background(), api.PostMessageRequest{SessionID: w.asker.ID, RoomID: w.room.ID,
+		Kind: api.KindQuestion, Body: "may I drop the table?", Mentions: []string{w.botID}, NeedsDecision: true}, ""); err != nil {
+		t.Fatal(err)
+	}
+	// a plain question after it is answered, so the first one was passed over
+	w.answer(w.ask("who owns the api?", "", true))
+	if got, _ := agent.snapshot(); len(got) != 1 {
+		t.Fatalf("the agent received %+v", got)
+	}
+}
+
 func TestRetraction(t *testing.T) {
 	agent := newFakeAgent(t, func(string) string { return "too late" })
 	agent.release = make(chan struct{})

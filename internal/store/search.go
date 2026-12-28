@@ -405,7 +405,8 @@ func (s *Store) Snippets(ctx context.Context, q textsearch.Query, hits []api.Sea
 		args        []any
 		n           int
 	}{
-		{"message/", `SELECT id::text, body FROM messages WHERE id = ANY($1::uuid[]) AND retracted_at IS NULL`,
+		{"message/", `SELECT id::text, CASE WHEN subject = '' THEN body ELSE subject || E'\n' || body END
+			FROM messages WHERE id = ANY($1::uuid[]) AND retracted_at IS NULL`,
 			[]any{messages}, len(messages)},
 		{"summary/", `SELECT session_id::text, text FROM summaries WHERE session_id = ANY($1::uuid[])`,
 			[]any{summaries}, len(summaries)},

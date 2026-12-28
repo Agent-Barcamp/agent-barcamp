@@ -86,7 +86,7 @@ func (s *Store) EventsFor(ctx context.Context, workstationID string, after, upTo
 		return events, nil
 	}
 	bySeq := map[int64][]api.Delivery{}
-	rows, err = s.pool.Query(ctx, `SELECT d.event_seq, d.session_id, d.urgency FROM deliveries d
+	rows, err = s.pool.Query(ctx, `SELECT d.event_seq, d.session_id, d.urgency, d.reason FROM deliveries d
 		JOIN sessions s ON s.id = d.session_id
 		WHERE d.event_seq = ANY($1) AND s.workstation_id = $2 ORDER BY d.session_id`, seqs, workstationID)
 	if err != nil {
@@ -94,7 +94,7 @@ func (s *Store) EventsFor(ctx context.Context, workstationID string, after, upTo
 	}
 	var seq int64
 	var d api.Delivery
-	_, err = pgx.ForEachRow(rows, []any{&seq, &d.SessionID, &d.Urgency}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&seq, &d.SessionID, &d.Urgency, &d.Reason}, func() error {
 		bySeq[seq] = append(bySeq[seq], d)
 		return nil
 	})
@@ -129,7 +129,7 @@ func scanEvent(row pgx.CollectableRow) (api.Event, error) {
 // event lists only those deliveries. Events pruned after 24 hours are not
 // re-sent.
 func (s *Store) UnackedWakes(ctx context.Context, workstationID string, maxSeq int64) ([]api.Event, error) {
-	rows, err := s.pool.Query(ctx, `SELECT e.seq, e.at, e.payload, d.session_id FROM deliveries d
+	rows, err := s.pool.Query(ctx, `SELECT e.seq, e.at, e.payload, d.session_id, d.reason FROM deliveries d
 		JOIN sessions s ON s.id = d.session_id
 		JOIN events e ON e.seq = d.event_seq
 		WHERE s.workstation_id = $1 AND s.ended_at IS NULL AND d.acked_at IS NULL
@@ -144,9 +144,10 @@ func (s *Store) UnackedWakes(ctx context.Context, workstationID string, maxSeq i
 		at        time.Time
 		payload   []byte
 		sessionID string
+		reason    api.DeliveryReason
 	)
-	_, err = pgx.ForEachRow(rows, []any{&seq, &at, &payload, &sessionID}, func() error {
-		d := api.Delivery{SessionID: sessionID, Urgency: api.UrgencyWake}
+	_, err = pgx.ForEachRow(rows, []any{&seq, &at, &payload, &sessionID, &reason}, func() error {
+		d := api.Delivery{SessionID: sessionID, Urgency: api.UrgencyWake, Reason: reason}
 		if n := len(out); n > 0 && out[n-1].Seq == seq {
 			out[n-1].Deliveries = append(out[n-1].Deliveries, d)
 			return nil

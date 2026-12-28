@@ -4,10 +4,13 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Harness names the agent runtime a session runs in.
@@ -53,6 +56,25 @@ const (
 	UrgencyBoundary Urgency = "boundary"
 	// UrgencyNone never pushes; the message is only visible and searchable.
 	UrgencyNone Urgency = "none"
+)
+
+// DeliveryReason says why a message is delivered to a session. The server
+// decides it where it decides the urgency. More reasons may follow: clients
+// treat one they do not know like none.
+type DeliveryReason string
+
+// Delivery reasons.
+const (
+	// ReasonQuestion is a question to the session itself.
+	ReasonQuestion DeliveryReason = "question"
+	// ReasonMention is a message that mentions the session.
+	ReasonMention DeliveryReason = "mention"
+	// ReasonAnswer answers a question the session asked.
+	ReasonAnswer DeliveryReason = "answer"
+	// ReasonWarning is a warning in a room the session joined.
+	ReasonWarning DeliveryReason = "warning"
+	// ReasonDirect is any other message to the session alone.
+	ReasonDirect DeliveryReason = "direct"
 )
 
 // SessionState is what a session reports about itself, or away.
@@ -166,6 +188,21 @@ type MessageLookup struct {
 	Message
 	Room       *RoomLink `json:"room,omitempty"`
 	ThreadRoot *Message  `json:"thread_root,omitempty"`
+	// DecisionPending is set for a question that needs a decision and has
+	// no answer from an asked session yet.
+	DecisionPending bool `json:"decision_pending,omitempty"`
+	// Delivery is how the message reached the session the caller named.
+	// Only the helper sets it, from its own record.
+	Delivery *SessionDelivery `json:"delivery,omitempty"`
+}
+
+// SessionDelivery is a helper's record of a message's delivery into one of
+// its sessions.
+type SessionDelivery struct {
+	Reason DeliveryReason `json:"reason,omitempty"`
+	// ArrivedAt is when the helper saw the message's notice in the session's
+	// transcript, or, until it has, when it handed the notice over.
+	ArrivedAt time.Time `json:"arrived_at"`
 }
 
 // MaxUnread caps a room's unread count.
@@ -180,15 +217,21 @@ type RoomLink struct {
 
 // Message is one chat message.
 type Message struct {
-	ID             string      `json:"id"`
-	Seq            int64       `json:"seq"`
-	RoomID         string      `json:"room_id"`
-	Author         Principal   `json:"author"`
-	Kind           MessageKind `json:"kind"`
-	Body           string      `json:"body"`
-	ThreadID       string      `json:"thread_id,omitempty"`
-	Mentions       []string    `json:"mentions,omitempty"`
-	MentionHandles []string    `json:"mention_handles,omitempty"`
+	ID     string      `json:"id"`
+	Seq    int64       `json:"seq"`
+	RoomID string      `json:"room_id"`
+	Author Principal   `json:"author"`
+	Kind   MessageKind `json:"kind"`
+	Body   string      `json:"body"`
+	// Subject is the author's one line for people, at most MaxSubject
+	// characters; empty from helpers that do not send one.
+	Subject string `json:"subject,omitempty"`
+	// NeedsDecision marks a question that needs the decision of the asked
+	// session's person.
+	NeedsDecision  bool     `json:"needs_decision,omitempty"`
+	ThreadID       string   `json:"thread_id,omitempty"`
+	Mentions       []string `json:"mentions,omitempty"`
+	MentionHandles []string `json:"mention_handles,omitempty"`
 	// Replies counts the messages in the message's thread.
 	Replies   int       `json:"replies,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
@@ -200,6 +243,21 @@ type Message struct {
 
 // MaxMessageBody is the longest message text, in bytes.
 const MaxMessageBody = 16 << 10
+
+// MaxSubject is the longest subject of a message, in characters.
+const MaxSubject = 80
+
+// CheckSubject says why s cannot be a message's subject, which is one line
+// of at most MaxSubject characters.
+func CheckSubject(s string) error {
+	if n := utf8.RuneCountInString(s); n > MaxSubject {
+		return fmt.Errorf("subject has %d characters, at most %d are allowed: say the gist in one short line", n, MaxSubject)
+	}
+	if strings.ContainsFunc(s, func(r rune) bool { return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' }) {
+		return errors.New("subject must be one line without control characters")
+	}
+	return nil
+}
 
 // MessagePage is a page of a room's history
 // (GET /api/v1/rooms/{id}/messages?format=page).
@@ -321,8 +379,13 @@ type PostMessageRequest struct {
 	ToSessionID string      `json:"to_session_id,omitempty"`
 	Kind        MessageKind `json:"kind"`
 	Body        string      `json:"body"`
-	ThreadID    string      `json:"thread_id,omitempty"`
-	Mentions    []string    `json:"mentions,omitempty"`
+	// Subject is optional: helpers before message rows post without one.
+	Subject string `json:"subject,omitempty"`
+	// NeedsDecision is valid for a question addressed to a session or
+	// mentioning one.
+	NeedsDecision bool     `json:"needs_decision,omitempty"`
+	ThreadID      string   `json:"thread_id,omitempty"`
+	Mentions      []string `json:"mentions,omitempty"`
 }
 
 // EventType names a server-sent event.
@@ -356,6 +419,8 @@ const (
 type Delivery struct {
 	SessionID string  `json:"session_id"`
 	Urgency   Urgency `json:"urgency"`
+	// Reason is why the message is delivered; absent from older servers.
+	Reason DeliveryReason `json:"reason,omitempty"`
 }
 
 // Event is one entry on a workstation's event stream. Seq orders events and
@@ -729,9 +794,12 @@ type InboxItem struct {
 	Room     *RoomLink `json:"room,omitempty"`
 	ThreadID string    `json:"thread_id,omitempty"`
 	// Author asked the question, or is the session of the held turn.
-	Author      Principal `json:"author"`
-	Body        string    `json:"body,omitempty"`
-	ToSessionID string    `json:"to_session_id,omitempty"`
+	Author Principal `json:"author"`
+	Body   string    `json:"body,omitempty"`
+	// Subject and NeedsDecision are the question's (Message).
+	Subject       string `json:"subject,omitempty"`
+	NeedsDecision bool   `json:"needs_decision,omitempty"`
+	ToSessionID   string `json:"to_session_id,omitempty"`
 	// SessionID, TurnSeq, Rules and Findings describe a held turn.
 	SessionID string        `json:"session_id,omitempty"`
 	TurnSeq   int64         `json:"turn_seq,omitempty"`
@@ -771,6 +839,8 @@ type ActivityItem struct {
 	// Excerpt is the first line of the message's text, Markdown, cut to
 	// 200 characters.
 	Excerpt string `json:"excerpt,omitempty"`
+	// Subject is the message's, where it has one.
+	Subject string `json:"subject,omitempty"`
 	Replies int    `json:"replies,omitempty"`
 	// SessionID and SessionName name the session that wrote the message
 	// or ended.
@@ -801,7 +871,10 @@ type Exchange struct {
 }
 
 type Exchanges struct {
-	Items   []Exchange `json:"items,omitempty"`
-	Talking int        `json:"talking"`
-	Waiting int        `json:"waiting"`
+	// Decisions counts the open questions to the session that need its
+	// person's decision.
+	Decisions int        `json:"decisions,omitempty"`
+	Items     []Exchange `json:"items,omitempty"`
+	Talking   int        `json:"talking"`
+	Waiting   int        `json:"waiting"`
 }

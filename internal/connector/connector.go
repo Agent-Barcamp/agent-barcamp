@@ -233,8 +233,9 @@ func (c *Connector) consider(ctx context.Context, p *participant, msg api.Messag
 	triggered := (wake && p.cfg.triggers(TriggerMention)) ||
 		(joined && msg.Kind == api.KindQuestion && msg.ThreadID == "" && p.cfg.triggers(TriggerQuestion))
 	// No agent's message starts another agent's turn, so two agents never
-	// talk to each other in a loop.
-	if strings.HasPrefix(msg.Author.Person, auth.TeamPrefix) {
+	// talk to each other in a loop. A question that needs a person's decision
+	// is not an agent's to answer.
+	if strings.HasPrefix(msg.Author.Person, auth.TeamPrefix) || msg.NeedsDecision {
 		triggered = false
 	}
 	if !triggered {
