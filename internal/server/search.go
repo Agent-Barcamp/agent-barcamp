@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 	"github.com/Agent-Barcamp/agent-barcamp/internal/auth"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/store"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/textsearch"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/transcript"
 )
 
 // Timing of search bookkeeping.
@@ -44,6 +46,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, id auth.Id
 		TSQuery: parsed.TSQuery(false), Clauses: parsed.Clauses(), Phrase: parsed.Phrase(),
 		Fragments: parsed.Fragments(), FragmentClauses: parsed.FragmentClauses(), Repo: strings.Trim(q.Get("repo"), "/"),
 		Person: q.Get("person"), Harness: q.Get("harness"), Room: q.Get("room"),
+		ProseOnly: id.Service.OnlyProse(),
 	}
 	format := q.Get("format")
 	if format != "" && format != "page" {
@@ -101,6 +104,9 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, id auth.Id
 	if err == nil {
 		err = s.Store.Snippets(ctx, parsed, hits)
 	}
+	if err == nil && query.ProseOnly {
+		err = s.proseSnippets(ctx, parsed, hits)
+	}
 	if err == nil {
 		err = s.labelHits(ctx, hits)
 	}
@@ -129,6 +135,44 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, id auth.Id
 		w.Header().Set("Barcamp-Next-Offset", strconv.Itoa(next))
 	}
 	writeJSON(w, http.StatusOK, hits)
+}
+
+// proseSnippets replaces the snippets of turn hits by ones of the prose of
+// the chunk that matched, or of the turn when its chunks have changed since.
+func (s *Server) proseSnippets(ctx context.Context, q textsearch.Query, hits []api.SearchHit) error {
+	for i, h := range hits {
+		if h.Type != "turn" {
+			continue
+		}
+		hits[i].Snippet = ""
+		turn, err := s.Store.GetTurn(ctx, h.SessionID, h.TurnSeq)
+		if errors.Is(err, store.ErrNotFound) {
+			continue // deleted since the search
+		}
+		if err != nil {
+			return err
+		}
+		entries, err := turn.Entries(ctx, bodies{s})
+		if err != nil {
+			return err
+		}
+		var prose string
+		for _, c := range textsearch.Chunks(transcript.Parts(entries)) {
+			if api.ChunkID(h.SessionID, h.TurnSeq, c.Part, c.Byte) == h.Chunk {
+				prose = c.Prose
+				break
+			}
+		}
+		if prose == "" {
+			var texts []string
+			for _, e := range transcript.Prose(entries) {
+				texts = append(texts, e.Content)
+			}
+			prose = strings.Join(texts, "\n")
+		}
+		hits[i].Snippet = q.Highlight(prose, store.SnippetRunes)
+	}
+	return nil
 }
 
 // maxSearchOffset is the deepest a search pages: each page ranks and

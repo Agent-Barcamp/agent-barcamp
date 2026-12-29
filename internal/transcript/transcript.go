@@ -91,6 +91,32 @@ func Parts(entries []api.TranscriptEntry) []Part {
 	return out
 }
 
+// Prose returns the entries without their tool calls and tool outputs: the
+// prompts, assistant text and thinking, as Parts splits them. Entries that
+// hold nothing else are left out.
+func Prose(entries []api.TranscriptEntry) []api.TranscriptEntry {
+	out := []api.TranscriptEntry{}
+	for _, e := range entries {
+		var texts []string
+		for _, p := range Parts([]api.TranscriptEntry{e}) {
+			switch p.Kind {
+			case ToolCall, ToolOutput:
+				continue
+			case Thinking:
+				p.Text = thinkingPrefix + p.Text
+			}
+			texts = append(texts, p.Text)
+		}
+		if len(texts) == 0 {
+			continue
+		}
+		e.Subagent, _ = e.SplitSubagent()
+		e.Content = strings.Join(texts, "\n")
+		out = append(out, e)
+	}
+	return out
+}
+
 // startOf reports whether a line starts a new part, and that part.
 func startOf(line, role string) (Part, bool) {
 	switch {

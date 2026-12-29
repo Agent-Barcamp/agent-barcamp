@@ -26,8 +26,8 @@ const (
 	rankNorm = 1
 	// rrfK is the constant of reciprocal rank fusion.
 	rrfK = 60
-	// snippetRunes is the length of a snippet.
-	snippetRunes = 280
+	// SnippetRunes is the length of a snippet.
+	SnippetRunes = 280
 )
 
 // Weights of ts_rank_cd as {D, C, B, A}. Chunks weigh their context (A)
@@ -75,6 +75,10 @@ type SearchQuery struct {
 	// Own lists the owners whose turns and summaries the caller reads
 	// whatever their repository.
 	Own []string
+	// ProseOnly matches turns by what people and agents wrote in them, not
+	// by their context, tool calls or tool output. Turns not chunked yet,
+	// whose text mixes these, do not match.
+	ProseOnly bool
 	// Room keeps the messages of a room and the turns and summaries of
 	// the sessions that joined it.
 	Room string
@@ -198,6 +202,14 @@ func chunkLeg(q SearchQuery, match, extra string) string {
 // ftsLegs select the full-text matches of each kind, newest first, at
 // most searchCap each, with their tsvector and which weights rank them.
 func ftsLegs(q SearchQuery) string {
+	chunks := chunkLeg(q, `c.tsv @@ to_tsquery('simple', @tsquery)`, `c.tsv, 1 AS weights`)
+	unchunked := "NOT t.chunked"
+	if q.ProseOnly {
+		// the first condition is the one the index serves
+		chunks = chunkLeg(q, `c.tsv @@ to_tsquery('simple', @tsquery)
+				AND ts_filter(c.tsv, '{b}') @@ to_tsquery('simple', @tsquery)`, `ts_filter(c.tsv, '{b}') AS tsv, 1 AS weights`)
+		unchunked = "false"
+	}
 	return `(SELECT 'message' AS type, m.id::text AS key, m.id::text AS id,
 			COALESCE(m.author_session::text, '') AS session_id, r.id::text AS room_id, r.kind, r.key AS room_key,
 			r.direct_person, COALESCE(NULLIF(s.repo, ''), CASE WHEN r.kind = 'repo' THEN r.key ELSE '' END) AS repo,
@@ -211,13 +223,13 @@ func ftsLegs(q SearchQuery) string {
 			` + messageFilters(q) + `
 		ORDER BY m.created_at DESC LIMIT @cap)
 	UNION ALL
-	(` + chunkLeg(q, `c.tsv @@ to_tsquery('simple', @tsquery)`, `c.tsv, 1 AS weights`) + `)
+	(` + chunks + `)
 	UNION ALL
 	(SELECT 'turn', t.id::text, t.id::text, t.session_id::text, '', '', '', '', s.repo, t.repos, false, s.harness,
 			t.person, s.display_name, t.turn_seq, t.created_at, t.tsv, 3
 		FROM turns t
 		JOIN sessions s ON s.id = t.session_id
-		WHERE NOT t.chunked AND t.tsv @@ to_tsquery('simple', @tsquery) AND t.scan_state <> 'hit'` + sessionFilters("t", "t", q) + `
+		WHERE ` + unchunked + ` AND t.tsv @@ to_tsquery('simple', @tsquery) AND t.scan_state <> 'hit'` + sessionFilters("t", "t", q) + `
 		ORDER BY t.created_at DESC LIMIT @cap)
 	UNION ALL
 	(SELECT 'summary', m.session_id::text, m.session_id::text, m.session_id::text, '', '', '', '', s.repo,
@@ -319,7 +331,8 @@ func (s *Store) SearchCandidates(ctx context.Context, q SearchQuery, limit int) 
 	if q.TSQuery == "" {
 		return nil, errors.New("empty search query")
 	}
-	trigram := s.trigram.Load() && len(q.Fragments) > 0
+	// a chunk's identifiers include those of its tool calls and output
+	trigram := s.trigram.Load() && len(q.Fragments) > 0 && !q.ProseOnly
 	frag := make([]bool, len(q.Clauses))
 	copy(frag, q.FragmentClauses)
 	args := pgx.NamedArgs{"tsquery": q.TSQuery, "clauses": nonNil(q.Clauses), "frag": frag, "phrase": q.Phrase, "repo": q.Repo, "attributes": attributeFilters(q.Attributes), "person": q.Person,
@@ -439,7 +452,7 @@ func (s *Store) Snippets(ctx context.Context, q textsearch.Query, hits []api.Sea
 		if h.Chunk != "" {
 			key = "chunk/" + h.Chunk
 		}
-		hits[i].Snippet = q.Highlight(texts[key], snippetRunes)
+		hits[i].Snippet = q.Highlight(texts[key], SnippetRunes)
 	}
 	return nil
 }
