@@ -218,6 +218,11 @@ func unreadable() *refusal {
 	return &refusal{http.StatusForbidden, "forbidden", "you may not read this repository"}
 }
 
+// unreadableTicket refuses a ticket the caller may not read.
+func unreadableTicket() *refusal {
+	return &refusal{http.StatusForbidden, "forbidden", "you may not read this ticket"}
+}
+
 // forbiddenRepo refuses a repository the caller may not read, which answers
 // as one that does not exist, naming the readable one it may misspell: that
 // of the caller's session or of a responsibility they may see.

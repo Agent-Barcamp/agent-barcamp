@@ -109,20 +109,42 @@ func (s *Store) SessionLabels(ctx context.Context, ids []string) (map[string]Ses
 	return out, err
 }
 
-// MessageThreads returns the thread roots of those of the messages that
-// are replies.
-func (s *Store) MessageThreads(ctx context.Context, ids []string) (map[string]string, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, thread_id FROM messages WHERE id = ANY($1::uuid[]) AND thread_id IS NOT NULL`, ids)
+// MessageContext is where a message stands: the root of its thread for a
+// reply, and what it is about (api.Message).
+type MessageContext struct {
+	ThreadID string
+	About    *api.Scope
+	Direct   bool
+}
+
+// MessageContexts returns the contexts of the messages.
+func (s *Store) MessageContexts(ctx context.Context, ids []string) (map[string]MessageContext, error) {
+	msgs, err := collectMessages(s.pool.Query(ctx, `SELECT `+messageColumns+` FROM messages
+		WHERE id = ANY($1::uuid[])`, ids))
+	out := map[string]MessageContext{}
+	for _, m := range msgs {
+		out[m.ID] = MessageContext{ThreadID: m.ThreadID, About: m.About, Direct: m.Direct}
+	}
+	return out, err
+}
+
+// PresentSessions returns, oldest first, the sessions of ids, and with repo
+// set those working in it, that run and were heard from since since. Private
+// ones and those of people with chat off are left out.
+func (s *Store) PresentSessions(ctx context.Context, ids []string, repo string, since time.Time) ([]Session, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+sessionColumns+sessionFrom+`
+		WHERE (s.id = ANY($1::uuid[]) OR $2 <> '' AND s.repo = $2)
+			AND s.ended_at IS NULL AND s.last_seen_at >= $3 AND NOT s.private
+			AND NOT EXISTS (SELECT 1 FROM preferences p WHERE p.person = s.person AND NOT p.chat)
+		ORDER BY s.started_at`, nonNil(ids), repo, since)
+	return collectSessions(rows, err)
+}
+
+func collectSessions(rows pgx.Rows, err error) ([]Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]string{}
-	var id, thread string
-	_, err = pgx.ForEachRow(rows, []any{&id, &thread}, func() error {
-		out[id] = thread
-		return nil
-	})
-	return out, err
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Session, error) { return scanSession(r) })
 }
 
 // NewSession is a session to register. Its attributes are normalised

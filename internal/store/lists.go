@@ -22,7 +22,8 @@ func collectMessages(rows pgx.Rows, err error) ([]Message, error) {
 // below before (0 for the newest).
 func (s *Store) ListThreadMessages(ctx context.Context, roomID, threadID string, before, after int64, limit int) ([]Message, error) {
 	return collectMessages(s.pool.Query(ctx, `SELECT `+messageColumns+` FROM messages
-		WHERE room_id = $1 AND (id = $2 OR thread_id = $2) AND ($3 = 0 OR seq < $3) AND seq > $5
+		WHERE room_id = $1 AND (id = $2 OR thread_id = $2) AND retracted_at IS NULL
+			AND ($3 = 0 OR seq < $3) AND seq > $5
 		ORDER BY seq DESC LIMIT $4`, roomID, threadID, before, limit, after))
 }
 
@@ -30,7 +31,7 @@ func (s *Store) ListThreadMessages(ctx context.Context, roomID, threadID string,
 // sessions wrote, newest first, with a seq below before (0 for the newest).
 func (s *Store) ListMessagesByAuthor(ctx context.Context, person string, before int64, limit int) ([]Message, error) {
 	return collectMessages(s.pool.Query(ctx, `SELECT `+messageColumns+` FROM messages
-		WHERE author_person = $1 AND ($2 = 0 OR seq < $2) ORDER BY seq DESC LIMIT $3`, person, before, limit))
+		WHERE author_person = $1 AND retracted_at IS NULL AND ($2 = 0 OR seq < $2) ORDER BY seq DESC LIMIT $3`, person, before, limit))
 }
 
 // SessionFilter selects sessions; empty fields match everything.

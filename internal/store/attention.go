@@ -217,30 +217,44 @@ func (s *Store) MarkRead(ctx context.Context, person, roomID string, seq int64) 
 
 // MarkReadBySession records that a session of person read a room's
 // messages up to seq through its history: the person's read marker moves
-// forward, the session's deliveries of those messages count as
-// acknowledged, so that they are not delivered again, and a messages.read
-// event tells the person's workstations which messages that were.
+// forward and the session got them (ackRead).
 func (s *Store) MarkReadBySession(ctx context.Context, person, sessionID, roomID string, seq int64) error {
 	return s.tx(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, markReadSQL, person, roomID, seq); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `UPDATE deliveries d SET acked_at = now()
-			FROM messages m
-			WHERE d.session_id = $1 AND d.acked_at IS NULL AND m.id = d.message_id AND m.room_id = $2 AND m.seq <= $3
-			RETURNING d.message_id::text`, sessionID, roomID, seq)
-		if err != nil {
-			return err
-		}
-		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil || len(ids) == 0 {
-			return err
-		}
-		slices.Sort(ids)
-		_, err = s.insertEvent(ctx, tx, api.Event{Type: api.EventMessagesRead, SessionID: sessionID, RoomID: roomID, MessageIDs: ids},
-			eventRef{Person: person})
-		return err
+		return s.ackRead(ctx, tx, person, sessionID, roomID, `m.room_id = $2 AND m.seq <= $3`, roomID, seq)
 	})
+}
+
+// MarkDelivered records that a session of person got messages of a room by
+// reading their thread (ackRead).
+func (s *Store) MarkDelivered(ctx context.Context, person, sessionID, roomID string, ids []string) error {
+	return s.tx(ctx, func(tx pgx.Tx) error {
+		return s.ackRead(ctx, tx, person, sessionID, roomID, `m.id = ANY($2::uuid[])`, ids)
+	})
+}
+
+// ackRead acknowledges the session's deliveries of the messages m that match
+// cond, whose parameters follow the session as $2 on, so that they are not
+// delivered again, and tells the person's workstations in a messages.read
+// event which messages those were.
+func (s *Store) ackRead(ctx context.Context, tx pgx.Tx, person, sessionID, roomID, cond string, args ...any) error {
+	rows, err := tx.Query(ctx, `UPDATE deliveries d SET acked_at = now()
+		FROM messages m
+		WHERE d.session_id = $1 AND d.acked_at IS NULL AND m.id = d.message_id AND `+cond+`
+		RETURNING d.message_id::text`, append([]any{sessionID}, args...)...)
+	if err != nil {
+		return err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(ids) == 0 {
+		return err
+	}
+	slices.Sort(ids)
+	_, err = s.insertEvent(ctx, tx, api.Event{Type: api.EventMessagesRead, SessionID: sessionID, RoomID: roomID, MessageIDs: ids},
+		eventRef{Person: person})
+	return err
 }
 
 // RoomActivity is what a person has not read in a room, and when the
@@ -283,11 +297,23 @@ func (s *Store) RecentMessages(ctx context.Context, roomIDs []string, limit int)
 		WHERE room_id = ANY($1::uuid[]) AND retracted_at IS NULL ORDER BY seq DESC LIMIT $2`, roomIDs, limit))
 }
 
-// JoinedRooms returns the ids of a person's rooms: those a session of theirs
-// is a member of and that is open or ended since since, and those they
+// sessionRooms selects the ids of the rooms of the session s: those it is a
+// member of, which its direct conversations are among, those of the
+// repositories it worked in, and those of the tickets it holds, held or
+// posted about.
+const sessionRooms = `SELECT room_id FROM memberships WHERE session_id = s.id
+	UNION SELECT id FROM rooms WHERE kind = 'repo' AND lower(key) IN (SELECT lower(u) FROM unnest(s.repos || s.repo) u)
+	UNION SELECT id FROM rooms WHERE kind = 'task' AND key IN (
+		SELECT scope_key FROM responsibilities WHERE session_id = s.id AND scope_kind = 'ticket'
+		UNION ALL SELECT scope_key FROM past_responsibilities WHERE session_id = s.id AND scope_kind = 'ticket')
+	UNION SELECT m.room_id FROM messages m JOIN rooms r ON r.id = m.room_id AND r.kind = 'task'
+		WHERE m.author_session = s.id AND m.retracted_at IS NULL`
+
+// JoinedRooms returns the ids of a person's rooms: those of a session of
+// theirs (sessionRooms) that is open or ended since since, and those they
 // wrote in as a person.
 func (s *Store) JoinedRooms(ctx context.Context, person string, since time.Time) (map[string]bool, error) {
-	rows, err := s.pool.Query(ctx, `SELECT m.room_id FROM memberships m JOIN sessions s ON s.id = m.session_id
+	rows, err := s.pool.Query(ctx, `SELECT w.room_id FROM sessions s CROSS JOIN LATERAL (`+sessionRooms+`) w
 			WHERE s.person = $1 AND (s.ended_at IS NULL OR s.ended_at >= $2)
 		UNION SELECT room_id FROM messages
 			WHERE author_person = $1 AND author_session IS NULL AND retracted_at IS NULL`, person, since)
@@ -303,23 +329,25 @@ func (s *Store) JoinedRooms(ctx context.Context, person string, since time.Time)
 }
 
 // RecentWarnings returns, newest first, up to limit warnings of the rooms
-// written since since. A warning with a scope is not for the whole room.
+// written since since. A warning pinned to a scope is not for the whole room,
+// nor one about something in its repository.
 func (s *Store) RecentWarnings(ctx context.Context, roomIDs []string, since time.Time, limit int) ([]Message, error) {
 	return collectMessages(s.pool.Query(ctx, `SELECT `+messageColumns+` FROM messages
-		WHERE room_id = ANY($1::uuid[]) AND kind = 'warning' AND scope_kind IS NULL
+		WHERE room_id = ANY($1::uuid[]) AND kind = 'warning'
+			AND (scope_kind IS NULL OR scope_kind IN ('repo', 'ticket') AND NOT pinned)
 			AND retracted_at IS NULL AND created_at >= $2
 		ORDER BY seq DESC LIMIT $3`, roomIDs, since, limit))
 }
 
 // EndedSessions returns, most recently ended first, up to limit sessions
 // that ended since since and are not private; with roomIDs set, only those
-// that were members of one of these rooms. The caller filters by
+// that one of these rooms belongs to (sessionRooms). The caller filters by
 // permission.
 func (s *Store) EndedSessions(ctx context.Context, since time.Time, limit int, roomIDs []string) ([]Session, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+sessionColumns+sessionFrom+`
 		WHERE s.ended_at >= $1 AND NOT s.private
-			AND ($3::uuid[] IS NULL OR EXISTS (SELECT 1 FROM memberships m
-				WHERE m.session_id = s.id AND m.room_id = ANY($3::uuid[])))
+			AND ($3::uuid[] IS NULL OR EXISTS (SELECT FROM (`+sessionRooms+`) w
+				WHERE w.room_id = ANY($3::uuid[])))
 		ORDER BY s.ended_at DESC LIMIT $2`, since, limit, roomIDs)
 	if err != nil {
 		return nil, err

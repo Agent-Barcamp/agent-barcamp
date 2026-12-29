@@ -35,6 +35,9 @@ type NewMessage struct {
 	// Resolve, with Scope, decides whom the scope reaches, among the
 	// responsibilities covering it as the transaction of the post sees them.
 	Resolve func(list []Responsibility, members []Session) ([]api.Delivery, error)
+	// Also are sessions that the delivery rules consider besides the room's
+	// members, such as those it mentions that did not join.
+	Also []string
 }
 
 // Message is a stored message.
@@ -49,8 +52,9 @@ type Message struct {
 }
 
 // messageColumns select a message of the table messages, with the
-// attributes of its author's session, which name it, and the number of
-// replies in its thread.
+// attributes of its author's session, which name it, the number of replies
+// in its thread, the scope of the message that started its thread and
+// whether it is between two sessions.
 const messageColumns = `messages.id, messages.seq, messages.room_id, messages.author_person, messages.author_display,
 	messages.author_session, messages.kind, messages.body, messages.subject, messages.needs_decision, messages.thread_id, messages.mentions,
 	messages.to_session_id, messages.created_at, messages.expires_at,
@@ -60,7 +64,10 @@ const messageColumns = `messages.id, messages.seq, messages.room_id, messages.au
  JOIN session_handles h ON h.session_id=CASE WHEN mention.value ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' THEN mention.value::uuid END
  ORDER BY mention.ord),
 	(SELECT count(*) FROM messages r WHERE r.thread_id = messages.id AND r.retracted_at IS NULL),
-	messages.scope_kind, messages.scope_repo, messages.scope_key, messages.scoped_to, messages.scope_waits`
+	messages.scope_kind, messages.scope_repo, messages.scope_key, messages.scoped_to, messages.scope_waits,
+	CASE WHEN messages.thread_id IS NOT NULL THEN (SELECT ARRAY[root.scope_kind, root.scope_repo, root.scope_key]
+		FROM messages root WHERE root.id = messages.thread_id AND root.retracted_at IS NULL) END,
+	EXISTS (SELECT FROM rooms d WHERE d.id = messages.room_id AND d.kind = 'direct')`
 
 // messageRow holds the scan targets of messageColumns.
 type messageRow struct {
@@ -68,13 +75,15 @@ type messageRow struct {
 	authorSession, thread, to *string
 	attrs                     []api.Attribute
 	scope                     [3]*string
+	rootScope                 []*string
 }
 
 func (r *messageRow) fields() []any {
 	m := &r.m
 	return []any{&m.ID, &m.Seq, &m.RoomID, &m.Author.Person, &m.Author.DisplayName, &r.authorSession,
 		&m.Kind, &m.Body, &m.Subject, &m.NeedsDecision, &r.thread, &m.Mentions, &r.to, &m.CreatedAt, &m.ExpiresAt, &m.Author.SessionHandle, &r.attrs, &m.MentionHandles, &m.Replies,
-		&r.scope[0], &r.scope[1], &r.scope[2], &m.ScopedTo, &m.Waits}
+		&r.scope[0], &r.scope[1], &r.scope[2], &m.ScopedTo, &m.Waits,
+		&r.rootScope, &m.Direct}
 }
 
 // message completes the scanned message.
@@ -91,13 +100,23 @@ func (r *messageRow) message() Message {
 	if len(m.Mentions) == 0 {
 		m.Mentions = nil
 	}
-	if kind := deref(r.scope[0]); kind != "" {
-		m.Scope = &api.Scope{Kind: api.ScopeKind(kind), Repo: deref(r.scope[1]), Key: deref(r.scope[2])}
+	m.Scope = scanScope(r.scope[:])
+	if m.About = m.Scope; m.About == nil && r.rootScope != nil {
+		m.About = scanScope(r.rootScope)
 	}
 	if len(m.ScopedTo) == 0 {
 		m.ScopedTo = nil
 	}
 	return m
+}
+
+// scanScope is the scope of the three scope columns, nil for none.
+func scanScope(c []*string) *api.Scope {
+	kind := deref(c[0])
+	if kind == "" {
+		return nil
+	}
+	return &api.Scope{Kind: api.ScopeKind(kind), Repo: deref(c[1]), Key: deref(c[2])}
 }
 
 func scanMessage(row pgx.Row) (Message, error) {
@@ -108,8 +127,8 @@ func scanMessage(row pgx.Row) (Message, error) {
 	return r.message(), nil
 }
 
-// DeliveryFunc decides which member sessions of a room get a new message
-// pushed, and how urgently.
+// DeliveryFunc decides which of a room's member sessions, and of the others
+// a message is for, get it pushed, and how urgently.
 type DeliveryFunc func(room Room, members []Session, msg Message) []api.Delivery
 
 // PostMessage stores a message, its deliveries and its message.created
@@ -172,7 +191,14 @@ func (s *Store) PostMessage(ctx context.Context, n NewMessage, deliver DeliveryF
 		if err != nil {
 			return err
 		}
-		deliveries := deliver(room, members, out)
+		others, err := collectSessions(tx.Query(ctx, `SELECT `+sessionColumns+sessionFrom+`
+			WHERE s.id = ANY($1::uuid[]) AND s.ended_at IS NULL
+				AND NOT EXISTS (SELECT FROM memberships m WHERE m.room_id = $2 AND m.session_id = s.id)`,
+			nonNil(n.Also), n.RoomID))
+		if err != nil {
+			return err
+		}
+		deliveries := deliver(room, append(slices.Clip(members), others...), out)
 		// the sessions the scope reaches need not be members of the room
 		var scoped []string
 		if n.Scope != nil && n.Resolve != nil {
@@ -210,8 +236,13 @@ func (s *Store) PostMessage(ctx context.Context, n NewMessage, deliver DeliveryF
 				return err
 			}
 		}
+		// whom it reaches gets the event, member of the room or not
+		reached := make([]string, len(deliveries))
+		for i, d := range deliveries {
+			reached[i] = d.SessionID
+		}
 		seq, err := s.insertEvent(ctx, tx, api.Event{Type: api.EventMessageCreated, Message: &out.Message, RoomID: n.RoomID},
-			eventRef{RoomID: n.RoomID, MessageID: id, Sessions: scoped})
+			eventRef{RoomID: n.RoomID, MessageID: id, Sessions: reached})
 		if err != nil {
 			return err
 		}

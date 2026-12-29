@@ -129,6 +129,12 @@ func (s *Server) setStanding(ctx context.Context, sessionID string, req *standin
 	if err != nil {
 		return err
 	}
+	var linking []error
+	for _, n := range st.Add {
+		if n.Scope.Kind == api.ScopeTicket {
+			linking = append(linking, s.linkTicket(rctx, rd, sess, n.Scope.Key, req.returned))
+		}
+	}
 	holds := added
 	if req.returned {
 		list, err := s.Store.SessionResponsibilities(ctx, sessionID)
@@ -140,7 +146,28 @@ func (s *Server) setStanding(ctx context.Context, sessionID string, req *standin
 			holds = append(holds, r.Scope)
 		}
 	}
-	return errors.Join(s.handOutWaiting(ctx, sessionID, holds), s.tellPins(rd, sess, added))
+	return errors.Join(append(linking, s.handOutWaiting(ctx, sessionID, holds), s.tellPins(rd, sess, added))...)
+}
+
+// linkTicket links the session's repository to a ticket it holds, as joining
+// the ticket's room does (ticketRoom), which helpers from 0.18.0 no longer
+// do. A linked one is left alone, but for a session that returned: that
+// reopens a room closed for idleness.
+func (s *Server) linkTicket(ctx context.Context, rd *reader, sess store.Session, key string, returned bool) error {
+	if sess.Repo == "" {
+		return nil
+	}
+	if !returned {
+		if linked, err := s.Store.RepoLinked(ctx, key, sess.Repo); err != nil || linked {
+			return err
+		}
+	}
+	_, err := s.ticketRoom(ctx, rd, sess, key)
+	// what joining refuses is not linked
+	if errors.Is(err, errForbidden) || errors.Is(err, errUnknown) || errors.Is(err, store.ErrRoomClosed) {
+		return nil
+	}
+	return err
 }
 
 // spelled writes a scope the session may take as its provider does, which

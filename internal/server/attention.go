@@ -88,7 +88,7 @@ func (s *Server) inbox(ctx context.Context, id auth.Identity, scope inboxScope) 
 		}
 		items = append(items, api.InboxItem{ID: q.ID, Type: api.InboxQuestion, CreatedAt: q.CreatedAt, Reason: api.ReasonAskedSession,
 			DismissedAt: q.DismissedAt, StoppedUntil: q.StoppedUntil, Room: roomLink(q.Room), ThreadID: thread, Author: q.Author, Body: q.Body,
-			Subject: q.Subject, NeedsDecision: q.NeedsDecision,
+			Subject: q.Subject, NeedsDecision: q.NeedsDecision, About: q.About, Direct: q.Direct,
 			ToSessionID: q.ToSessionID})
 	}
 	for _, h := range held {
@@ -138,27 +138,11 @@ func (s *Server) inboxQuestion(w http.ResponseWriter, r *http.Request, id auth.I
 		writeError(w, http.StatusBadRequest, "bad_request", "a held turn leaves the inbox when it is released or deleted")
 		return "", false
 	}
-	if !validID(msgID) {
-		writeError(w, http.StatusNotFound, "not_found", "no such question")
+	msg, _, ok := s.readableMessage(w, r, id, msgID, "no such question")
+	if !ok {
 		return "", false
 	}
-	ctx := r.Context()
-	msg, err := s.Store.GetMessage(ctx, msgID)
-	if err != nil {
-		s.fail(w, r, err)
-		return "", false
-	}
-	room, err := s.Store.GetRoom(ctx, msg.RoomID)
-	if err != nil {
-		s.fail(w, r, err)
-		return "", false
-	}
-	ok, err := s.reader(ctx, id).room(room)
-	if err != nil {
-		s.fail(w, r, err)
-		return "", false
-	}
-	if !ok || msg.Kind != api.KindQuestion {
+	if msg.Kind != api.KindQuestion {
 		writeError(w, http.StatusNotFound, "not_found", "no such question")
 		return "", false
 	}
@@ -301,7 +285,7 @@ func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request, id auth.
 	for _, m := range msgs {
 		items = append(items, api.ActivityItem{Type: api.ActivityMessage, At: m.CreatedAt, Room: roomLink(byID[m.RoomID]),
 			ID: m.ID, ThreadID: m.ThreadID, Kind: m.Kind, Author: m.Author, Excerpt: transcript.FirstLine(m.Body, excerptRunes), Subject: m.Subject,
-			Replies: m.Replies, SessionID: m.Author.SessionID, SessionHandle: m.Author.SessionHandle, SessionName: m.Author.SessionName})
+			Replies: m.Replies, About: m.About, Direct: m.Direct, SessionID: m.Author.SessionID, SessionHandle: m.Author.SessionHandle, SessionName: m.Author.SessionName})
 	}
 	if messagesOnly {
 		writeJSON(w, http.StatusOK, api.Activity{Items: items})
@@ -329,8 +313,7 @@ func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request, id auth.
 		}
 		v := visibleSession(id, sess)
 		items = append(items, api.ActivityItem{Type: api.ActivitySessionEnded, At: *v.EndedAt,
-			Author: api.Principal{Person: v.Owner.Person, DisplayName: v.Owner.DisplayName, SessionID: v.ID, SessionHandle: v.SessionHandle, SessionName: v.SessionName,
-				Ticket: api.Ticket(v.Attributes)},
+			Author:    principal(v),
 			SessionID: v.ID, SessionHandle: v.SessionHandle, SessionName: v.SessionName})
 	}
 	slices.SortStableFunc(items, func(a, b api.ActivityItem) int { return b.At.Compare(a.At) })
@@ -367,7 +350,7 @@ func (s *Server) withActivity(ctx context.Context, id auth.Identity, rooms []api
 }
 
 // labelHits names the sessions that wrote search hits and their states,
-// and the threads of message hits that are replies.
+// what message hits are about and the threads of those that are replies.
 func (s *Server) labelHits(ctx context.Context, hits []api.SearchHit) error {
 	var sessions, messages []string
 	for _, h := range hits {
@@ -385,13 +368,14 @@ func (s *Server) labelHits(ctx context.Context, hits []api.SearchHit) error {
 	if err != nil {
 		return err
 	}
-	threads, err := s.Store.MessageThreads(ctx, messages)
+	contexts, err := s.Store.MessageContexts(ctx, messages)
 	for i, h := range hits {
 		label := labels[h.SessionID]
 		hits[i].Owner.SessionHandle, hits[i].Owner.SessionName, hits[i].Owner.Ticket = label.Handle, label.Name, label.Ticket
 		hits[i].SessionState = readState(label.State, label.LastSeen)
 		if h.Type == "message" {
-			hits[i].ThreadID = threads[h.ID]
+			c := contexts[h.ID]
+			hits[i].ThreadID, hits[i].About, hits[i].Direct = c.ThreadID, c.About, c.Direct
 		}
 	}
 	return err

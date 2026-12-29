@@ -343,6 +343,8 @@ func (a *Agent) Handler() http.Handler {
 		"GET /v1/rooms/{id}/presence",
 		"POST /v1/messages",
 		"GET /v1/messages/{id}",
+		"GET /v1/messages/{id}/thread",
+		"GET /v1/presence",
 		"DELETE /v1/messages/{id}",
 		"GET /v1/sessions/{id}",
 		"GET /v1/sessions",
@@ -414,7 +416,7 @@ func (a *Agent) forwardTo(w http.ResponseWriter, r *http.Request, path string) {
 	// the helper's own parameter of GET /v1/messages/{id}: whose delivery to add
 	query := r.URL.Query()
 	hsid := query.Get("harness_session_id")
-	if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/messages/") && hsid != "" {
+	if r.Pattern == "GET /v1/messages/{id}" && hsid != "" {
 		query.Del("harness_session_id")
 		// the server marks what was sent while this session was stopped
 		if id, ok := a.serverIDOf(hsid); ok && id != "" {

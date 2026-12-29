@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -572,25 +573,10 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, c caller) {
 		w.WriteHeader(204)
 	case len(parts) == 3 && parts[0] == "rooms" && parts[2] == "messages" && r.Method == "GET":
 		q := r.URL.Query()
-		before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
-		after, _ := strconv.ParseInt(q.Get("after"), 10, 64)
 		thread := q.Get("thread")
-		limit, _ := strconv.Atoi(q.Get("limit"))
-		if limit <= 0 || limit > 200 {
-			limit = 50
-		}
-		out := []api.Message{}
-		for _, m := range s.messages {
-			if m.RoomID == parts[1] && (before == 0 || m.Seq < before) && m.Seq > after &&
-				(thread == "" || m.ID == thread || m.ThreadID == thread) {
-				out = append(out, *m)
-			}
-		}
-		sort.Slice(out, func(i, j int) bool { return out[i].Seq > out[j].Seq })
-		page := api.MessagePage{Messages: out}
-		if len(out) > limit {
-			page = api.MessagePage{Messages: out[:limit], Truncated: true, NextBefore: out[limit-1].Seq}
-		}
+		page := s.pageLocked(q, func(m *api.Message) bool {
+			return m.RoomID == parts[1] && (thread == "" || m.ID == thread || m.ThreadID == thread)
+		})
 		if q.Get("format") == "page" {
 			writeJSON(w, 200, page)
 			return
@@ -604,6 +590,14 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 		room := s.rooms[m.RoomID]
 		out := api.MessageLookup{Message: *m, Room: &api.RoomLink{ID: room.ID, Kind: room.Kind, Key: room.Key}}
+		if room.Kind == api.RoomDirect {
+			for _, id := range strings.Split(room.Key, "|") {
+				if sess, ok := s.sessions[id]; ok {
+					out.Between = append(out.Between, api.Principal{Person: sess.Owner.Person, DisplayName: sess.Owner.DisplayName,
+						SessionID: sess.ID, SessionHandle: sess.SessionHandle, SessionName: sess.SessionName})
+				}
+			}
+		}
 		if root, ok := s.messages[m.ThreadID]; ok {
 			out.ThreadRoot = root
 		}
@@ -617,15 +611,36 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, c caller) {
 			out = append(out, api.Presence{Session: *s.sessions[id], LastSeen: time.Now()})
 		}
 		writeJSON(w, 200, out)
+	case len(parts) == 3 && parts[0] == "messages" && parts[2] == "thread" && r.Method == "GET":
+		s.threadLocked(w, r, c, parts[1])
+	case r.Method == "GET" && path == "/presence":
+		s.presenceLocked(w, r)
 	case r.Method == "POST" && path == "/messages":
 		var req api.PostMessageRequest
 		if decode(r, &req) != nil || req.Body == "" {
 			writeError(w, 400, "bad_request", "body required")
 			return
 		}
-		if (req.RoomID == "") == (req.ToSessionID == "") {
-			writeError(w, 400, "bad_request", "exactly one of room_id and to_session_id")
+		if req.RoomID != "" && req.ToSessionID != "" ||
+			req.RoomID == "" && (req.Scope != nil) == (req.ToSessionID != "" || req.ThreadID != "") {
+			writeError(w, 400, "bad_request", "set exactly one of scope, to_session_id and thread_id, or thread_id with to_session_id")
 			return
+		}
+		if req.Scope != nil && (req.Kind == api.KindAnswer || req.ToSessionID != "") {
+			writeError(w, 400, "bad_request", "scope is for a question, warning or note")
+			return
+		}
+		if req.Scope != nil && strings.HasPrefix(req.Scope.Repo+req.Scope.Key, "forbidden") {
+			writeError(w, 403, "forbidden", "no read access")
+			return
+		}
+		if req.RoomID == "" && req.ToSessionID == "" {
+			for _, mention := range req.Mentions {
+				if _, ok := s.sessions[mention]; !ok {
+					writeError(w, 404, "not_found", "no session "+mention)
+					return
+				}
+			}
 		}
 		if key := r.Header.Get("Idempotency-Key"); key != "" {
 			if m, ok := s.idempotency[key]; ok {
@@ -816,7 +831,28 @@ func (s *Server) joinAllLocked(sessionID string, refs []api.RoomRef) []api.Room 
 	return rooms
 }
 
+// audienceLocked is the room of a post about a scope: the ticket's, or the
+// repository's, which for an alert or incident is the author's.
+func (s *Server) audienceLocked(author string, sc api.Scope) string {
+	switch {
+	case sc.Kind == api.ScopeTicket:
+		return s.ensureRoomLocked(api.RoomTask, sc.Key)
+	case sc.Kind.InRepo():
+		return s.ensureRoomLocked(api.RoomRepo, sc.Repo)
+	}
+	if sess, ok := s.sessions[author]; ok {
+		return s.ensureRoomLocked(api.RoomRepo, sess.Repo)
+	}
+	return ""
+}
+
 func (s *Server) joinLocked(sessionID string, kind api.RoomKind, key string) string {
+	id := s.ensureRoomLocked(kind, key)
+	s.members[id][sessionID] = true
+	return id
+}
+
+func (s *Server) ensureRoomLocked(kind api.RoomKind, key string) string {
 	id, ok := s.roomKeys[string(kind)+"/"+key]
 	if !ok {
 		id = s.id("room")
@@ -824,7 +860,6 @@ func (s *Server) joinLocked(sessionID string, kind api.RoomKind, key string) str
 		s.roomKeys[string(kind)+"/"+key] = id
 		s.members[id] = map[string]bool{}
 	}
-	s.members[id][sessionID] = true
 	return id
 }
 
@@ -846,8 +881,13 @@ func (s *Server) postLocked(author api.Principal, req api.PostMessageRequest) (a
 		if author.SessionID != "" {
 			s.members[roomID][author.SessionID] = true
 		}
-	} else if _, ok := s.rooms[roomID]; !ok {
-		return api.Message{}, fmt.Errorf("no such room %s", roomID)
+	} else if parent, ok := s.messages[req.ThreadID]; roomID == "" && ok {
+		roomID = parent.RoomID
+	} else if roomID == "" && req.Scope != nil {
+		roomID = s.audienceLocked(author.SessionID, *req.Scope)
+	}
+	if _, ok := s.rooms[roomID]; !ok {
+		return api.Message{}, fmt.Errorf("no such message %s", req.ThreadID)
 	}
 	// threads do not nest: a reply to a reply joins the root's thread, and
 	// an answer there wakes the session that asked the root question
@@ -860,9 +900,14 @@ func (s *Server) postLocked(author api.Principal, req api.PostMessageRequest) (a
 			asker = root.Author.SessionID
 		}
 	}
+	about := req.Scope
+	if root, ok := s.messages[req.ThreadID]; ok && about == nil {
+		about = root.About
+	}
 	s.seq++
 	now := time.Now().UTC()
 	m := api.Message{
+		Scope: req.Scope, About: about, Direct: s.rooms[roomID].Kind == api.RoomDirect,
 		ID: s.id("msg"), Seq: s.seq, RoomID: roomID, Author: author, Kind: req.Kind,
 		Body: req.Body, ThreadID: req.ThreadID, Mentions: req.Mentions,
 		Subject: req.Subject, NeedsDecision: req.NeedsDecision,
@@ -1036,4 +1081,81 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+// threadLocked answers a page of the thread of a message, newest first;
+// with mark_read the session's deliveries of them count as acknowledged.
+func (s *Server) threadLocked(w http.ResponseWriter, r *http.Request, c caller, id string) {
+	msg, ok := s.messages[id]
+	if !ok {
+		writeError(w, 404, "not_found", "no such message")
+		return
+	}
+	root := msg.ThreadID
+	if root == "" {
+		root = msg.ID
+	}
+	q := r.URL.Query()
+	reader := q.Get("mark_read")
+	if reader != "" && s.sessionWS[reader] != c.ws {
+		writeError(w, 403, "forbidden", "not your session")
+		return
+	}
+	page := s.pageLocked(q, func(m *api.Message) bool { return m.ID == root || m.ThreadID == root })
+	if reader != "" && len(page.Messages) > 0 {
+		var ids []string
+		for _, m := range page.Messages {
+			s.acked[m.ID+"|"+reader] = true
+			ids = append(ids, m.ID)
+		}
+		sort.Strings(ids)
+		s.emitLocked(api.Event{Type: api.EventMessagesRead, At: time.Now().UTC(), SessionID: reader, RoomID: msg.RoomID, MessageIDs: ids})
+	}
+	writeJSON(w, 200, page)
+}
+
+// pageLocked is the page of the messages keep selects that the before, after
+// and limit parameters ask for, newest first.
+func (s *Server) pageLocked(q url.Values, keep func(*api.Message) bool) api.MessagePage {
+	before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
+	after, _ := strconv.ParseInt(q.Get("after"), 10, 64)
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	out := []api.Message{}
+	for _, m := range s.messages {
+		if keep(m) && (before == 0 || m.Seq < before) && m.Seq > after {
+			out = append(out, *m)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Seq > out[j].Seq })
+	if len(out) > limit {
+		return api.MessagePage{Messages: out[:limit], Truncated: true, NextBefore: out[limit-1].Seq}
+	}
+	return api.MessagePage{Messages: out}
+}
+
+// presenceLocked lists the running sessions of a repository, or those whose
+// ticket attribute is the ticket; the fake keeps no responsibilities.
+func (s *Server) presenceLocked(w http.ResponseWriter, r *http.Request) {
+	repo, ticket := r.URL.Query().Get("repo"), r.URL.Query().Get("ticket")
+	if (repo == "") == (ticket == "") {
+		writeError(w, 400, "bad_request", "set exactly one of repo and ticket")
+		return
+	}
+	if strings.HasPrefix(repo+ticket, "forbidden") {
+		writeError(w, 403, "forbidden", "no read access")
+		return
+	}
+	out := []api.Presence{}
+	for _, sess := range s.sessions {
+		if sess.State == api.StateEnded || sess.Private ||
+			!(repo != "" && sess.Repo == repo || ticket != "" && api.AttributeValue(sess.Attributes, "ticket") == ticket) {
+			continue
+		}
+		out = append(out, api.Presence{Session: *sess, LastSeen: time.Now()})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Session.ID < out[j].Session.ID })
+	writeJSON(w, 200, out)
 }
