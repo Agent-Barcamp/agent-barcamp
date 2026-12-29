@@ -122,7 +122,7 @@ func TestTools(t *testing.T) {
 	if text, isErr := call(t, cs, "barcamp_join", map[string]any{"kind": "repo", "key": "acme/api"}); isErr || !strings.Contains(text, "Joined repo acme/api") {
 		t.Fatalf("join = %q", text)
 	}
-	if text, isErr := call(t, cs, "barcamp_post", map[string]any{"subject": "gist", "kind": "warning", "room": "repo:acme/api", "body": "renaming the users table"}); isErr || !strings.Contains(text, "Posted warning") {
+	if text, isErr := call(t, cs, "barcamp_post", map[string]any{"subject": "gist", "kind": "warning", "room": "repo:acme/api", "mentions": []string{reg.Session.ID}, "body": "renaming the users table"}); isErr || !strings.Contains(text, "Posted warning") {
 		t.Fatalf("post = %q", text)
 	}
 	text, isErr := call(t, cs, "barcamp_history", map[string]any{"room": "acme/api"})
@@ -157,7 +157,7 @@ func TestTools(t *testing.T) {
 func TestPostSubject(t *testing.T) {
 	srv := fake.New(t)
 	cs := connect(t, Options{Helper: startHelper(t, srv)})
-	post := map[string]any{"kind": "note", "room": "general", "body": "the details"}
+	post := map[string]any{"kind": "note", "room": "general", "mentions": []string{"s2"}, "body": "the details"}
 	for _, bad := range []any{nil, "  ", strings.Repeat("x", api.MaxSubject+1), "two\nlines"} {
 		if bad != nil {
 			post["subject"] = bad

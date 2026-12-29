@@ -111,10 +111,11 @@ const unansweredSQL = `NOT EXISTS (SELECT FROM messages a
  OR a.author_session=messages.to_session_id OR a.author_session::text=ANY(messages.mentions)))`
 
 // openSQL selects the questions that still wait: the unanswered ones whose
-// asker still waits, as it is not stopped and asked in the last 24 hours. A
-// question that needs a decision waits for a person until it is answered.
-const openSQL = unansweredSQL + ` AND (messages.needs_decision OR (messages.created_at > now() - interval '24 hours'
- AND NOT EXISTS (SELECT FROM sessions asker WHERE asker.id=messages.author_session AND asker.ended_at IS NOT NULL)))`
+// asker still waits, as it is not stopped and the question reached whom it
+// asks in the last 24 hours, or waits for a holder of its scope. A question
+// that needs a decision waits for a person until it is answered.
+const openSQL = unansweredSQL + ` AND (messages.needs_decision OR ((COALESCE(messages.reached_at, messages.created_at) > now() - interval '24 hours'
+ OR ` + unreachedSQL + `) AND NOT EXISTS (SELECT FROM sessions asker WHERE asker.id=messages.author_session AND asker.ended_at IS NOT NULL)))`
 
 // askedSQL selects the messages of rooms r addressed to the session of the id.
 func askedSQL(id string) string {

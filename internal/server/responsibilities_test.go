@@ -350,7 +350,8 @@ func TestRepositoryScope(t *testing.T) {
 	// whoever comes later is told once, by whatever it touches there
 	note := alice.say(api.KindNote, "2.0 is out", whole)
 	for i, sc := range []api.Scope{pathScope("acme/api", "docs/x.md"), branch, mr} {
-		late := join(t, r, "dev:late"+strconv.Itoa(i)+":acme-devs", "acme/api")
+		// from elsewhere: one that starts in the repository is told then
+		late := join(t, r, "dev:late"+strconv.Itoa(i)+":acme-devs", "acme/web")
 		var ids []string
 		for _, n := range late.touch(false, sc).Notices {
 			ids = append(ids, n.ID)

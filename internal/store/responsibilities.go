@@ -235,12 +235,18 @@ type Standing struct {
 	// Reported says that Add and Keep cover what the attributes show; without
 	// it only the repository's own row is in question.
 	Reported bool
+	// TouchTerm is how long a touched branch counts: servers before stored
+	// it for as long as the session runs.
+	TouchTerm time.Duration
 }
 
 // SetStanding makes a session's standing responsibilities those of st. A
 // declared one on the same scope is left as it is, and a private or ended
-// session loses all it has, which a server without them leaves behind.
-func (s *Store) SetStanding(ctx context.Context, sessionID string, st Standing) error {
+// session loses all it has, which a server without them leaves behind. What
+// ran out goes too, so that standing on it again is new, and touched
+// branches past their TouchTerm. It returns the scopes the session did not
+// hold before.
+func (s *Store) SetStanding(ctx context.Context, sessionID string, st Standing) ([]api.Scope, error) {
 	tableKey := func(sc api.Scope) string {
 		if sc.Kind == api.ScopeRepo {
 			return standingRepoKey
@@ -255,7 +261,9 @@ func (s *Store) SetStanding(ctx context.Context, sessionID string, st Standing) 
 	for _, sc := range held {
 		kinds, repos, keys = append(kinds, string(sc.Kind)), append(repos, sc.Repo), append(keys, tableKey(sc))
 	}
-	return s.tx(ctx, func(tx pgx.Tx) error {
+	var added []api.Scope
+	err := s.tx(ctx, func(tx pgx.Tx) error {
+		added = nil
 		// as in SaveResponsibilities, a change of the session waits for this
 		var private, ended bool
 		var repo string
@@ -270,23 +278,31 @@ func (s *Store) SetStanding(ctx context.Context, sessionID string, st Standing) 
 		if repo != st.Repo {
 			return nil
 		}
-		if _, err := tx.Exec(ctx, `DELETE FROM responsibilities WHERE session_id = $1 AND origin = 'standing'
-			AND (scope_kind = 'repo' OR $2) AND (scope_kind, lower(scope_repo), scope_key) NOT IN
-				(SELECT k, lower(r), y FROM unnest($3::text[], $4::text[], $5::text[]) t(k, r, y))`, sessionID, st.Reported, kinds, repos, keys); err != nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM responsibilities WHERE session_id = $1 AND (expires_at <= now()
+			OR origin = 'derived' AND scope_kind = 'branch' AND updated_at < now() - $6::interval
+			OR origin = 'standing' AND (scope_kind = 'repo' OR $2) AND (scope_kind, lower(scope_repo), scope_key) NOT IN
+				(SELECT k, lower(r), y FROM unnest($3::text[], $4::text[], $5::text[]) t(k, r, y)))`,
+			sessionID, st.Reported, kinds, repos, keys, st.TouchTerm); err != nil {
 			return err
 		}
 		for _, n := range st.Add {
 			// writes only what changes: a new row, a touched one that now
 			// stands, or one half way through its term
-			if _, err := tx.Exec(ctx, `INSERT INTO responsibilities AS x
+			var inserted bool
+			err := tx.QueryRow(ctx, `INSERT INTO responsibilities AS x
 				(session_id, scope_kind, scope_repo, scope_key, kind, origin, linked_repo, while_session, expires_at)
 				VALUES ($1, $2, $3, $4, $5, 'standing', $6, true, $7)
 				ON CONFLICT (session_id, scope_kind, scope_repo, scope_key, kind) DO UPDATE SET origin = 'standing',
 					linked_repo = excluded.linked_repo, while_session = true, until_subject = false, expires_at = excluded.expires_at
 				WHERE x.origin = 'derived' OR (x.origin = 'standing' AND
-					(x.linked_repo <> excluded.linked_repo OR x.expires_at - now() < (excluded.expires_at - now()) / 2))`,
-				sessionID, string(n.Scope.Kind), n.Scope.Repo, tableKey(n.Scope), string(n.Kind), n.LinkedRepo, n.ExpiresAt); err != nil {
+					(x.linked_repo <> excluded.linked_repo OR x.expires_at - now() < (excluded.expires_at - now()) / 2))
+				RETURNING xmax = 0`,
+				sessionID, string(n.Scope.Kind), n.Scope.Repo, tableKey(n.Scope), string(n.Kind), n.LinkedRepo, n.ExpiresAt).Scan(&inserted)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
+			}
+			if inserted {
+				added = append(added, n.Scope)
 			}
 		}
 		// a session full of declared ones holds nothing standing
@@ -295,6 +311,7 @@ func (s *Store) SetStanding(ctx context.Context, sessionID string, st Standing) 
 		}
 		return nil
 	})
+	return added, err
 }
 
 // ReleaseResponsibility deletes one responsibility of a session.
@@ -391,8 +408,8 @@ func (s *Store) ListResponsibilities(ctx context.Context, f ResponsibilityFilter
 		OFFSET $7 LIMIT $8`, f.Access, f.Repo, string(f.ScopeKind), string(f.Kind), f.Person, f.SessionID, offset, limit))
 }
 
-// Pinned is a pinned message with its room.
-type Pinned struct {
+// RoomMessage is a message with its room.
+type RoomMessage struct {
 	Message
 	Room Room
 }
@@ -404,9 +421,9 @@ const pinLive = `messages.pinned AND messages.retracted_at IS NULL
 
 // UnseenPins returns, newest first, up to limit pinned messages covering one
 // of the scopes that another wrote and the session was not told of.
-func (s *Store) UnseenPins(ctx context.Context, sessionID string, scopes []api.Scope, limit int) ([]Pinned, error) {
+func (s *Store) UnseenPins(ctx context.Context, sessionID string, scopes []api.Scope, limit int) ([]RoomMessage, error) {
 	kinds, repos, keys, prefixes, every := scopeArrays(scopes, false)
-	return collectPinned(s.pool.Query(ctx, `SELECT `+messageColumns+`, `+roomColumns+`
+	return collectRoomMessages(s.pool.Query(ctx, `SELECT `+messageColumns+`, `+roomColumns+`
 		FROM messages JOIN rooms r ON r.id = messages.room_id
 		WHERE `+pinLive+` AND messages.author_session IS DISTINCT FROM $1 AND `+scopeMatch("messages", "messages", "pinned AND retracted_at IS NULL")+`
 			AND NOT EXISTS (SELECT 1 FROM scope_seen v WHERE v.session_id = $1 AND v.item_id = messages.id)
@@ -448,22 +465,22 @@ func (s *Store) PinRooms(ctx context.Context, p PinScopes) ([]Room, error) {
 
 // LivePins returns, newest first, up to limit live pinned messages of the
 // selection in the rooms.
-func (s *Store) LivePins(ctx context.Context, p PinScopes, roomIDs []string, limit int) ([]Pinned, error) {
+func (s *Store) LivePins(ctx context.Context, p PinScopes, roomIDs []string, limit int) ([]RoomMessage, error) {
 	cond, args := p.match()
-	return collectPinned(s.pool.Query(ctx, `SELECT `+messageColumns+`, `+roomColumns+`
+	return collectRoomMessages(s.pool.Query(ctx, `SELECT `+messageColumns+`, `+roomColumns+`
 		FROM messages JOIN rooms r ON r.id = messages.room_id
 		WHERE messages.room_id = ANY($1::uuid[]) AND `+cond+`
 		ORDER BY messages.seq DESC LIMIT $7`, append(append([]any{roomIDs}, args...), limit)...))
 }
 
-func collectPinned(rows pgx.Rows, err error) ([]Pinned, error) {
+func collectRoomMessages(rows pgx.Rows, err error) ([]RoomMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Pinned, error) {
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (RoomMessage, error) {
 		var (
 			m messageRow
-			p Pinned
+			p RoomMessage
 		)
 		err := row.Scan(append(m.fields(), roomFields(&p.Room)...)...)
 		p.Message = m.message()

@@ -25,7 +25,7 @@ func TestSetStandingOfAPrivateOrEndedSession(t *testing.T) {
 		return n
 	}
 	for _, change := range []string{`private = true`, `private = false, state = 'ended', ended_at = now()`} {
-		if err := s.SetStanding(ctx, sess.ID, st); err != nil || count() != 1 {
+		if _, err := s.SetStanding(ctx, sess.ID, st); err != nil || count() != 1 {
 			t.Fatalf("standing: %d rows, %v", count(), err)
 		}
 		groups, err := s.ResponsibilityGroups(ctx)
@@ -35,7 +35,7 @@ func TestSetStandingOfAPrivateOrEndedSession(t *testing.T) {
 		if _, err := s.pool.Exec(ctx, `UPDATE sessions SET `+change+` WHERE id = $1`, sess.ID); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.SetStanding(ctx, sess.ID, st); err != nil || count() != 0 {
+		if _, err := s.SetStanding(ctx, sess.ID, st); err != nil || count() != 0 {
 			t.Fatalf("after %s: %d rows, %v", change, count(), err)
 		}
 		if _, err := s.pool.Exec(ctx, `UPDATE sessions SET private = false WHERE id = $1`, sess.ID); err != nil {

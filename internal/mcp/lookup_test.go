@@ -535,7 +535,7 @@ func TestSessionToolWithoutTranscript(t *testing.T) {
 func TestToolsFollowTheProcessToItsNewSession(t *testing.T) {
 	answers := auditAnswers()
 	h, callTool := stubTools(t, answers)
-	note := map[string]any{"subject": "gist", "kind": "note", "room": "platform", "body": "x"}
+	note := map[string]any{"subject": "gist", "kind": "note", "room": "platform", "mentions": []string{otherID}, "body": "x"}
 	for _, id := range []string{sessID, otherID} {
 		answers["/v1/sessions/resolve?pids="] = api.HelperSession{SessionID: id, HarnessSessionID: "h-" + id}
 		must(t, callTool, "barcamp_post", note)

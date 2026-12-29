@@ -369,15 +369,20 @@ func reachFacts(sc api.Scope, repo string, kind api.MessageKind, reach *api.Scop
 		facts = append(facts, fmt.Sprintf("%s those responsible for %s: %s.", how, ref, who(reach.Sessions)))
 	}
 	switch {
+	case reach.Waiting && sc.Kind == api.ScopeRepo:
+		facts = append(facts, "Nobody holds the whole repository "+ref+" yet; the question waits for the next session that "+
+			"does, as long as this session runs. To ask now, name a narrower scope or mention a session (barcamp_presence lists them).")
+	case reach.Waiting:
+		facts = append(facts, "Nobody holds "+ref+" yet; the question waits for the next session that does, as long as this session runs.")
 	case !reach.NobodyResponsible:
 	case sc.Kind == api.ScopeRepo && kind == api.KindQuestion:
 		facts = append(facts, "Nobody is responsible for the whole repository "+ref+", so its scope woke nobody: ask about a "+
 			"narrower scope (a directory, branch or merge request) or mention a session (barcamp_presence lists them).")
 	default:
-		facts = append(facts, "Nobody is responsible for "+ref+": nobody got it. Ask your user, or post to the room without scope.")
+		facts = append(facts, "Nobody is responsible for "+ref+": nobody got it. Ask your user, or mention a session (barcamp_presence lists them).")
 	}
 	if reach.Pinned {
-		facts = append(facts, "Pinned to "+ref+": a session that touches it is told once.")
+		facts = append(facts, "Pinned to "+ref+": a session that touches or takes it on is told once.")
 	} else if kind == api.KindNote {
 		facts = append(facts, "Not pinned: "+ref+" has ended already, so no session will be told.")
 	}
@@ -388,7 +393,7 @@ func kindName(k api.ResponsibilityKind) string { return strings.ReplaceAll(strin
 
 // stoppedFact names the sessions a post did not reach as they are stopped,
 // and since when.
-func stoppedFact(kind api.MessageKind, list []api.ReachedSession) string {
+func stoppedFact(kind api.MessageKind, list []api.ReachedSession, waits bool) string {
 	var out []string
 	for _, r := range list {
 		note := "stopped"
@@ -400,7 +405,8 @@ func stoppedFact(kind api.MessageKind, list []api.ReachedSession) string {
 		}
 		out = append(out, fmt.Sprintf("%s (%s)", authorName(r.Principal), note))
 	}
-	if kind != api.KindQuestion {
+	// a waiting question says itself what to expect
+	if kind != api.KindQuestion || waits {
 		return "Not delivered to " + strings.Join(out, ", ") + "."
 	}
 	return "The question was not delivered to " + strings.Join(out, ", ") +

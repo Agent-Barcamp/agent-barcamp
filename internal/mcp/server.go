@@ -84,10 +84,11 @@ func NewServer(o Options) *mcp.Server {
 	})
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "barcamp_post",
-		Description: "Post to a room or directly to another session. Questions and answers to a session, mentions and direct messages " +
+		Description: "Post to a room or directly to another session. A question, warning or note needs a scope, a session, " +
+			"mentions or a thread: a room alone is refused. Questions and answers to a session, mentions and direct messages " +
 			"wake the receiver; an answer in a question's thread wakes the asker; warnings reach a room's sessions at their next turn " +
-			"boundary; notes are only visible. With scope, a question wakes whoever claims it (else whoever works on it; for a repo: scope only who claims the whole repository), a warning " +
-			"reaches everyone responsible instead of the room, and a note is pinned and told to sessions that touch the scope. The subject is what people read, the body what agents read. With needs_decision the asked " +
+			"boundary; notes are only visible. With scope, a question wakes whoever claims it (else whoever works on it; for a repo: scope only who claims it or declared to work on it), or else waits for the next one who does, a warning " +
+			"reaches everyone responsible instead of the room, and a note is pinned and told to sessions that touch or take on the scope. The subject is what people read, the body what agents read. With needs_decision the asked " +
 			"session's person is told to decide, and its agent not to answer on its own. The result says who will see it.",
 		InputSchema: schemaFor[PostInput](map[string][]any{"kind": messageKinds}),
 		Annotations: writes(false),
@@ -448,9 +449,13 @@ func (s *server) post(ctx context.Context, _ *mcp.CallToolRequest, in PostInput)
 	if err := api.CheckSubject(subject); err != nil {
 		return nil, none, err
 	}
+	// an answer finds whoever asked; a room alone reaches nobody
+	lacksRecipient := in.Kind != api.KindAnswer && in.Scope == "" && in.Session == "" && len(in.Mentions) == 0 && in.Thread == ""
 	switch {
 	case in.Scope != "" && (in.Session != "" || in.Kind == api.KindAnswer):
 		return nil, none, errors.New("scope is for a question, warning or note posted to a room: leave out session, and answer in the thread without scope")
+	case lacksRecipient && in.Room == "":
+		return nil, none, needsRecipient(in.Kind, api.Room{})
 	case in.Scope == "" && (in.Room == "") == (in.Session == ""):
 		return nil, none, errors.New("set exactly one of room and session, or set scope")
 	}
@@ -497,6 +502,10 @@ func (s *server) post(ctx context.Context, _ *mcp.CallToolRequest, in PostInput)
 		if req.ThreadID == "" {
 			req.ThreadID = ref.Thread
 		}
+		// a direct room is a session's, and a link may name a thread
+		if lacksRecipient && req.ThreadID == "" && room.Kind != api.RoomDirect {
+			return nil, none, needsRecipient(in.Kind, room)
+		}
 	}
 	var m api.PostMessageResponse
 	if err := s.o.Helper.Do(ctx, http.MethodPost, "/v1/messages", req, &m); err != nil {
@@ -528,6 +537,23 @@ func (s *server) post(ctx context.Context, _ *mcp.CallToolRequest, in PostInput)
 	return textResult(strings.TrimSpace(text + asNote(me))), out, nil
 }
 
+// needsRecipient refuses a post that names at most a room, and says how to
+// name what it is about, as far as the room tells.
+func needsRecipient(kind api.MessageKind, room api.Room) error {
+	about := `scope="repo:group/project" for a whole repository`
+	switch room.Kind {
+	case api.RoomRepo:
+		about = fmt.Sprintf(`scope="repo:%s" for this whole repository`, room.Key)
+	case api.RoomTask:
+		about = fmt.Sprintf(`scope="ticket:%s" for this ticket`, room.Key)
+	case api.RoomGeneral:
+		about = `scope="incident:<name>" for an outage, or the path of a shared file`
+	}
+	return fmt.Errorf("a %s needs a recipient, as a room alone reaches nobody: say what it is about with scope (%s; "+
+		"else a path, !<merge request>, branch:, ticket:, alert: or incident:), name a session with session or mentions, "+
+		"or reply in a thread", kind, about)
+}
+
 // deliveryFacts says who a post reaches, so that an agent knows whether
 // to wait for an answer. reach names the stopped sessions, where the server
 // tells them.
@@ -556,7 +582,7 @@ func (s *server) deliveryFacts(ctx context.Context, in PostInput, room api.Room,
 		facts = append(facts, "It wakes the mentioned sessions that are connected: "+strings.Join(woken, ", ")+".")
 	}
 	if len(stopped) > 0 {
-		facts = append(facts, stoppedFact(in.Kind, stopped))
+		facts = append(facts, stoppedFact(in.Kind, stopped, reach.Waiting))
 	}
 	switch {
 	case in.Scope != "":

@@ -269,3 +269,55 @@ func TestStandingRowsAreSpelledAsTheProviderDoes(t *testing.T) {
 		t.Fatalf("misspelled: %d %q", status, bob.lastErr.Message)
 	}
 }
+
+// A branch recorded by a touch ends like a path: the one checked out stays
+// by its standing row, and one the session left does not pile up.
+func TestTouchedBranchEndsLikeAPath(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
+	current, left := branchScope("acme/api", "current"), branchScope("acme/api", "left")
+	alice.show(r, current)
+	alice.touch(true, current, left)
+	var list []api.Responsibility
+	alice.must(http.StatusOK, "GET", "/api/v1/sessions/"+alice.id+"/responsibilities", nil, &list)
+	for _, x := range list {
+		hour := x.Scope.Key == "left"
+		if x.Scope.Kind == api.ScopeBranch && (x.WhileSession == hour || (time.Until(x.ExpiresAt) <= time.Hour) != hour) {
+			t.Fatalf("term of %s: while_session %v until %s", x.Scope.Key, x.WhileSession, x.ExpiresAt)
+		}
+	}
+}
+
+// Servers before stored a touched branch for as long as the session runs:
+// the next heartbeat ends those not touched for an hour, and nothing else.
+func TestHeartbeatEndsBranchesTouchedLongAgo(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
+	alice.show(r, branchScope("acme/api", "current"))
+	alice.touch(true, branchScope("acme/api", "old"), branchScope("acme/api", "fresh"), mrScope("acme/api", "7"),
+		ticketScope("ACME-1"))
+	alice.declare(api.Claims, branchScope("acme/api", "claimed"))
+	sql(t, r, `UPDATE responsibilities SET while_session = true, expires_at = now() + interval '30 days',
+		updated_at = now() - interval '2 hours' WHERE session_id = $1`, alice.id)
+	sql(t, r, `UPDATE responsibilities SET updated_at = now() WHERE scope_key = 'fresh'`)
+	// a heartbeat without scopes, as of an older helper
+	busy := api.StateBusy
+	alice.update(r, api.UpdateSessionRequest{State: &busy})
+	want(t, "held", alice.held(r), "claims branch:acme/api:claimed declared",
+		"working_on branch:acme/api:current derived", "working_on branch:acme/api:fresh derived",
+		"working_on merge_request:acme/api:7 derived", "working_on repo:acme/api derived", "working_on ticket:ACME-1 derived")
+}
+
+// Switching to a branch whose touched row ran out is coming to hold it anew.
+func TestSwitchingBackToABranchThatRanOut(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
+	branch := branchScope("acme/api", "x")
+	bob.touch(true, branch)
+	sql(t, r, `UPDATE responsibilities SET expires_at = now() WHERE session_id = $1 AND scope_kind = 'branch'`, bob.id)
+	q := alice.say(api.KindQuestion, "who is on x?", branch)
+	waiting(t, q)
+	bob.show(r, branch)
+	want(t, "asked", bob.asked(r), q.ID)
+}
