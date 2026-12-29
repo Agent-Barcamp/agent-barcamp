@@ -2,9 +2,14 @@ package web
 
 import (
 	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -49,6 +54,12 @@ type responsibilitiesPage struct {
 	// Next and First link to the other pages of the list.
 	Next, First string
 	Filtered    bool
+	// Presence is who is at the scope searched for; PresenceURL polls it,
+	// empty where the server knows none.
+	Presence    []api.Presence
+	PresenceURL string
+	// Version names the messages shown, for live updates.
+	Version string
 	// What the list can be filtered by.
 	Repos      []string
 	Holders    []api.Principal
@@ -68,13 +79,80 @@ func (r responsibilityRow) Ref() string { return r.Scope.Ref("") }
 // pinView is a message under its scope, pinned or of its history.
 type pinView struct{ api.ScopeNotice }
 
-// Link opens the message in its thread, beside its room's conversation.
-func (p pinView) Link() string {
-	return messageLink(p.Room.ID, p.ThreadID, p.ID)
-}
+// Link opens the message in its thread.
+func (p pinView) Link() string { return messageLink(p.ID) }
 
 // Text is the message's subject, or else its first words.
 func (p pinView) Text() string { return cmp.Or(p.Subject, excerpt(plain(p.Body), 30)) }
+
+// About is what the message is about.
+func (p pinView) About() *api.Scope { return cmp.Or(p.ScopeNotice.About, p.Scope) }
+
+// excerpt returns the first words of a text, with an ellipsis when cut.
+func excerpt(s string, words int) string {
+	f := strings.Fields(s)
+	if len(f) <= words {
+		return strings.Join(f, " ")
+	}
+	return strings.Join(f[:words], " ") + "…"
+}
+
+// scopeQuery asks the API about a scope.
+func scopeQuery(s api.Scope) url.Values {
+	q := url.Values{}
+	setNonEmpty(q, "kind", string(s.Kind), "repo", s.Repo, "key", s.Key)
+	return q
+}
+
+// scopeVersion names the messages a scope's answer holds, so that a page
+// sees when it has others to show.
+func scopeVersion(res api.ResponsibilityOverview) string {
+	msgs := res.Pins
+	if res.History != nil {
+		msgs = append(slices.Clone(msgs), res.History.Messages...)
+	}
+	h := sha256.New()
+	for _, m := range msgs {
+		fmt.Fprintf(h, "%s %d\n", m.ID, m.Replies)
+	}
+	return hex.EncodeToString(h.Sum(nil)[:8])
+}
+
+// presenceQuery asks who is at a scope: at its repository, or its ticket;
+// nil for a scope that has neither.
+func presenceQuery(s api.Scope) url.Values {
+	switch {
+	case s.Kind == api.ScopeTicket:
+		return url.Values{"ticket": {s.Key}}
+	case s.Repo != "":
+		return url.Values{"repo": {s.Repo}}
+	}
+	return nil
+}
+
+// presence returns who is at a repository or ticket.
+func (w *Web) presence(ctx context.Context, v *viewer, q url.Values) ([]api.Presence, error) {
+	var presence []api.Presence
+	err := w.api(v).do(ctx, "GET", "/api/v1/presence", q, nil, &presence)
+	return presence, err
+}
+
+// handlePresence renders who is at a repository or ticket, for htmx to
+// poll.
+func (w *Web) handlePresence(rw http.ResponseWriter, r *http.Request, v *viewer) {
+	q := url.Values{}
+	setNonEmpty(q, "repo", r.URL.Query().Get("repo"), "ticket", r.URL.Query().Get("ticket"))
+	presence, err := w.presence(r.Context(), v, q)
+	if err != nil {
+		if s := statusOf(err); s == http.StatusNotFound || s == http.StatusForbidden {
+			rw.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.fail(rw, r, v, err)
+		return
+	}
+	w.execute(rw, r, http.StatusOK, "responsibilities", "presence", presence)
+}
 
 func (w *Web) handleResponsibilities(rw http.ResponseWriter, r *http.Request, v *viewer) {
 	q := r.URL.Query()
@@ -84,8 +162,16 @@ func (w *Web) handleResponsibilities(rw http.ResponseWriter, r *http.Request, v 
 		Claims: q.Get("claims") != "", ScopeKinds: api.ScopeKinds,
 		Relations: []api.ResponsibilityKind{api.Claims, api.WorkingOn, api.Reviewing, api.WaitingOn},
 	}
+	var at *api.Scope
 	show := func(status int) {
-		w.render(rw, r, status, "responsibilities", "Responsibilities", "responsibilities", v, p)
+		pg := page{Title: "Responsibilities", Nav: "responsibilities", V: v, Data: p, Search: searchIn(at)}
+		if at != nil {
+			pg.Title = scopeName(*at)
+			if p.Newest == "" {
+				pg.LiveScope = p.Asked
+			}
+		}
+		w.renderPage(rw, r, status, "responsibilities", pg)
 	}
 	aq := url.Values{}
 	if p.Scope != "" {
@@ -97,7 +183,8 @@ func (w *Web) handleResponsibilities(rw http.ResponseWriter, r *http.Request, v 
 			return
 		}
 		p.Asked = sc.Ref("")
-		setNonEmpty(aq, "kind", string(sc.Kind), "repo", sc.Repo, "key", sc.Key, "before", q.Get("before"))
+		aq = scopeQuery(sc)
+		setNonEmpty(aq, "before", q.Get("before"))
 		if q.Has("before") {
 			newest := r.URL.Query()
 			newest.Del("before")
@@ -129,6 +216,20 @@ func (w *Web) handleResponsibilities(rw http.ResponseWriter, r *http.Request, v 
 		return
 	}
 	p.More, p.MorePins, p.Repos, p.Holders = res.More, res.MorePins, res.Repos, res.Holders
+	if p.Scope != "" {
+		sc, _ := api.ParseScope(p.Asked, "") // as parsed above
+		at, p.Version = &sc, scopeVersion(res)
+		if pq := presenceQuery(sc); pq != nil {
+			presence, err := w.presence(r.Context(), v, pq)
+			// nothing to show to who may not read it
+			if s := statusOf(err); err != nil && s != http.StatusNotFound && s != http.StatusForbidden {
+				w.fail(rw, r, v, err)
+				return
+			} else if err == nil {
+				p.Presence, p.PresenceURL = presence, "/presence?"+pq.Encode()
+			}
+		}
+	}
 	if h := res.History; h != nil {
 		p.History = h
 		for _, m := range h.Messages {

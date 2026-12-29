@@ -18,11 +18,14 @@ func TestHeader(t *testing.T) {
 	_, body, _ := alice.get("/sessions")
 	for _, want := range []string{
 		`<svg class="brand-mark"`, `fill="#E8833A"`, `<span class="wordmark">Agent Barcamp</span>`,
-		`<a href="/sessions" aria-current="page">Sessions</a>`, `<a href="/rooms">Rooms</a>`, `<span class="who">`,
+		`<a href="/sessions" aria-current="page">Sessions</a>`, `<a href="/responsibilities">Responsibilities</a>`, `<span class="who">`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("header lacks %s", want)
 		}
+	}
+	if strings.Contains(body, "Rooms") || strings.Contains(body, `href="/rooms`) {
+		t.Error("the header still leads to rooms")
 	}
 }
 
@@ -35,11 +38,12 @@ func TestMessageBadges(t *testing.T) {
 	glyphs := map[api.MessageKind]string{api.KindQuestion: "?", api.KindAnswer: "=", api.KindWarning: "!", api.KindNote: "·"}
 	// The badges say what the composer says.
 	labels := map[api.MessageKind]string{api.KindQuestion: "Ask", api.KindAnswer: "Answer", api.KindWarning: "Warning", api.KindNote: "Note"}
+	posted := map[api.MessageKind]string{}
 	for kind := range glyphs {
-		a.postAs(aliceDev, api.PostMessageRequest{Kind: kind, RoomID: room.ID, Body: "a " + string(kind)})
+		posted[kind] = a.postAs(aliceDev, api.PostMessageRequest{Kind: kind, RoomID: room.ID, Body: "a " + string(kind)}).ID
 	}
-	_, body, _ := alice.get("/rooms/" + room.ID)
 	for kind, glyph := range glyphs {
+		_, body, _ := alice.get("/messages/" + posted[kind])
 		badge := `<span class="badge"><span class="glyph" aria-hidden="true">` + glyph + `</span><span class="kind" title="Message kind">` + labels[kind] + `</span></span>`
 		if !strings.Contains(body, `<article class="msg kind-`+string(kind)+`"`) || !strings.Contains(body, badge) {
 			t.Errorf("no %s badge in %s", kind, body)
@@ -47,19 +51,33 @@ func TestMessageBadges(t *testing.T) {
 	}
 }
 
-// The room shows who is around the fire, with the count in the polled part.
+// A scope's page shows who is around the fire, with the count in the polled
+// part.
 func TestAroundTheFire(t *testing.T) {
 	a := newApp(t, options{})
-	sess, room := a.repoRoom("dev:alice:acme-devs", "a1", "acme/api")
+	sess, _ := a.repoRoom("dev:alice:acme-devs", "a1", "acme/api")
 	alice := a.login("alice", "acme-devs")
-	_, body, _ := alice.get("/rooms/" + room.ID)
-	_, frag, _ := alice.get("/rooms/"+room.ID+"/presence", "HX-Request", "true")
+	_, body, _ := alice.get("/responsibilities?scope=repo:acme/api")
+	_, frag, _ := alice.get("/presence?repo=acme/api", "HX-Request", "true")
 	for _, page := range []string{body, frag} {
 		for _, want := range []string{`<h2 id="presence-h">Around the fire · 1</h2>`, `<li class="seat">`, `<span class="dot dot-`, `href="/sessions/` + sess.ID + `"`, "Ticket: ABC-1"} {
 			if !strings.Contains(page, want) {
 				t.Errorf("presence lacks %s: %s", want, page)
 			}
 		}
+	}
+	// a ticket has its own
+	if s := a.apiAs(aliceDev, "POST", "/api/v1/rooms/join", api.JoinRoomRequest{SessionID: sess.ID, Kind: api.RoomTask, Key: "ABC-1"}, nil); s != http.StatusOK {
+		t.Fatalf("join: %d", s)
+	}
+	a.declare(aliceDev, sess.ID, api.WorkingOn, "ticket:ABC-1")
+	_, body, _ = alice.get("/responsibilities?scope=ticket:ABC-1")
+	if !strings.Contains(body, `hx-get="/presence?ticket=ABC-1"`) || !strings.Contains(body, `href="/sessions/`+sess.ID+`"`) {
+		t.Errorf("ticket page: %s", body)
+	}
+	// and an alert none
+	if _, body, _ = alice.get("/responsibilities?scope=alert:DiskFull"); strings.Contains(body, "Around the fire") {
+		t.Errorf("alert page has presence: %s", body)
 	}
 }
 
@@ -138,9 +156,9 @@ func TestStyleSheetPalette(t *testing.T) {
 func TestMessageShowsTheTicket(t *testing.T) {
 	a := newApp(t, options{})
 	sess, room := a.repoRoom("dev:alice:acme-devs", "a1", "acme/api")
-	a.postAs(aliceDev, api.PostMessageRequest{SessionID: sess.ID, Kind: api.KindNote, RoomID: room.ID, Body: "hi"})
+	m := a.postAs(aliceDev, api.PostMessageRequest{SessionID: sess.ID, Kind: api.KindNote, RoomID: room.ID, Body: "hi"})
 	alice := a.login("alice", "acme-devs")
-	_, body, _ := alice.get("/rooms/" + room.ID)
+	_, body, _ := alice.get("/messages/" + m.ID)
 	want := regexp.MustCompile(`>` + sess.SessionHandle + `</a> · <span class="author">[^<]+</span> · ABC-1 · `)
 	if !want.MatchString(body) {
 		t.Errorf("no %s in %s", want, body)

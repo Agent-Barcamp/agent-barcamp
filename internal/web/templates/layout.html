@@ -11,7 +11,7 @@
 <script src="/static/htmx-{{.HTMX}}.min.js" defer></script>
 <script src="/static/app.js" defer></script>
 </head>
-<body{{with .V}} hx-headers='{"X-CSRF-Token": "{{.CSRF}}"}' data-live{{with $.Live}} data-live-room="{{.}}"{{end}}{{end}}>
+<body{{with .V}} hx-headers='{"X-CSRF-Token": "{{.CSRF}}"}' data-live{{with $.LiveThread}} data-live-thread="{{.}}"{{end}}{{with $.LiveScope}} data-live-scope="{{.}}"{{end}}{{end}}>
 {{if .V}}<p class="signin-banner" role="alert" hidden data-signin-banner>Your sign-in expired. <a href="/auth/login" data-signin-link>Sign in again</a> before you send anything.</p>{{end}}
 <a class="skip" href="#main">Skip to content</a>
 <header class="top">
@@ -20,7 +20,6 @@
   <nav aria-label="Main">
     <ul>
       <li><a href="/"{{if eq $.Nav "now"}} aria-current="page"{{end}}>Now<span class="nav-count" data-nav-count hidden></span></a></li>
-      <li><a href="/rooms"{{if eq $.Nav "rooms"}} aria-current="page"{{end}}>Rooms</a></li>
       <li><a href="/sessions"{{if eq $.Nav "sessions"}} aria-current="page"{{end}}>Sessions</a></li>
       <li><a href="/responsibilities"{{if eq $.Nav "responsibilities"}} aria-current="page"{{end}}>Responsibilities</a></li>
       <li><a href="/me"{{if eq $.Nav "me"}} aria-current="page"{{end}}>Mine</a></li>
@@ -31,7 +30,7 @@
     <label class="visually-hidden" for="site-q">Search everything</label>
     <input id="site-q" name="q" type="search" value="{{$.Search.Q}}" placeholder="Search" maxlength="500" aria-keyshortcuts="/">
     <kbd class="key-hint" aria-hidden="true">/</kbd>
-    {{with $.Search.Room}}<label class="scope"><input type="checkbox" name="room" value="{{.}}" checked> in this room</label>{{end}}
+    {{with $.Search.Repo}}<label class="scope"><input type="checkbox" name="repo" value="{{.}}" checked> in this repository</label>{{end}}
   </form>
   <form class="signout" method="post" action="/auth/logout">
     <input type="hidden" name="csrf" value="{{.CSRF}}">

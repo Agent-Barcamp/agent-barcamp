@@ -1,9 +1,8 @@
 {{define "content"}}
 {{$d := .Data}}
-<h1>Search{{with $d.RoomName}} <span class="meta">in #{{.}}</span>{{end}}</h1>
+<h1>Search</h1>
 <form class="filters" method="get" action="/search" role="search" aria-label="Search with filters">
   <div class="wide"><label for="q">Search chat and memory</label><input id="q" name="q" type="search" value="{{$d.Q}}" required maxlength="500"></div>
-  {{with $d.Room}}<div class="actions"><label class="scope"><input type="checkbox" name="room" value="{{.}}" checked> in #{{$d.RoomName}}</label></div>{{end}}
   <div class="actions"><button type="submit">Search</button></div>
   <details class="more"{{if $d.Filtered}} open{{end}}>
     <summary>More filters</summary>
@@ -34,13 +33,13 @@
     <span class="kind">{{if eq .Type "turn"}}transcript{{else}}{{.Type}}{{end}}</span>
     {{template "author" .Owner}}
     {{if .PeerContent}}<span class="peer">peer content</span>{{end}}
-    {{with .Repo}}<span class="meta">{{.}}</span>{{end}}
+    {{if .Direct}}<span class="meta">direct</span>{{else if .About}}<span class="meta">about <a href="{{scopeLink .About}}">{{scopeName .About}}</a></span>{{else}}{{with .Repo}}<span class="meta">{{.}}</span>{{end}}{{end}}
     {{template "ago" .At}}
     {{with .MatchLabel}}<span class="meta match{{if eq . "matches some words"}} partial{{end}}">{{.}}</span>{{end}}
   </header>
   <p class="body snippet">{{with .Role}}<span class="role">{{.}}</span> {{end}}{{range marks .Snippet}}{{if .Mark}}<mark>{{.Text}}</mark>{{else}}{{.Text}}{{end}}{{end}}</p>
   <footer>
-    {{if eq .Type "message"}}{{if .RoomID}}<a href="{{.RoomLink}}">open in the room</a>{{end}}{{end}}
+    {{if eq .Type "message"}}<a href="{{.Link}}">open in the thread</a>{{end}}
     {{if eq .Type "turn"}}<a href="/sessions/{{.SessionID}}?turn={{.TurnSeq}}&amp;q={{$d.Q}}#turn-{{.TurnSeq}}">open in the transcript</a>{{end}}
     {{if eq .Type "summary"}}<a href="/sessions/{{.ID}}">open the session</a>{{end}}
     {{if and (eq .Type "message") .SessionID}}<a href="/sessions/{{.SessionID}}">open the session</a>{{end}}

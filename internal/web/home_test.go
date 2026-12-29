@@ -33,7 +33,7 @@ func row(t *testing.T, happened, text string) string {
 	return ""
 }
 
-// Just happened has one line per message, newest first: time, room, which
+// Just happened has one line per message, newest first: time, about what, which
 // way it went for the viewer, kind, sender and subject, linked to the
 // message in its thread.
 func TestJustHappenedRows(t *testing.T) {
@@ -65,10 +65,10 @@ func TestJustHappenedRows(t *testing.T) {
 		at = i
 	}
 	for text, want := range map[string][]string{
-		"main is frozen": {"#acme/api", "▼", ">received<", ">!<", ">warning<", ">" + peer.SessionHandle + "<",
-			`href="/rooms/` + room.ID + `?thread=` + warning.ID + `#t-` + warning.ID + `"`, "data-local=\"stamp\""},
+		"main is frozen": {">acme/api</a>", "▼", ">received<", ">!<", ">warning<", ">" + peer.SessionHandle + "<",
+			`href="/messages/` + warning.ID + `"`, "data-local=\"stamp\""},
 		"nothing unpushed": {"▲", ">sent<", ">=<", ">answer<", ">" + mine.SessionHandle + "<",
-			`href="/rooms/` + room.ID + `?thread=` + warning.ID + `#t-` + answer.ID + `"`},
+			`href="/messages/` + answer.ID + `"`},
 		"between my own": {">direct<", "▲", ">sent<", ">?<", ">question<"},
 		"docs build":     {"▼", ">·<", ">note<", "…</a>"},
 	} {
@@ -109,9 +109,9 @@ func TestStoppedSessionsAreCounted(t *testing.T) {
 	if fire := section(t, body, "fire-h"); !strings.Contains(fire, "3 stopped sessions in total") {
 		t.Errorf("no count of stopped sessions: %s", fire)
 	}
-	// The count is not of one room, so a room's fire goes without.
-	if _, body, _ := alice.get("/?room=" + room.ID); strings.Contains(body, "stopped session") {
-		t.Errorf("the fire of one room counts all stopped sessions: %s", section(t, body, "fire-h"))
+	// The count is not of one repository, so a repository's fire goes without.
+	if _, body, _ := alice.get("/?repo=acme/api"); strings.Contains(body, "stopped session") {
+		t.Errorf("the fire of one repository counts all stopped sessions: %s", section(t, body, "fire-h"))
 	}
 	if _, body, _ := a.login("frank", "newbies").get("/"); strings.Contains(body, "stopped session") {
 		t.Errorf("sessions frank may not read are counted: %s", section(t, body, "fire-h"))

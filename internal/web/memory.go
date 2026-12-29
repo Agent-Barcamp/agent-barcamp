@@ -342,11 +342,9 @@ func (w *Web) handlePurgeSession(rw http.ResponseWriter, r *http.Request, v *vie
 type searchPage struct {
 	// Attribute filters by one attribute of the writing session, name=value.
 	Q, Repo, Attribute, Person, Harness, Since, Until string
-	// Room keeps the search to one room, named RoomName.
-	Room, RoomName string
-	Searched       bool
-	Hits           []searchHit
-	// Filtered is set when a filter other than the room is set.
+	Searched                                          bool
+	Hits                                              []searchHit
+	// Filtered is set when a filter is set.
 	Filtered bool
 	// Error says in words why the search could not run.
 	Error string
@@ -373,33 +371,21 @@ var matchLabels = map[api.Match]string{
 // MatchLabel says in words how the hit matched.
 func (h searchHit) MatchLabel() string { return matchLabels[h.Match] }
 
-// RoomLink opens a message hit in its room, beside the conversation in its
-// thread; the room page moves a reply to its thread.
-func (h searchHit) RoomLink() string {
-	return messageLink(h.RoomID, "", h.ID)
-}
+// Link opens a message hit in its thread.
+func (h searchHit) Link() string { return messageLink(h.ID) }
 
 // searchErrors put the API's refusals of a query in words.
 var searchErrors = map[string]string{
 	"q must be non-empty and at most 500 characters":           "Search for at most 500 characters.",
 	"q needs at least one word or phrase that is not excluded": "Add a word or phrase to look for: a search of only excluded -words finds nothing.",
-	"room must be a room id":                                   "The room to search in does not exist.",
 }
 
 func (w *Web) handleSearch(rw http.ResponseWriter, r *http.Request, v *viewer) {
 	q := r.URL.Query()
 	p := searchPage{Q: q.Get("q"), Repo: q.Get("repo"), Attribute: q.Get("attribute"), Person: q.Get("person"),
-		Harness: q.Get("harness"), Since: q.Get("since"), Until: q.Get("until"), Room: q.Get("room")}
+		Harness: q.Get("harness"), Since: q.Get("since"), Until: q.Get("until")}
 	p.Filtered = p.Repo != "" || p.Attribute != "" || p.Person != "" || p.Harness != "" || p.Since != "" || p.Until != ""
-	if p.Room != "" {
-		var room api.Room
-		if err := w.api(v).do(r.Context(), "GET", "/api/v1/rooms/"+url.PathEscape(p.Room), nil, nil, &room); err != nil {
-			w.fail(rw, r, v, err)
-			return
-		}
-		p.RoomName = roomTitle(room)
-	}
-	box := searchBox{Q: p.Q, Room: p.Room, RoomName: p.RoomName}
+	box := searchBox{Q: p.Q}
 	if strings.TrimSpace(p.Q) == "" {
 		w.renderPage(rw, r, http.StatusOK, "search", page{Title: "Search", Nav: "search", V: v, Search: box, Data: p})
 		return
@@ -412,7 +398,7 @@ func (w *Web) handleSearch(rw http.ResponseWriter, r *http.Request, v *viewer) {
 		first.Del("offset")
 		p.First = "/search?" + first.Encode()
 	}
-	setNonEmpty(aq, "repo", p.Repo, "attribute", p.Attribute, "person", p.Person, "harness", p.Harness, "room", p.Room)
+	setNonEmpty(aq, "repo", p.Repo, "attribute", p.Attribute, "person", p.Person, "harness", p.Harness)
 	// Date inputs give days; until includes its whole day.
 	for k, val := range map[string]string{"since": p.Since, "until": p.Until} {
 		if val == "" {

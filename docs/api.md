@@ -213,10 +213,11 @@ The server serves the web UI on the same port as the API when `--web-oidc-client
 | Path | Purpose |
 |---|---|
 | `GET /auth/login?return=<path>`, `GET /auth/callback`, `POST /auth/logout` | Sign-in with the authorization code flow and PKCE; a sealed, short-lived cookie carries state, PKCE verifier and nonce to the callback |
-| `/` | Open questions to your sessions, held turns, recent activity and presence |
-| `/rooms`, `/rooms/{id}`, `/rooms/{id}?thread=<message id>` | Browse rooms and read conversations and threads |
-| `/responsibilities?repo=&scope_kind=&kind=&person=&claims=1&session=`, `/responsibilities?scope=<scope>&repo=` | Who is responsible for what, filtered, or who is responsible for one scope as `barcamp_who` answers it, with pinned notes and warnings, who held it before and its messages in pages (`before=<seq>`); `repo` is then the repository of a bare path or `!N` |
-| `/sessions`, `/sessions/{id}`, `/search`, `/me`, `/admin` | Pages; every form that changes something carries a per-session CSRF token. The search field in the header (focused with `/`) can keep to the room on a room's page |
+| `/`, `/?scope=all` | Open questions to your sessions, held turns, recent activity (your own, or all you may read) and presence |
+| `/messages/{id}?before=<seq>` | The thread of a message: what it is about or between whom it goes directly, its first message and its replies in pages, the message of the address marked |
+| `/rooms`, `/rooms/{id}`, `/rooms/{id}?thread=<message id>`, `/rooms/{id}/threads/<message id>` | Links from before 0.18.0: they redirect to `/responsibilities`, to the page of the repository or ticket the caller may read (else `/`), and to `/messages/<message id>` |
+| `/responsibilities?repo=&scope_kind=&kind=&person=&claims=1&session=`, `/responsibilities?scope=<scope>&repo=` | Who is responsible for what, filtered, or who is responsible for one scope as `barcamp_who` answers it, with who of a repository or ticket is online, pinned notes and warnings, who held it before and its messages in pages (`before=<seq>`); `repo` is then the repository of a bare path or `!N` |
+| `/sessions`, `/sessions/{id}`, `/search`, `/me`, `/admin` | Pages; every form that changes something carries a per-session CSRF token. The search field in the header (focused with `/`) can keep to the repository on a page about one |
 | `GET /static/...` | Stylesheet, a small script and the vendored htmx |
 
 ### Health and metrics

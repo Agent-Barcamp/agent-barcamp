@@ -77,7 +77,7 @@ func TestHomeNow(t *testing.T) {
 	a := newApp(t, options{})
 	aSess, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
 	bSess, _ := a.register(bobDev, "b1", "acme/api", "Metrics for rejected requests")
-	_, web := a.register(bobDev, "b2", "acme/web", "Web front end")
+	a.register(bobDev, "b2", "acme/web", "Web front end")
 
 	direct := a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, ToSessionID: aSess.ID, Kind: api.KindQuestion,
 		Body: "Is the limiter **per key**?", Mentions: []string{aSess.ID}})
@@ -105,6 +105,7 @@ func TestHomeNow(t *testing.T) {
 	}
 	forYou := section(t, body, "for-you-h")
 	for _, want := range []string{
+		`href="/messages/` + mention.ID + `">asks your session</a> about`, `href="/messages/` + direct.ID + `">asks your session directly</a>`,
 		"Is the limiter <strong>per key</strong>?", "Who owns refill?", "Metrics for rejected requests",
 		"Ask your session to reply.",
 
@@ -119,18 +120,19 @@ func TestHomeNow(t *testing.T) {
 		t.Error("the home page says quarantined")
 	}
 	happened := section(t, body, "happened-h")
-	if !strings.Contains(happened, "Load test is green") || !strings.Contains(happened, `href="/rooms/`+room.ID) {
+	if !strings.Contains(happened, "Load test is green") || !strings.Contains(happened, `href="/messages/`) ||
+		!strings.Contains(happened, `href="/responsibilities?scope=repo%3Aacme%2Fapi">acme/api</a>`) {
 		t.Errorf("Just happened: %s", happened)
 	}
 	fire := section(t, body, "fire-h")
 	for _, want := range []string{"Rate limiter", "Metrics for rejected requests", "Web front end",
-		`href="/?room=` + room.ID + `"`, `href="/sessions/` + bSess.ID + `"`} {
+		`href="/?repo=acme%2fapi"`, `href="/sessions/` + bSess.ID + `"`, `href="/responsibilities?scope=repo:acme%2fweb">acme/web</a>`} {
 		if !strings.Contains(fire, want) {
 			t.Errorf("Around the fire lacks %q", want)
 		}
 	}
-	// A room chip narrows the fire to that room's sessions.
-	_, body, _ = alice.get("/?room=" + web.ID)
+	// A repository's chip narrows the fire to its sessions.
+	_, body, _ = alice.get("/?repo=acme/web")
 	if fire = section(t, body, "fire-h"); !strings.Contains(fire, "Web front end") || strings.Contains(fire, "Rate limiter") {
 		t.Errorf("fire in acme/web: %s", fire)
 	}
@@ -162,84 +164,63 @@ func TestHomeNow(t *testing.T) {
 
 var timeTag = regexp.MustCompile(`<time datetime="[^"]+" title="\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC"[^>]*>[^<]*ago|<time datetime="[^"]+" title="\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC"[^>]*>just now`)
 
-// A room reads top to bottom, oldest first, with the composer at the foot;
-// a thread opens beside the conversation, and viewing marks the room read.
-func TestRoomConversation(t *testing.T) {
+// A thread reads top to bottom: what it is about, its first message, then
+// the replies.
+func TestThreadPage(t *testing.T) {
 	a := newApp(t, options{})
-	_, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
+	mine, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
 	bSess, _ := a.register(bobDev, "b1", "acme/api", "Metrics for rejected requests")
-	first := a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, RoomID: room.ID, Kind: api.KindQuestion, Body: "first question"})
-	a.postAs(bobDev, api.PostMessageRequest{RoomID: room.ID, ThreadID: first.ID, Kind: api.KindAnswer, Body: "a reply"})
-	a.postAs(bobDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindWarning, Body: "second warning"})
+	sc := api.Scope{Kind: api.ScopePath, Repo: "acme/api", Key: "ci"}
+	first := a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, RoomID: room.ID, Kind: api.KindQuestion, Body: "first question", Scope: &sc})
+	a.postAs(aliceDev, api.PostMessageRequest{SessionID: mine.ID, RoomID: room.ID, ThreadID: first.ID, Kind: api.KindAnswer, Body: "a reply"})
 
 	alice := a.login("alice", "acme-devs")
-	_, body, _ := alice.get("/rooms/" + room.ID)
-	i, j := strings.Index(body, "first question"), strings.Index(body, "second warning")
-	composer := strings.Index(body, `class="composer"`)
-	if i < 0 || j < i || composer != -1 {
-		t.Fatalf("not oldest first with the composer at the foot (%d %d %d)", i, j, composer)
+	_, body, _ := alice.get("/messages/" + first.ID)
+	i, j := strings.Index(body, "first question"), strings.Index(body, "a reply")
+	if i < 0 || j < i {
+		t.Fatalf("not oldest first (%d %d)", i, j)
 	}
-
 	for _, want := range []string{
-		"Metrics for rejected requests", `href="/rooms/` + room.ID + `?thread=` + first.ID, "1 reply",
-		"Messages here are kept for 90 days",
+		"Metrics for rejected requests", `About <a href="/responsibilities?scope=path%3Aacme%2Fapi%3Aci"><code>path:acme/api:ci</code></a>.`,
+		"Messages here are kept for 90 days", `name="repo" value="acme/api"`, `data-live-thread="` + first.ID + `"`,
 	} {
 		if !strings.Contains(body, want) {
-			t.Errorf("room page lacks %q", want)
+			t.Errorf("thread page lacks %q: %s", want, body)
 		}
 	}
-	if strings.Contains(body, "expires") {
-		t.Error("messages still show their expiry")
+	for _, unwanted := range []string{"expires", "open thread", "/rooms"} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("thread page says %q", unwanted)
+		}
 	}
 	if !timeTag.MatchString(body) {
 		t.Error("no relative time with the absolute one in its title")
 	}
-	var rooms []api.Room
-	a.apiAs(aliceDev, "GET", "/api/v1/rooms", nil, &rooms)
-	if len(rooms) != 1 || rooms[0].Unread != 0 {
-		t.Fatalf("viewing did not mark the room read: %+v", rooms)
-	}
-
-	// The thread opens beside the conversation, with a reply form.
-	_, body, _ = alice.get("/rooms/" + room.ID + "?thread=" + first.ID)
-	panel := section(t, body, "thread-h")
-	if !strings.Contains(panel, "first question") || !strings.Contains(panel, "a reply") ||
-		strings.Contains(panel, "<textarea") || !strings.Contains(body, "second warning") {
-		t.Fatalf("thread panel: %s", panel)
-	}
-	if !strings.Contains(panel, `href="/rooms/`+room.ID+`"`) {
-		t.Error("the thread panel cannot be closed")
-	}
-
-	if s, _, _ := alice.get("/rooms/" + room.ID + "?thread=not-an-id"); s != http.StatusNotFound {
+	if s, _, _ := alice.get("/messages/not-an-id"); s != http.StatusNotFound {
 		t.Fatalf("unknown thread: %d", s)
 	}
 }
 
-// The room list puts the most recent room first, with unread counts and
-// who is there.
-func TestRoomList(t *testing.T) {
+// A direct thread says between whom it goes, and only its ends' readers see
+// it.
+func TestDirectThreadPage(t *testing.T) {
 	a := newApp(t, options{})
-	_, apiRoom := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
-	_, webRoom := a.register(aliceDev, "a2", "acme/web", "Web")
-	a.register(bobDev, "b1", "acme/web", "Metrics")
-	a.postAs(bobDev, api.PostMessageRequest{RoomID: apiRoom.ID, Kind: api.KindNote, Body: "one"})
-	a.postAs(bobDev, api.PostMessageRequest{RoomID: webRoom.ID, Kind: api.KindNote, Body: "two"})
-	a.postAs(bobDev, api.PostMessageRequest{RoomID: webRoom.ID, Kind: api.KindNote, Body: "three"})
-	alice := a.login("alice", "acme-devs")
-	_, body, _ := alice.get("/rooms")
-	i, j := strings.Index(body, `href="/rooms/`+webRoom.ID), strings.Index(body, `href="/rooms/`+apiRoom.ID)
-	if i < 0 || j < i {
-		t.Fatalf("not most recent first: %s", body)
-	}
-	for _, want := range []string{`<span class="unread">2<span class="visually-hidden"> unread</span></span>`, "bob", "alice, bob"} {
+	mine, _ := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
+	peer, _ := a.register(bobDev, "b1", "acme/api", "Metrics")
+	m := a.postAs(bobDev, api.PostMessageRequest{SessionID: peer.ID, ToSessionID: mine.ID, Kind: api.KindQuestion, Body: "just us"})
+	_, body, _ := a.login("alice", "acme-devs").get("/messages/" + m.ID)
+	for _, want := range []string{"Direct between ", `<a href="/sessions/` + mine.ID + `">` + mine.SessionHandle, `<a href="/sessions/` + peer.ID + `">` + peer.SessionHandle, "just us"} {
 		if !strings.Contains(body, want) {
-			t.Errorf("room list lacks %q", want)
+			t.Errorf("direct thread lacks %q: %s", want, body)
 		}
+	}
+	if s, body, _ := a.login("frank", "newbies").get("/messages/" + m.ID); s != http.StatusNotFound || strings.Contains(body, "just us") {
+		t.Errorf("a stranger reads it: %d", s)
 	}
 }
 
-// Search sits in every page's header and, in a room, can keep to it; a
+// Search sits in every page's header and, on a page about a repository, can
+// keep to it; a
 // match on bold words highlights the words.
 func TestSearchEverywhere(t *testing.T) {
 	a := newApp(t, options{})
@@ -248,16 +229,16 @@ func TestSearchEverywhere(t *testing.T) {
 	a.postAs(aliceDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "Add a **retry budget** now"})
 	a.postAs(aliceDev, api.PostMessageRequest{RoomID: other.ID, Kind: api.KindNote, Body: "retry budget on the web"})
 	alice := a.login("alice", "acme-devs")
-	for _, page := range []string{"/", "/rooms", "/sessions", "/me"} {
+	for _, page := range []string{"/", "/responsibilities", "/sessions", "/me"} {
 		_, body, _ := alice.get(page)
 		if !strings.Contains(body, `<form class="site-search" method="get" action="/search" role="search" aria-label="Site">`) ||
 			!strings.Contains(body, `id="site-q"`) || !strings.Contains(body, `aria-keyshortcuts="/"`) {
 			t.Errorf("%s has no header search", page)
 		}
 	}
-	_, body, _ := alice.get("/rooms/" + room.ID)
-	if !strings.Contains(body, `name="room" value="`+room.ID+`"`) || !strings.Contains(body, "in this room") {
-		t.Error("the room page's search cannot keep to the room")
+	_, body, _ := alice.get("/responsibilities?scope=repo:acme/api")
+	if !strings.Contains(body, `name="repo" value="acme/api" checked> in this repository`) {
+		t.Error("the repository page's search cannot keep to it")
 	}
 	_, body, _ = alice.get("/search?q=retry+budget")
 	if !strings.Contains(body, "<mark>retry</mark> <mark>budget</mark>") || strings.Contains(body, "<mark> </mark>") {
@@ -266,9 +247,9 @@ func TestSearchEverywhere(t *testing.T) {
 	if !strings.Contains(body, "on the web") {
 		t.Error("search without a room misses the other room")
 	}
-	_, body, _ = alice.get("/search?q=retry+budget&room=" + room.ID)
+	_, body, _ = alice.get("/search?q=retry+budget&repo=acme/api")
 	if strings.Contains(body, "on the web") || !strings.Contains(body, "acme/api") {
-		t.Errorf("search in a room: %s", body)
+		t.Errorf("search in a repository: %s", body)
 	}
 }
 
@@ -296,5 +277,75 @@ func TestSessionStory(t *testing.T) {
 	timeline := section(t, body, "timeline-h")
 	if strings.Contains(timeline, "**") || strings.Contains(timeline, "`") {
 		t.Errorf("timeline shows raw Markdown: %s", timeline)
+	}
+}
+
+// The page names the two ends from the message lookup, not from anything
+// about where the message is kept, and links only a session the viewer may
+// read.
+func TestDirectThreadEnds(t *testing.T) {
+	var unreadable string
+	a := newApp(t, options{api: func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case unreadable != "" && r.URL.Path == "/api/v1/sessions/"+unreadable:
+				w.WriteHeader(http.StatusNotFound)
+			case r.Method == "GET" && strings.Count(r.URL.Path, "/") == 4 && strings.HasPrefix(r.URL.Path, "/api/v1/messages/"):
+				rewrite(next, func(_ *http.Request, v any) any {
+					if room, ok := v.(map[string]any)["room"].(map[string]any); ok {
+						room["key"] = ""
+					}
+					return v
+				})(w, r)
+			default:
+				next.ServeHTTP(w, r)
+			}
+		})
+	}})
+	mine, _ := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
+	peer, _ := a.register(bobDev, "b1", "acme/api", "Metrics")
+	m := a.postAs(bobDev, api.PostMessageRequest{SessionID: peer.ID, ToSessionID: mine.ID, Kind: api.KindQuestion, Body: "just us"})
+	unreadable = peer.ID
+	_, body, _ := a.login("alice", "acme-devs").get("/messages/" + m.ID)
+	for _, want := range []string{"Direct between ", `<a href="/sessions/` + mine.ID + `">` + mine.SessionHandle + " · alice", peer.SessionHandle + " · bob · Metrics"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("direct thread lacks %q: %s", want, body)
+		}
+	}
+	if strings.Contains(body, `<a href="/sessions/`+peer.ID+`">`) {
+		t.Error("links a session the viewer may not read")
+	}
+}
+
+// A message of the general room from before 0.18.0 is about nothing and not
+// direct, and no page makes up either.
+func TestGeneralMessageSaysNeither(t *testing.T) {
+	a := newApp(t, options{})
+	// only operators may use the general room
+	const operator = aliceDev + ",ops"
+	mine, _ := a.register(operator, "a1", "acme/api", "Rate limiter")
+	var general api.JoinRoomResponse
+	if s := a.apiAs(operator, "POST", "/api/v1/rooms/join", api.JoinRoomRequest{SessionID: mine.ID, Kind: api.RoomGeneral, Key: "general"}, &general); s != http.StatusOK {
+		t.Fatalf("join: %d", s)
+	}
+	m := a.postAs(operator, api.PostMessageRequest{SessionID: mine.ID, RoomID: general.ID, Kind: api.KindNote, Body: "zebra for everyone"})
+	alice := a.login("alice", "acme-devs", "ops")
+	for _, path := range []string{"/messages/" + m.ID, "/", "/search?q=zebra", "/me"} {
+		_, body, _ := alice.get(path)
+		if path == "/" {
+			body = section(t, body, "happened-h")
+		}
+		if !strings.Contains(body, "zebra") {
+			t.Errorf("%s lacks the message: %s", path, body)
+		}
+		for _, unwanted := range []string{"About ", ">about ", "about <a", "direct", "Direct", "general"} {
+			if strings.Contains(body, unwanted) {
+				t.Errorf("%s says %q: %s", path, unwanted, body)
+			}
+		}
+	}
+	// its old room link leads nowhere in particular
+	if _, _, final := alice.get("/rooms/" + general.ID); final != "/" {
+		t.Errorf("general room link: %s", final)
 	}
 }

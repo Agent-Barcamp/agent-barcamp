@@ -156,8 +156,8 @@ func (a *app) login(person string, groups ...string) *browser {
 	a.idp.SetUser(person, oidctest.User{Name: strings.ToUpper(person[:1]) + person[1:], Groups: groups})
 	a.idp.SignInAs(person)
 	b := a.browser()
-	status, body, final := b.get("/rooms")
-	if status != http.StatusOK || final != "/rooms" {
+	status, body, final := b.get("/sessions")
+	if status != http.StatusOK || final != "/sessions" {
 		a.t.Fatalf("login %s: %d at %s: %s", person, status, final, body)
 	}
 	return b
@@ -256,9 +256,9 @@ func (a *app) repoRoom(devToken, harnessID, repo string) (api.Session, api.Room)
 func TestLoginFlowAndLogout(t *testing.T) {
 	a := newApp(t, options{})
 	b := a.login("alice", "acme-devs")
-	_, body, _ := b.get("/rooms")
+	_, body, _ := b.get("/sessions")
 	if !strings.Contains(body, "Alice") || !strings.Contains(body, `aria-current="page"`) {
-		t.Fatalf("rooms page: %s", body)
+		t.Fatalf("sessions page: %s", body)
 	}
 
 	// The cookie is Secure, HttpOnly, SameSite=Lax and host-only.
@@ -287,7 +287,7 @@ func TestLoginFlowAndLogout(t *testing.T) {
 	if s != http.StatusSeeOther || loc != "/signed-out" {
 		t.Fatalf("logout: %d %s", s, loc)
 	}
-	req, _ = http.NewRequest("GET", a.url+"/rooms", nil)
+	req, _ = http.NewRequest("GET", a.url+"/sessions", nil)
 	resp, err = b.stay.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -331,13 +331,13 @@ func TestCallbackRejects(t *testing.T) {
 	if s, _, _ := b.get(back.RequestURI()); s != http.StatusUnauthorized {
 		t.Fatalf("forged state: %d", s)
 	}
-	if s, _, final := b.get("/rooms"); s != http.StatusOK || final != "/rooms" {
+	if s, _, final := b.get("/sessions"); s != http.StatusOK || final != "/sessions" {
 		t.Fatalf("a fresh sign-in still works: %d %s", s, final)
 	}
 
 	// An open redirect through return= is refused.
 	b2 := a.browser()
-	if _, _, final := b2.get("/auth/login?return=//evil.example.org/x"); final != "/rooms" {
+	if _, _, final := b2.get("/auth/login?return=//evil.example.org/x"); final != "/" {
 		t.Fatalf("return to another site: landed on %s", final)
 	}
 }
@@ -347,37 +347,38 @@ func TestWebGroup(t *testing.T) {
 	a.idp.SetUser("mallory", oidctest.User{Groups: []string{"acme-devs"}})
 	a.idp.SignInAs("mallory")
 	b := a.browser()
-	if s, _, _ := b.get("/rooms"); s != http.StatusForbidden {
+	if s, _, _ := b.get("/sessions"); s != http.StatusForbidden {
 		t.Fatalf("outside the web group: %d", s)
 	}
-	if s, _, _ := a.login("alice", "barcamp-users").get("/rooms"); s != http.StatusOK {
+	if s, _, _ := a.login("alice", "barcamp-users").get("/sessions"); s != http.StatusOK {
 		t.Fatalf("in the web group: %d", s)
 	}
 }
 
 func TestCSRFRejected(t *testing.T) {
 	a := newApp(t, options{})
-	_, room := a.repoRoom("dev:alice:acme-devs", "a1", "acme/api")
+	sess, room := a.repoRoom("dev:alice:acme-devs", "a1", "acme/api")
+	m := a.postAs(aliceDev, api.PostMessageRequest{SessionID: sess.ID, RoomID: room.ID, Kind: api.KindNote, Body: "hi"})
 	b := a.login("alice", "acme-devs")
-	form := url.Values{"seq": {"1"}, "body": {"hello"}}
-	if s, _, _ := b.post("/rooms/"+room.ID+"/read", form); s != http.StatusForbidden {
+	path := "/messages/" + m.ID + "/delete"
+	form := url.Values{}
+	if s, _, _ := b.post(path, form); s != http.StatusForbidden {
 		t.Fatalf("no token: %d", s)
 	}
 	form.Set("csrf", "wrong")
-	if s, _, _ := b.post("/rooms/"+room.ID+"/read", form); s != http.StatusForbidden {
+	if s, _, _ := b.post(path, form); s != http.StatusForbidden {
 		t.Fatalf("wrong token: %d", s)
 	}
 	form.Set("csrf", b.csrf())
-	if s, _, _ := b.post("/rooms/"+room.ID+"/read", form, "Sec-Fetch-Site", "cross-site"); s != http.StatusForbidden {
+	if s, _, _ := b.post(path, form, "Sec-Fetch-Site", "cross-site"); s != http.StatusForbidden {
 		t.Fatalf("cross-site with token: %d", s)
 	}
 	// Another person's token does not work either.
 	other := a.login("bob", "acme-devs")
-	bad := url.Values{"seq": {"1"}, "body": {"x"}, "csrf": {other.csrf()}}
-	if s, _, _ := b.post("/rooms/"+room.ID+"/read", bad); s != http.StatusForbidden {
+	if s, _, _ := b.post(path, url.Values{"csrf": {other.csrf()}}); s != http.StatusForbidden {
 		t.Fatalf("someone else's token: %d", s)
 	}
-	if s, _, _ := b.post("/rooms/"+room.ID+"/read", form); s != 204 {
+	if s, _, _ := b.post(path, form); s != http.StatusSeeOther {
 		t.Fatal(s)
 	}
 }
@@ -396,7 +397,7 @@ func TestPermissions(t *testing.T) {
 		t.Fatalf("resubmitted form posted %d messages", len(msgs))
 	}
 
-	_, body, _ := alice.get("/rooms/" + room.ID)
+	_, body, _ := alice.get("/messages/" + msgs[0].ID)
 	if strings.Contains(body, "<script>alert") || !strings.Contains(body, "&lt;script&gt;alert(1)&lt;/script&gt; **bold**") {
 		t.Fatalf("message body not escaped as text: %s", body)
 	}
@@ -404,21 +405,23 @@ func TestPermissions(t *testing.T) {
 		t.Fatalf("no retention or kind marker: %s", body)
 	}
 
-	// Bob may not read the repository: no room in the list, no page, no
-	// presence, no deleting alice's message.
-	if _, body, _ := bob.get("/rooms"); strings.Contains(body, "acme/api") {
-		t.Fatal("bob lists acme/api")
+	// Bob may not read the repository: no thread, no update, no presence,
+	// no deleting alice's message.
+	for _, path := range []string{"/messages/" + msgs[0].ID, "/messages/" + msgs[0].ID + "/since?after=0"} {
+		if s, body, _ := bob.get(path); s != http.StatusNotFound || strings.Contains(body, "alert(1)") {
+			t.Fatalf("bob's %s: %d %s", path, s, body)
+		}
 	}
-	if s, body, _ := bob.get("/rooms/" + room.ID); s != http.StatusNotFound || strings.Contains(body, "alert(1)") {
-		t.Fatalf("bob's room view: %d", s)
-	}
-	if s, _, _ := bob.get("/rooms/"+room.ID+"/presence", "HX-Request", "true"); s != http.StatusNotFound {
+	if s, _, _ := bob.get("/presence?repo=acme/api", "HX-Request", "true"); s != http.StatusNotFound {
 		t.Fatalf("bob's presence: %d", s)
+	}
+	if _, body, _ := bob.get("/responsibilities?scope=repo:acme/api"); strings.Contains(body, "Around the fire") || strings.Contains(body, "alert(1)") {
+		t.Fatalf("bob's scope page: %s", body)
 	}
 	if s, _, _ := bob.post("/messages/"+msgs[0].ID+"/delete", url.Values{"csrf": {bob.csrf()}}); s != http.StatusNotFound {
 		t.Fatalf("bob deletes alice's message: %d", s)
 	}
-	// Carol reads the room but deletes only her own messages.
+	// Carol reads the thread but deletes only her own messages.
 	carol := a.login("carol", "acme-devs")
 	if s, _, _ := carol.post("/messages/"+msgs[0].ID+"/delete", url.Values{"csrf": {carol.csrf()}}); s != http.StatusNotFound {
 		t.Fatalf("carol deletes alice's message: %d", s)
@@ -430,7 +433,7 @@ func TestPermissions(t *testing.T) {
 
 	// An administrator deletes anything.
 	admin := a.login("root", "admins", "acme-devs")
-	if s, loc, _ := admin.post("/messages/"+msgs[0].ID+"/delete", url.Values{"csrf": {admin.csrf()}, "return": {"/rooms/" + room.ID}}); s != http.StatusSeeOther || loc != "/rooms/"+room.ID {
+	if s, loc, _ := admin.post("/messages/"+msgs[0].ID+"/delete", url.Values{"csrf": {admin.csrf()}, "return": {"/sessions"}}); s != http.StatusSeeOther || loc != "/sessions" {
 		t.Fatalf("admin delete: %d %s", s, loc)
 	}
 	if _, err := a.st.GetTombstone(context.Background(), msgs[0].ID); err != nil {
@@ -448,27 +451,22 @@ func TestPages(t *testing.T) {
 	a.apiAs("dev:alice:acme-devs", "GET", "/api/v1/rooms/"+room.ID+"/messages", nil, &msgs)
 	root := msgs[0]
 
-	// Room: presence, thread, reply.
-	_, body, _ := alice.get("/rooms/" + room.ID)
-	for _, want := range []string{"Around the fire · 1", `hx-get="/rooms/` + room.ID + `/presence"`, "why?", "?thread=" + root.ID} {
+	// The scope's page says who is there; the thread has its replies.
+	_, body, _ := alice.get("/responsibilities?scope=repo:acme/api")
+	for _, want := range []string{"Around the fire · 1", `hx-get="/presence?repo=acme%2Fapi"`} {
 		if !strings.Contains(body, want) {
-			t.Errorf("room page lacks %q", want)
+			t.Errorf("scope page lacks %q", want)
 		}
 	}
-	s, frag, _ := alice.get("/rooms/"+room.ID+"/presence", "HX-Request", "true")
+	s, frag, _ := alice.get("/presence?repo=acme/api", "HX-Request", "true")
 	if s != http.StatusOK || strings.Contains(frag, "<html") || !strings.Contains(frag, "/sessions/"+sess.ID) {
 		t.Fatalf("presence fragment: %d %s", s, frag)
 	}
 	a.postAs(aliceDev, api.PostMessageRequest{SessionID: sess.ID, RoomID: room.ID, Kind: api.KindAnswer, Body: "because", ThreadID: root.ID})
-	loc := "/rooms/" + room.ID + "?thread=" + root.ID
 
-	_, body, _ = alice.get(loc)
-	body = body[strings.Index(body, `id="thread-h"`):]
+	_, body, _ = alice.get("/messages/" + root.ID)
 	if i, j := strings.Index(body, "why?"), strings.Index(body, "because"); i < 0 || j < i {
 		t.Fatalf("thread page: %s", body)
-	}
-	if s, _, _ := alice.post("/rooms/"+room.ID+"/messages", url.Values{"csrf": {token}}); s != 404 {
-		t.Fatalf("bad kind: %d", s)
 	}
 
 	// Sessions by repository; bob may not read the repository.
@@ -502,7 +500,7 @@ func TestPages(t *testing.T) {
 		}
 	}
 	now := time.Now().UTC()
-	s, loc, _ = alice.post("/me/purge", url.Values{"csrf": {token},
+	s, loc, _ := alice.post("/me/purge", url.Values{"csrf": {token},
 		"since": {now.Add(-time.Hour).Format("2006-01-02T15:04")}, "until": {now.Add(time.Hour).Format("2006-01-02T15:04")}})
 	if s != http.StatusSeeOther || loc != "/me?messages=2&summaries=0&turns=0" {
 		t.Fatalf("range delete: %d %s", s, loc)
@@ -525,32 +523,25 @@ func TestPages(t *testing.T) {
 	}
 }
 
-// Chat messages render as sanitized Markdown in rooms and threads.
-func TestRoomMarkdown(t *testing.T) {
+// Chat messages render as sanitized Markdown.
+func TestThreadMarkdown(t *testing.T) {
 	a := newApp(t, options{})
 	_, room := a.repoRoom("dev:alice:acme-devs", "a1", "acme/api")
 	alice := a.login("alice", "acme-devs")
 	body := "Use `make test`:\n\n1. **build**\n2. run\n\n<img src=x onerror=alert(1)> [x](javascript:alert(1)) https://example.org"
-	a.postAs(aliceDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: body})
-	var msgs []api.Message
-	a.apiAs("dev:alice:acme-devs", "GET", "/api/v1/rooms/"+room.ID+"/messages", nil, &msgs)
-	if len(msgs) == 0 {
-		t.Fatal("message not posted")
+	m := a.postAs(aliceDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: body})
+	_, html, _ := alice.get("/messages/" + m.ID)
+	for _, want := range []string{
+		`<div class="body md">`, "Use <code>make test</code>:", "<li><strong>build</strong></li>",
+		"&lt;img src=x onerror=alert(1)&gt;",
+		`<a href="https://example.org" rel="nofollow noopener noreferrer">https://example.org</a>`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("thread page lacks %q", want)
+		}
 	}
-	for _, page := range []string{"/rooms/" + room.ID, "/rooms/" + room.ID + "?thread=" + msgs[0].ID} {
-		_, html, _ := alice.get(page)
-		for _, want := range []string{
-			`<div class="body md">`, "Use <code>make test</code>:", "<li><strong>build</strong></li>",
-			"&lt;img src=x onerror=alert(1)&gt;",
-			`<a href="https://example.org" rel="nofollow noopener noreferrer">https://example.org</a>`,
-		} {
-			if !strings.Contains(html, want) {
-				t.Errorf("%s lacks %q", page, want)
-			}
-		}
-		if strings.Contains(html, "<img") || strings.Contains(html, `href="javascript`) {
-			t.Errorf("%s renders unsafe markup", page)
-		}
+	if strings.Contains(html, "<img") || strings.Contains(html, `href="javascript`) {
+		t.Error("thread page renders unsafe markup")
 	}
 }
 
@@ -574,7 +565,7 @@ func TestStaticAndHeaders(t *testing.T) {
 		t.Fatalf("favicon: %d %s", resp.StatusCode, resp.Header.Get("Content-Type"))
 	}
 	b := a.login("alice")
-	req, _ := http.NewRequest("GET", a.url+"/rooms", nil)
+	req, _ := http.NewRequest("GET", a.url+"/sessions", nil)
 	resp, err = b.follow.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -594,7 +585,7 @@ func TestStaticAndHeaders(t *testing.T) {
 		t.Fatalf("unknown page: %d", s)
 	}
 	// The header carries the logo mark next to the name, drawn in the text colour so it follows the colour scheme.
-	if s, body, _ := b.get("/rooms"); s != http.StatusOK || !strings.Contains(body, `class="brand-mark"`) || !strings.Contains(body, `fill="currentColor"`) {
+	if s, body, _ := b.get("/sessions"); s != http.StatusOK || !strings.Contains(body, `class="brand-mark"`) || !strings.Contains(body, `fill="currentColor"`) {
 		t.Fatalf("logo in the header: %d", s)
 	}
 }

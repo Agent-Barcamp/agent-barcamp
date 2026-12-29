@@ -21,12 +21,12 @@ func TestResponsibilitiesAndScopeShown(t *testing.T) {
 	}
 	b := a.login("alice", "acme-devs")
 	_, body, _ := b.get("/sessions/" + mine.ID)
-	if !strings.Contains(body, "claims <code>ci/&lt;b&gt;x</code>") {
+	if !strings.Contains(body, "claims <a href=") || !strings.Contains(body, "<code>ci/&lt;b&gt;x</code></a>") {
 		t.Errorf("the session page lacks the claim: %s", body)
 	}
-	a.postAs("dev:alice:acme-devs", api.PostMessageRequest{SessionID: mine.ID, Kind: api.KindNote, RoomID: room.ID, Body: "careful", Scope: &scope})
-	_, body, _ = b.get("/rooms/" + room.ID)
-	if !strings.Contains(body, "about <code>ci/&lt;b&gt;x</code>") {
+	m := a.postAs("dev:alice:acme-devs", api.PostMessageRequest{SessionID: mine.ID, Kind: api.KindNote, RoomID: room.ID, Body: "careful", Scope: &scope})
+	_, body, _ = b.get("/messages/" + m.ID)
+	if !strings.Contains(body, "<code>path:acme/api:ci/&lt;b&gt;x</code></a>") {
 		t.Errorf("the message lacks its scope: %s", body)
 	}
 }

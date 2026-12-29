@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
-	"github.com/Agent-Barcamp/agent-barcamp/internal/auth"
 )
 
 // A snippet reads as plain text even when a match sits inside a link.
@@ -60,19 +59,6 @@ func TestLocate(t *testing.T) {
 		if got := locate(turn, f); got != "" {
 			t.Errorf("%+v located %q", f, got)
 		}
-	}
-}
-
-// The divider goes before the oldest of the n newest messages by others.
-func TestMarkFirstUnread(t *testing.T) {
-	v := &viewer{ID: auth.Identity{Person: "alice"}}
-	msgs := []messageView{}
-	for _, p := range []string{"bob", "bob", "alice", "bob"} {
-		msgs = append(msgs, messageView{Message: api.Message{Author: api.Principal{Person: p}}})
-	}
-	markFirstUnread(msgs, 2, v)
-	if !msgs[1].FirstUnread || msgs[0].FirstUnread || msgs[3].FirstUnread {
-		t.Fatalf("divider at %+v", msgs)
 	}
 }
 

@@ -104,7 +104,7 @@ func TestResponsibilitiesPageShowsOnlyReadable(t *testing.T) {
 	hidden := []string{"secret/plans", secret.SessionHandle, "stealth", "launch", "HiddenAlert", "Carol", "carol", "classified", "leaked", secret.ID, "Older pinned"}
 	body := board(t, bob, "")
 	has(t, "list", body, "ci/&lt;b&gt;x", "claims", "declared", "while the session runs", `class="author">alice<`, `href="/sessions/`+mine.ID+`"`,
-		"mind the", `href="/rooms/`+room.ID+`?thread=`+note.ID+`#t-`+note.ID+`"`, `<option value="acme/api">`, `<option value="alice">`)
+		"mind the", `href="/messages/`+note.ID+`"`, `<option value="acme/api">`, `<option value="alice">`)
 	lacks(t, "list", body, append(hidden, "<script>gap", "<b>x")...)
 	// the claim and the repository the session stands in
 	if got := holders(body); !slices.Equal(got, []string{mine.ID, mine.ID}) {
@@ -371,13 +371,13 @@ func TestScopeHistoryPage(t *testing.T) {
 	if !ok {
 		t.Fatalf("no messages: %s", body)
 	}
-	has(t, "messages", msgs, "About the runner", "oldest", "question", `class="kind">Ask<`, "alice", "about <code>ci/a.yml</code>",
-		`href="/rooms/`+room.ID+`?thread=`+first.ID+`#t-`+first.ID+`"`)
+	has(t, "messages", msgs, "About the runner", "oldest", "question", `class="kind">Ask<`, "alice", `<code>ci/a.yml</code></a>`,
+		`href="/messages/`+first.ID+`"`)
 	lacks(t, "messages", msgs, "pinned note", "body under a subject", "Older messages")
 	if strings.Index(msgs, "About the runner") > strings.Index(msgs, "oldest") {
 		t.Errorf("not newest first: %s", msgs)
 	}
-	if n := strings.Count(body, "?thread="+pinned.ID); n != 1 {
+	if n := strings.Count(body, `href="/messages/`+pinned.ID+`"`); n != 1 {
 		t.Errorf("the pinned message is listed %d times", n)
 	}
 	lacks(t, "the page", body, "leaked", "<b>question", secret.ID)
