@@ -133,6 +133,18 @@ func TestServiceConversation(t *testing.T) {
 		t.Fatalf("answer author %+v", a.Author)
 	}
 
+	// a question about its repository reaches it when it is mentioned
+	scope := repoScope("acme/api")
+	about := alice.post(api.PostMessageRequest{SessionID: asker.ID, Scope: &scope, Kind: api.KindQuestion,
+		Body: "which team is it?", Mentions: []string{bot.ID}})
+	if own := events.next(api.EventMessageCreated); own.Event.Message.ID != a.ID || len(own.Event.Deliveries) != 0 {
+		t.Fatalf("own answer %+v", own.Event)
+	}
+	ev = events.next(api.EventMessageCreated)
+	if ev.Event.Message.ID != about.ID || len(ev.Event.Deliveries) != 1 || ev.Event.Deliveries[0].Urgency != api.UrgencyWake {
+		t.Fatalf("event %+v", ev.Event)
+	}
+
 	// another service of the same team cannot act as this one
 	other := r.client(t, "svc.other.token")
 	if got := other.do("PATCH", "/api/v1/sessions/"+bot.ID, api.UpdateSessionRequest{}, nil); got != http.StatusForbidden {
