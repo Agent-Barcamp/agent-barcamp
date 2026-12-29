@@ -124,6 +124,14 @@ func (s *Store) LinkRepo(ctx context.Context, roomID, repo string) error {
 	return err
 }
 
+// RepoLinked reports whether a repository is linked to the room of a ticket.
+func (s *Store) RepoLinked(ctx context.Context, ticket, repo string) (bool, error) {
+	var linked bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM room_repos rr JOIN rooms r ON r.id = rr.room_id
+		WHERE r.kind = 'task' AND r.key = $1 AND rr.repo = $2)`, ticket, repo).Scan(&linked)
+	return linked, err
+}
+
 // Join makes a session a member of a repo, task or general room. Joining a
 // repo or task room past limit such rooms returns ErrRoomLimit. Joining a
 // task room links the session's repository to it.

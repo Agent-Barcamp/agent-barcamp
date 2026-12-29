@@ -524,3 +524,27 @@ func (d *doneTasks) Lookup(ctx context.Context, key string) (providers.Task, err
 	task.Done = d.done.Load()
 	return task, err
 }
+
+// TestStandingTicketLinksTheRepository checks that a session that shows a
+// ticket and joins nothing reads it as one that joined its room: its
+// repository is linked.
+func TestStandingTicketLinksTheRepository(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	alice := unjoined(t, r, "dev:alice:acme-devs", "acme/api")
+	carol := unjoined(t, r, "dev:carol", "secret/vault")
+	q := alice.write(api.PostMessageRequest{Kind: api.KindQuestion, Body: "why?", Scope: new(ticketScope("PROJ-1"))})
+	carol.must(http.StatusNotFound, "GET", "/api/v1/messages/"+q.ID, nil, nil)
+
+	carol.show(r, ticketScope("PROJ-1"))
+	carol.must(http.StatusOK, "GET", "/api/v1/messages/"+q.ID, nil, nil)
+	want(t, "online on the ticket", carol.presence("ticket=PROJ-1"), carol.id)
+
+	// without a repository, or with chat off, nothing is linked
+	off := unjoined(t, r, "dev:erin:acme-devs", "secret/vault")
+	off.must(http.StatusOK, "PUT", "/api/v1/me/preferences", api.Preferences{Chat: api.PreferenceOff}, nil)
+	off.show(r, ticketScope("PROJ-9"))
+	var n int
+	if err := r.pool.QueryRow(context.Background(), `SELECT count(*) FROM rooms WHERE key = 'PROJ-9'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("rooms %d %v", n, err)
+	}
+}

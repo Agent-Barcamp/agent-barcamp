@@ -317,10 +317,12 @@ func (s *Store) JoinedRooms(ctx context.Context, person string, since time.Time)
 }
 
 // RecentWarnings returns, newest first, up to limit warnings of the rooms
-// written since since. A warning with a scope is not for the whole room.
+// written since since. A warning pinned to a scope is not for the whole room,
+// nor one about something in its repository.
 func (s *Store) RecentWarnings(ctx context.Context, roomIDs []string, since time.Time, limit int) ([]Message, error) {
 	return collectMessages(s.pool.Query(ctx, `SELECT `+messageColumns+` FROM messages
-		WHERE room_id = ANY($1::uuid[]) AND kind = 'warning' AND scope_kind IS NULL
+		WHERE room_id = ANY($1::uuid[]) AND kind = 'warning'
+			AND (scope_kind IS NULL OR scope_kind IN ('repo', 'ticket') AND NOT pinned)
 			AND retracted_at IS NULL AND created_at >= $2
 		ORDER BY seq DESC LIMIT $3`, roomIDs, since, limit))
 }
