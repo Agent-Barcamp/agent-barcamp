@@ -735,3 +735,38 @@ func TestPresenceIsPolledOncePerPlace(t *testing.T) {
 		}
 	}
 }
+
+// The server may deliver to a session before the helper has the answer to
+// its registration, which brings the session's id.
+func TestDeliveryBeforeTheRegistrationIsAnswered(t *testing.T) {
+	srv := fake.New(t)
+	h := startHelper(t, srv, nil)
+	ctx := context.Background()
+	h.register(t, api.HelperRegisterRequest{Harness: api.HarnessCodex, HarnessSessionID: "thread-0", Cwd: h.dir, PID: os.Getpid()})
+	eventually(t, "the event stream", func() bool { return h.agent.Status("thread-0").Connected })
+
+	// registered at the server, not known to the helper yet
+	if _, err := h.agent.serverClient().RegisterSession(ctx, api.RegisterSessionRequest{Harness: api.HarnessCodex, HarnessSessionID: "thread-1", Repo: "acme/api"}); err != nil {
+		t.Fatal(err)
+	}
+	bob := srv.AddSession("bob", api.HarnessClaudeCode, "acme/api")
+	post := func(body string) api.Message {
+		return srv.Post(bob.Owner, api.PostMessageRequest{SessionID: bob.ID, Scope: &api.Scope{Kind: api.ScopeRepo, Repo: "acme/api"}, Kind: api.KindWarning, Body: body})
+	}
+	kept, deleted := post("the API changes"), post("never mind")
+	eventually(t, "both events", func() bool {
+		h.agent.mu.Lock()
+		defer h.agent.mu.Unlock()
+		return h.agent.st.Cursor >= deleted.Seq
+	})
+	h.agent.handleEvent(ctx, h.agent.serverClient(), api.Event{Type: api.EventMessageRetracted, MessageID: deleted.ID})
+
+	h.register(t, api.HelperRegisterRequest{Harness: api.HarnessCodex, HarnessSessionID: "thread-1", Cwd: h.dir, PID: os.Getpid()})
+	var res api.HelperBoundaryResponse
+	if err := h.local.Do(ctx, "POST", "/v1/sessions/thread-1/boundary", api.HelperBoundaryRequest{Event: api.BoundaryPostToolUse}, &res); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.MessageIDs, []string{kept.ID}) {
+		t.Fatalf("delivered %v, want %s", res.MessageIDs, kept.ID)
+	}
+}

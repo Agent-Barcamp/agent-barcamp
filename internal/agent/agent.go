@@ -230,7 +230,9 @@ type Agent struct {
 	wake     chan struct{}
 	memWake  chan struct{}
 	inflight map[string]bool
-	mem      memory
+	// early are deliveries to sessions the helper does not know yet.
+	early []delivered
+	mem   memory
 	// org is the server's session configuration, fetched at most every
 	// orgRefresh; configErr the last configuration problem logged.
 	org       api.SessionConfig
@@ -612,6 +614,7 @@ func (a *Agent) registerWithServer(ctx context.Context, hsid, cwd string) (api.R
 	}
 	s.ServerID = resp.Session.ID
 	s.SessionHandle = resp.Session.SessionHandle
+	a.queueEarlyLocked(s)
 	if resp.Preferences != nil {
 		a.prefs = *resp.Preferences
 	}
@@ -1172,7 +1175,7 @@ func (a *Agent) recountLocked() {
 }
 
 // resync runs after the cursor expired: events were lost, so the cursor
-// restarts and online counts are read again. Unacknowledged wake
+// restarts and online counts are read again. Unacknowledged
 // deliveries come again on the new stream.
 func (a *Agent) resync(ctx context.Context, c *client.Client) {
 	a.mu.Lock()
@@ -1237,20 +1240,15 @@ func (a *Agent) handleEvent(ctx context.Context, c *client.Client, ev api.Event)
 			break
 		}
 		for _, d := range ev.Deliveries {
-			s := a.sessionByServerIDLocked(d.SessionID)
-			if s == nil || d.Urgency == api.UrgencyNone || d.Urgency == "" {
+			if d.Urgency == api.UrgencyNone || d.Urgency == "" {
 				continue
 			}
-			key := deliveryKey(ev.Message.ID, d.SessionID, false)
-			if _, done := a.st.Journal[key]; done || a.queuedLocked(key) || a.inflight[key] {
-				// a re-sent delivery: never hand it over twice; the ack loop
-				// acknowledges what the transcript confirmed
-				continue
+			e := delivered{msg: *ev.Message, delivery: d, src: src, at: time.Now()}
+			if s := a.sessionByServerIDLocked(d.SessionID); s != nil {
+				a.queueLocked(s, e)
+			} else {
+				a.keepEarlyLocked(e)
 			}
-			a.st.Queue = append(a.st.Queue, &item{
-				Key: key, MessageID: ev.Message.ID, HSID: s.HarnessSessionID, ServerID: d.SessionID,
-				Urgency: d.Urgency, Reason: d.Reason, Text: WakeNotice(*ev.Message, src), Marker: MessageMarker(ev.Message.ID), Source: src,
-			})
 		}
 		a.kick()
 	case api.EventMessageRetracted:
@@ -1269,6 +1267,56 @@ func (a *Agent) handleEvent(ctx context.Context, c *client.Client, ev api.Event)
 		go a.refreshInbox(ctx, c)
 	}
 	a.persistLocked()
+}
+
+// delivered is a message the server delivered to a session. It may arrive
+// before the helper knows the session, as the server delivers what waits for
+// a session while it still answers its registration.
+type delivered struct {
+	msg      api.Message
+	delivery api.Delivery
+	src      Source
+	at       time.Time
+}
+
+const (
+	// earlyFor is how long an early delivery waits for its session; a
+	// registration is answered or given up well before.
+	earlyFor = time.Minute
+	maxEarly = 200
+)
+
+// keepEarlyLocked keeps a delivery until its session is known.
+func (a *Agent) keepEarlyLocked(e delivered) {
+	a.early = slices.DeleteFunc(a.early, func(o delivered) bool { return time.Since(o.at) > earlyFor })
+	if len(a.early) >= maxEarly {
+		a.early = slices.Delete(a.early, 0, 1)
+	}
+	a.early = append(a.early, e)
+}
+
+// queueEarlyLocked queues what came for a session before it was known.
+func (a *Agent) queueEarlyLocked(s *Session) {
+	a.early = slices.DeleteFunc(a.early, func(e delivered) bool {
+		if e.delivery.SessionID != s.ServerID {
+			return false
+		}
+		a.queueLocked(s, e)
+		return true
+	})
+}
+
+// queueLocked queues a delivery to a session. A re-sent one is never handed
+// over twice; the ack loop acknowledges what the transcript confirmed.
+func (a *Agent) queueLocked(s *Session, e delivered) {
+	key := deliveryKey(e.msg.ID, s.ServerID, false)
+	if _, done := a.st.Journal[key]; done || a.queuedLocked(key) || a.inflight[key] {
+		return
+	}
+	a.st.Queue = append(a.st.Queue, &item{
+		Key: key, MessageID: e.msg.ID, HSID: s.HarnessSessionID, ServerID: s.ServerID,
+		Urgency: e.delivery.Urgency, Reason: e.delivery.Reason, Text: WakeNotice(e.msg, e.src), Marker: MessageMarker(e.msg.ID), Source: e.src,
+	})
 }
 
 func (a *Agent) queuedLocked(key string) bool {
@@ -1297,6 +1345,7 @@ func (a *Agent) dropReadLocked(sessionID string, messageIDs []string) {
 // for every session that already got it.
 func (a *Agent) retractLocked(messageID string) {
 	a.st.Queue = filterItems(a.st.Queue, func(it *item) bool { return it.Retraction || it.MessageID != messageID })
+	a.early = slices.DeleteFunc(a.early, func(e delivered) bool { return e.msg.ID == messageID })
 	for _, e := range a.st.Journal {
 		if e.Retraction || e.MessageID != messageID {
 			continue

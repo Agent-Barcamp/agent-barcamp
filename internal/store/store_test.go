@@ -246,7 +246,7 @@ func TestMessagesEventsAndDeletion(t *testing.T) {
 		t.Fatalf("alice's events %+v", evA)
 	}
 
-	wakes, err := s.UnackedWakes(ctx, wb.ID, evB[1].Seq)
+	wakes, err := s.Unacked(ctx, wb.ID, evB[1].Seq, false)
 	if err != nil || len(wakes) != 2 {
 		t.Fatalf("unacked %+v %v", wakes, err)
 	}
@@ -256,7 +256,7 @@ func TestMessagesEventsAndDeletion(t *testing.T) {
 	if err := s.Ack(ctx, m1.ID, sa.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("ack without delivery: %v", err)
 	}
-	wakes, _ = s.UnackedWakes(ctx, wb.ID, evB[1].Seq)
+	wakes, _ = s.Unacked(ctx, wb.ID, evB[1].Seq, false)
 	if len(wakes) != 1 || wakes[0].Message.ID != m2.ID {
 		t.Fatalf("unacked after ack %+v", wakes)
 	}

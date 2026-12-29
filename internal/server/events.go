@@ -20,7 +20,7 @@ const eventPage = 500
 // workstation as Server-Sent Events.
 //
 // Order of work: subscribe to the fan-out first, then re-send unacknowledged
-// wake deliveries, then replay from Last-Event-ID, then follow signals. Every
+// deliveries, then replay from Last-Event-ID, then follow signals. Every
 // signal triggers a catch-up read by seq, so an event committed while the
 // stream starts is never lost.
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request, id auth.Identity) {
@@ -43,7 +43,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request, id auth.Id
 			return
 		}
 		if expired {
-			writeError(w, http.StatusGone, "cursor_expired", "events after this id are no longer kept; resync room histories")
+			writeError(w, http.StatusGone, "cursor_expired", "events after this id are no longer kept; start without an id")
 			return
 		}
 		after, resume = n, true
@@ -99,13 +99,15 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request, id auth.Id
 
 	// Unacknowledged wake deliveries up to the cursor are re-sent without an
 	// id, so the client's Last-Event-ID does not move backwards. Later ones
-	// arrive with the replay.
-	wakes, err := s.Store.UnackedWakes(ctx, id.WorkstationID, after)
+	// arrive with the replay. A client without a cursor may have seen nothing
+	// yet, so it also gets those for the next turn boundary; one with a cursor
+	// holds them until then.
+	unacked, err := s.Store.Unacked(ctx, id.WorkstationID, after, !resume)
 	if err != nil {
 		s.Log.Error("event stream: unacknowledged deliveries", "err", err)
 		return
 	}
-	for _, ev := range wakes {
+	for _, ev := range unacked {
 		if err := write(ev, false); err != nil {
 			return
 		}
