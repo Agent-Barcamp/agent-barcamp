@@ -120,18 +120,27 @@ func scopeArrays(scopes []api.Scope, below bool) (kinds, repos, keys, prefixes [
 	return
 }
 
-// scopeMatch selects the rows of table, named alias in the query, that match the arrays of scopeArrays,
-// bound to the parameters $2 to $6, and only those for which where holds.
-// The scopes drive the query, so that each is a lookup in the scope index;
-// where must imply a partial index's condition.
-func scopeMatch(alias, table, where string) string {
-	from := `SELECT id FROM ` + table + ` WHERE ` + where + ` AND scope_kind = t.kind AND scope_repo = t.repo AND `
+// scopeArms joins the arrays of scopeArrays, bound to the parameters $2 to
+// $6, with the rows that match them: those of from, a SELECT ... WHERE of a
+// table with scopes, each arm ended by tail. The scopes drive the query, so
+// that each arm is a lookup in a scope index; from's condition must imply a
+// partial index's. The rows are named x.
+func scopeArms(from, tail string) string {
+	arm := func(match string) string {
+		return `(` + from + ` AND scope_kind = t.kind AND scope_repo = t.repo AND ` + match + ` ` + tail + `)`
+	}
 	// without a prefix the range is empty
-	return alias + `.id IN (SELECT x.id FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::bool[])
-		AS t(kind, repo, key, prefix, every)
-		CROSS JOIN LATERAL (` + from + `scope_key = t.key
-			UNION ALL ` + from + `scope_key >= NULLIF(t.prefix, '') || '/' AND scope_key < t.prefix || '0'
-			UNION ALL ` + from + `t.every) x)`
+	return `unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::bool[]) AS t(kind, repo, key, prefix, every)
+		CROSS JOIN LATERAL (` + arm(`scope_key = t.key`) + `
+			UNION ALL ` + arm(`scope_key >= NULLIF(t.prefix, '') || '/' AND scope_key < t.prefix || '0'`) + `
+			UNION ALL ` + arm(`t.every`) + `) x`
+}
+
+// scopeMatch selects the rows of table, named alias in the query, that match the arrays of scopeArrays,
+// bound to the parameters $2 to $6, and only those for which where holds,
+// which must imply a partial index's condition.
+func scopeMatch(alias, table, where string) string {
+	return alias + `.id IN (SELECT x.id FROM ` + scopeArms(`SELECT id FROM `+table+` WHERE `+where, "") + `)`
 }
 
 // candidateLimit bounds the responsibilities one query reads before the

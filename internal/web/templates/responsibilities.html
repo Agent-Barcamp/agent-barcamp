@@ -16,11 +16,42 @@
 {{else}}
 <p class="empty">Nobody is responsible for <code>{{$d.Asked}}</code>.</p>
 {{end}}
+{{with $d.History}}{{if .HeldBefore}}
+<section aria-labelledby="past-h">
+  <h2 id="past-h">Held before</h2>
+  <table class="list cards">
+    <thead><tr><th scope="col">Holder</th><th scope="col">Scope</th><th scope="col">Kind</th><th scope="col">Until</th></tr></thead>
+    <tbody>
+    {{range .HeldBefore}}
+    <tr>
+      <td data-label="Holder">{{if .SessionReadable}}<a href="/sessions/{{.Holder.SessionID}}">{{template "author" .Holder}}</a>{{else}}{{template "author" .Holder}}{{end}}</td>
+      <td data-label="Scope"><code>{{.Scope.Ref .Scope.Repo}}</code> <span class="meta">{{scopeWord .Scope.Kind}}</span></td>
+      <td data-label="Kind">{{relation .Kind}}</td>
+      <td data-label="Until">{{template "at" .Until}}</td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{if .MoreHeldBefore}}<p class="meta">Only the latest {{len .HeldBefore}} are shown.</p>{{end}}
+</section>
+{{end}}{{end}}
 {{with $d.Pins}}
 <section aria-labelledby="pins-h">
   <h2 id="pins-h">Pinned</h2>
   <div class="card pins">{{template "pin-list" .}}</div>
   {{if $d.MorePins}}<p class="meta">Older pinned messages are not shown.</p>{{end}}
+</section>
+{{end}}
+{{if $d.History}}
+<section aria-labelledby="messages-h">
+  <h2 id="messages-h">Messages</h2>
+  {{if $d.Pins}}<p class="meta">Without the pinned ones above.</p>{{end}}
+  {{if $d.Messages}}
+  <div class="card pins">{{template "pin-list" $d.Messages}}</div>
+  {{else}}
+  <p class="empty">No {{if $d.Pins}}other {{end}}messages.</p>
+  {{end}}
+  {{if or $d.Newest $d.Older}}<nav class="pager" aria-label="Message pages">{{with $d.Newest}}<a href="{{.}}">Newest messages</a>{{end}}{{with $d.Older}}<a href="{{.}}">Older messages</a>{{end}}</nav>{{end}}
 </section>
 {{end}}
 {{else}}
@@ -78,7 +109,7 @@
 </table>
 {{end}}
 
-{{/* Pinned notes and warnings, each linking to its message. */}}
+{{/* Messages about scopes, each linking to its thread. */}}
 {{define "pin-list"}}
 <ul>
 {{range .}}

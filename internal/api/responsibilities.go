@@ -289,6 +289,8 @@ type ScopeLookup struct {
 	Responsibilities []Responsibility `json:"responsibilities"`
 	// More is set when there are more than MaxScopeClaims.
 	More bool `json:"more,omitempty"`
+	// History is set when the request asks for it (history=1).
+	History *ScopeHistory `json:"history,omitempty"`
 }
 
 // ListedResponsibility is a responsibility in an overview.
@@ -297,6 +299,31 @@ type ListedResponsibility struct {
 	// State is the holder's state, empty when the caller may not read the
 	// session.
 	State SessionState `json:"state,omitempty"`
+}
+
+// ScopeHistory is what a scope keeps: the messages about it and about what
+// it covers or is covered by, and who held it before. It is absent for a
+// scope whose kind has none and for a caller who may not read its
+// repository or ticket.
+type ScopeHistory struct {
+	// Messages are a page of those in rooms the caller may read, newest
+	// first, their bodies cut; NextBefore is the before of the next page.
+	Messages   []ScopeNotice `json:"messages"`
+	NextBefore int64         `json:"next_before,omitempty"`
+	// HeldBefore are the sessions that held the scope and no longer do, the
+	// latest first, at most MaxScopeClaims.
+	HeldBefore     []PastHolder `json:"held_before,omitempty"`
+	MoreHeldBefore bool         `json:"more_held_before,omitempty"`
+}
+
+// PastHolder is a session that held a scope, with the last it gave up.
+type PastHolder struct {
+	Holder Principal          `json:"holder"`
+	Kind   ResponsibilityKind `json:"kind"`
+	Scope  Scope              `json:"scope"`
+	Until  time.Time          `json:"until"`
+	// SessionReadable is set when the caller may read the session.
+	SessionReadable bool `json:"session_readable,omitempty"`
 }
 
 // ResponsibilityOverview is the answer of
@@ -313,6 +340,8 @@ type ResponsibilityOverview struct {
 	// MorePins is set when there are older ones.
 	Pins     []ScopeNotice `json:"pins,omitempty"`
 	MorePins bool          `json:"more_pins,omitempty"`
+	// History is that of the scope asked for, without the messages in Pins.
+	History *ScopeHistory `json:"history,omitempty"`
 	// Repos and Holders are those of all responsibilities the caller may
 	// see, to filter the list by.
 	Repos   []string    `json:"repos,omitempty"`

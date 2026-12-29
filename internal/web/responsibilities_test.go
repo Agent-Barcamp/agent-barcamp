@@ -2,6 +2,7 @@ package web_test
 
 import (
 	"fmt"
+	"html"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -326,4 +327,79 @@ func TestResponsibilitiesOfAnUnreadableSession(t *testing.T) {
 		t.Fatalf("delete: %d", s)
 	}
 	lacks(t, "after deleting", board(t, b, ""), "short-lived pin")
+}
+
+// A scope's page keeps its history: its messages in pages, each leading to
+// its thread and none twice beside the pins, and who held it before. Nothing
+// its reader may not read leaves a trace.
+func TestScopeHistoryPage(t *testing.T) {
+	a := newApp(t, options{})
+	mine, room := a.repoRoom(aliceDev, "a1", "acme/api")
+	secret, secretRoom := a.repoRoom(carolDev, "c1", "secret/plans")
+	post := func(token, session, roomID, scope string, kind api.MessageKind, subject, body string) api.Message {
+		t.Helper()
+		sc, err := api.ParseScope(scope, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.postAs(token, api.PostMessageRequest{SessionID: session, RoomID: roomID, Kind: kind, Scope: &sc,
+			Subject: subject, Body: body})
+	}
+	first := post(aliceDev, mine.ID, room.ID, "path:acme/api:ci/a.yml", api.KindQuestion, "", "oldest <b>question</b> here")
+	post(carolDev, secret.ID, secretRoom.ID, "path:acme/api:ci", api.KindQuestion, "", "leaked question")
+	pinned := a.pin(aliceDev, mine.ID, room.ID, "path:acme/api:ci", "pinned note")
+	post(aliceDev, mine.ID, room.ID, "path:acme/api:ci/a.yml", api.KindQuestion, "About the runner", "body under a subject")
+
+	his, _ := a.repoRoom(bobDev, "b1", "acme/api")
+	var held api.DeclareResponse
+	sc := api.Scope{Kind: api.ScopePath, Repo: "acme/api", Key: "ci"}
+	a.apiAs(bobDev, "POST", "/api/v1/sessions/"+his.ID+"/responsibilities",
+		api.DeclareRequest{Kind: api.Claims, Scopes: []api.Scope{sc}}, &held)
+	if s := a.apiAs(bobDev, "DELETE", "/api/v1/sessions/"+his.ID+"/responsibilities/"+held.Responsibilities[0].ID, nil, nil); s != http.StatusNoContent {
+		t.Fatalf("release: %d", s)
+	}
+
+	b := a.login("alice", "acme-devs")
+	body := board(t, b, "?scope=path:acme/api:ci")
+	_, past, ok := strings.Cut(body, `id="past-h"`)
+	past, _, _ = strings.Cut(past, "</section>")
+	if !ok {
+		t.Fatalf("no past holders: %s", body)
+	}
+	has(t, "held before", past, "bob", `href="/sessions/`+his.ID+`"`, "claims", "<code>ci</code>")
+	_, msgs, ok := strings.Cut(body, `id="messages-h"`)
+	if !ok {
+		t.Fatalf("no messages: %s", body)
+	}
+	has(t, "messages", msgs, "About the runner", "oldest", "question", `class="kind">Ask<`, "alice", "about <code>ci/a.yml</code>",
+		`href="/rooms/`+room.ID+`?thread=`+first.ID+`#t-`+first.ID+`"`)
+	lacks(t, "messages", msgs, "pinned note", "body under a subject", "Older messages")
+	if strings.Index(msgs, "About the runner") > strings.Index(msgs, "oldest") {
+		t.Errorf("not newest first: %s", msgs)
+	}
+	if n := strings.Count(body, "?thread="+pinned.ID); n != 1 {
+		t.Errorf("the pinned message is listed %d times", n)
+	}
+	lacks(t, "the page", body, "leaked", "<b>question", secret.ID)
+
+	// pages
+	for i := range 3 {
+		s, r := a.repoRoom(aliceDev, fmt.Sprintf("p%d", i), "acme/api")
+		for j := range 17 {
+			post(aliceDev, s.ID, r.ID, "repo:acme/api", api.KindQuestion, "", fmt.Sprintf("filler %d-%d", i, j))
+		}
+	}
+	body = board(t, b, "?scope=repo:acme/api")
+	next := regexp.MustCompile(`href="([^"]*before=[^"]*)">Older messages</a>`).FindStringSubmatch(body)
+	if next == nil {
+		t.Fatalf("no next page: %s", body)
+	}
+	lacks(t, "first page", body, "oldest")
+	older := board(t, b, strings.TrimPrefix(html.UnescapeString(next[1]), "/responsibilities"))
+	has(t, "second page", older, "oldest", "Newest messages</a>")
+	lacks(t, "second page", older, "Older messages</a>", "leaked")
+
+	// none for an alert, which no provider knows
+	a.pin(aliceDev, mine.ID, room.ID, "alert:DiskFull", "about the disk")
+	lacks(t, "alert", board(t, b, "?scope=alert:DiskFull"), `id="messages-h"`, `id="past-h"`)
 }

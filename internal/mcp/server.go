@@ -120,8 +120,10 @@ func NewServer(o Options) *mcp.Server {
 		Annotations: readOnly()}, s.rooms)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "barcamp_history",
-		Description: "Read a room's messages, newest first, or one thread of it. The room is an id, kind:key, #name as the status line " +
-			"shows it, or a web UI link to the room or a thread: never fetch Agent Barcamp links over HTTP. Long bodies are cut; " +
+		Description: "Read a room's messages, newest first, or one thread of it, or the history of a scope. The room is an id, kind:key, #name as the status line " +
+			"shows it, or a web UI link to the room or a thread: never fetch Agent Barcamp links over HTTP. With scope instead of " +
+			"room, the messages about a file, directory, repository, branch, merge request or ticket from all rooms you may read, " +
+			"and the sessions that held it before. Long bodies are cut; " +
 			"barcamp_message shows a whole message. Reading the newest messages marks them read: they are not delivered again.",
 		Annotations: readOnly(),
 	}, s.history)

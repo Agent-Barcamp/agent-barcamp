@@ -222,6 +222,10 @@ func (s *Server) handleDeleteTranscript(w http.ResponseWriter, r *http.Request, 
 	if !ok {
 		return
 	}
+	if err := s.Store.ForgetPastResponsibilities(r.Context(), sess.ID, "", nil, nil); err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	s.deleteTurns(w, r, store.TurnFilter{SessionID: sess.ID}, id)
 }
 
@@ -622,7 +626,12 @@ func (s *Server) purge(w http.ResponseWriter, r *http.Request, id auth.Identity,
 	} else {
 		f = store.TurnFilter{Person: req.Person, Since: req.Since, Until: req.Until}
 	}
-	if err := s.Store.PurgeResponsibilities(ctx, req.SessionID, req.Person, req.Since, req.Until); err != nil {
+	err := s.Store.PurgeResponsibilities(ctx, req.SessionID, req.Person, req.Since, req.Until)
+	// after it, as what it deleted became history
+	if err == nil {
+		err = s.Store.ForgetPastResponsibilities(ctx, req.SessionID, req.Person, req.Since, req.Until)
+	}
+	if err != nil {
 		s.fail(w, r, err)
 		return
 	}

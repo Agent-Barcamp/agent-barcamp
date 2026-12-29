@@ -87,6 +87,8 @@ type Server struct {
 	// searchPage and searchScan bound how many candidates one search reads
 	// per query and in total; fields so tests can shorten them.
 	searchPage, searchScan int
+	// scopePage is how many messages a page of a scope's history holds.
+	scopePage int
 	// postRate is the session post limit per minute; a field so tests can
 	// change it.
 	postRate int
@@ -116,7 +118,7 @@ func New(cfg Config, d Deps) *Server {
 	if d.Subjects == nil {
 		d.Subjects = subjects(d.Access, d.Tasks)
 	}
-	return &Server{Deps: d, cfg: cfg, keepAlive: keepAlive, searchPage: searchPage, searchScan: searchScan,
+	return &Server{Deps: d, cfg: cfg, keepAlive: keepAlive, searchPage: searchPage, searchScan: searchScan, scopePage: scopePage,
 		postRate: postRate, scanWake: make(chan struct{}, 1),
 		retractWake: make(chan struct{}, 1), standing: map[string]*standingRequest{}}
 }

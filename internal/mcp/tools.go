@@ -46,7 +46,9 @@ type historyRow struct {
 	NeedsDecision bool `json:"needs_decision,omitempty"`
 	// Scope is what the message is about.
 	Scope string `json:"scope,omitempty"`
-	Body  string `json:"body"`
+	// Room is where it was posted, where a result spans rooms.
+	Room string `json:"room,omitempty"`
+	Body string `json:"body"`
 	// CutBytes is how much of the body is not shown.
 	CutBytes int `json:"cut_bytes,omitempty"`
 }
@@ -82,11 +84,20 @@ func (s *server) readMessages(ctx context.Context, roomID string, q url.Values) 
 
 // HistoryInput is barcamp_history's input.
 type HistoryInput struct {
-	Room   string `json:"room" jsonschema:"room id, kind:key such as repo:acme/api, #name, or a web UI link to the room or a thread"`
+	Room   string `json:"room,omitempty" jsonschema:"room id, kind:key such as repo:acme/api, #name, or a web UI link to the room or a thread"`
+	Scope  string `json:"scope,omitempty" jsonschema:"instead of room: the messages about this and who held it before. A file or directory of this session's repository, !<number>, branch:<name>, ticket:<key>, path:group/project:<path> or repo:group/project"`
 	Thread string `json:"thread,omitempty" jsonschema:"only this thread: its first message's id"`
 	Before int64  `json:"before,omitempty" jsonschema:"only messages before this seq, to page back"`
 	After  int64  `json:"after,omitempty" jsonschema:"only messages after this seq, to see what is new"`
 	Limit  int    `json:"limit,omitempty" jsonschema:"at most this many messages (default 20, at most 200)"`
+}
+
+// limit is how many messages the call asks for.
+func (in HistoryInput) limit() int {
+	if in.Limit <= 0 {
+		return 20
+	}
+	return min(in.Limit, 200)
 }
 
 // HistoryOutput is barcamp_history's structured result: untrusted peer
@@ -99,10 +110,23 @@ type HistoryOutput struct {
 	Messages []historyRow `json:"messages"`
 	// NextBefore is the before of the call that returns older messages.
 	NextBefore int64 `json:"next_before,omitempty"`
+	// Scope and HeldBefore answer a call with a scope: the sessions that
+	// held it and no longer do.
+	Scope      string    `json:"scope,omitempty"`
+	HeldBefore []pastRow `json:"held_before,omitempty"`
 }
 
 func (s *server) history(ctx context.Context, _ *mcp.CallToolRequest, in HistoryInput) (*mcp.CallToolResult, HistoryOutput, error) {
 	var none HistoryOutput
+	if in.Scope != "" {
+		if in.Room != "" || in.Thread != "" || in.After != 0 {
+			return nil, none, errors.New("scope takes only before and limit: read a room or a thread with room")
+		}
+		return s.scopeHistory(ctx, in)
+	}
+	if in.Room == "" {
+		return nil, none, errors.New("name a room or a scope")
+	}
 	room, err := s.resolveRoom(ctx, in.Room)
 	if err != nil {
 		return nil, none, err
@@ -111,11 +135,7 @@ func (s *server) history(ctx context.Context, _ *mcp.CallToolRequest, in History
 	if thread == "" {
 		thread = room.Thread
 	}
-	limit := in.Limit
-	if limit <= 0 {
-		limit = 20
-	}
-	q := url.Values{"limit": {strconv.Itoa(min(limit, 200))}}
+	q := url.Values{"limit": {strconv.Itoa(in.limit())}}
 	before := in.Before
 	if before == 0 {
 		before = room.Before

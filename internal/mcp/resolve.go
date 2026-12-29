@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -61,7 +62,7 @@ func (s *server) resolveScopes(ctx context.Context, me api.HelperSession, scopes
 		// helper the request itself says what it does
 		if c.unchecked || sc.Kind == api.ScopePath && c.CheckedOut && !c.Missing && c.Problem == "" {
 			note = sentence(c.Note)
-		} else if _, sc, note, err = s.lookupScope(ctx, me, c, create); errors.Is(err, errNoResponsibilities) {
+		} else if _, sc, note, err = s.lookupScope(ctx, me, c, create, nil); errors.Is(err, errNoResponsibilities) {
 			// an older server: the request that follows says what it does
 			sc, note = c.Scope, ""
 		} else if err != nil {
@@ -77,8 +78,9 @@ func (s *server) resolveScopes(ctx context.Context, me api.HelperSession, scopes
 
 // lookupScope asks the server who is responsible for a checked scope, which
 // also refuses what names nothing and spells the rest. It returns the scope
-// to use and what the result has to say about it.
-func (s *server) lookupScope(ctx context.Context, me api.HelperSession, c checkedScope, create bool) (
+// to use and what the result has to say about it. ask adds parameters to the
+// lookup.
+func (s *server) lookupScope(ctx context.Context, me api.HelperSession, c checkedScope, create bool, ask url.Values) (
 	resp api.ScopeLookup, sc api.Scope, said string, err error) {
 	sc = c.Scope
 	if c.Problem != "" {
@@ -95,6 +97,7 @@ func (s *server) lookupScope(ctx context.Context, me api.HelperSession, c checke
 	if c.Local {
 		q.Set("local", "1")
 	}
+	maps.Copy(q, ask)
 	if err := s.o.Helper.Do(ctx, http.MethodGet, "/v1/responsibilities?"+q.Encode(), nil, &resp); err != nil {
 		if c.Closest != "" {
 			near := sc
