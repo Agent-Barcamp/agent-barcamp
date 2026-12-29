@@ -9,6 +9,9 @@
 {{if $d.Error}}
 <p class="notice warn" role="alert">{{$d.Error}}</p>
 {{else if $d.Scope}}
+{{with $d.PresenceURL}}
+<div class="scope-presence" aria-live="polite" hx-get="{{.}}" hx-trigger="every 10s" hx-swap="innerHTML">{{template "presence" $d.Presence}}</div>
+{{end}}
 <h2>Responsible for <code>{{$d.Asked}}</code></h2>
 {{if $d.Rows}}
 {{template "responsibility-table" $d.Rows}}
@@ -35,6 +38,7 @@
   {{if .MoreHeldBefore}}<p class="meta">Only the latest {{len .HeldBefore}} are shown.</p>{{end}}
 </section>
 {{end}}{{end}}
+<div id="scope-messages" data-live-part data-version="{{$d.Version}}">
 {{with $d.Pins}}
 <section aria-labelledby="pins-h">
   <h2 id="pins-h">Pinned</h2>
@@ -54,6 +58,7 @@
   {{if or $d.Newest $d.Older}}<nav class="pager" aria-label="Message pages">{{with $d.Newest}}<a href="{{.}}">Newest messages</a>{{end}}{{with $d.Older}}<a href="{{.}}">Older messages</a>{{end}}</nav>{{end}}
 </section>
 {{end}}
+</div>
 {{else}}
 <form class="filters" method="get" action="/responsibilities">
   {{with $d.Session}}<input type="hidden" name="session" value="{{.}}">{{end}}
@@ -115,7 +120,7 @@
 {{range .}}
   <li class="kind-{{.Kind}}"><span class="badge"><span class="glyph" aria-hidden="true">{{glyph .Kind}}</span><span class="kind">{{kindLabel .Kind}}</span></span>
     <a href="{{.Link}}">{{.Text}}</a>
-    <span class="meta">{{who .Author}} in {{room .Room.Kind .Room.Key}}{{with .Scope}} · about <code>{{.Ref .Repo}}</code>{{end}} · {{template "ago" .CreatedAt}}</span></li>
+    <span class="meta">{{who .Author}}{{with .About}} · about <a href="{{scopeLink .}}"><code>{{.Ref .Repo}}</code></a>{{end}}{{with .Replies}} · {{.}} {{if eq . 1}}reply{{else}}replies{{end}}{{end}} · {{template "ago" .CreatedAt}}</span></li>
 {{end}}
 </ul>
 {{end}}

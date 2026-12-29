@@ -30,7 +30,7 @@ func TestMessageLinksToItsTurn(t *testing.T) {
 		t.Fatalf("post: %d", s)
 	}
 	bob := a.login("bob", "acme-devs")
-	_, body, _ := bob.get("/rooms/" + room.ID)
+	_, body, _ := bob.get("/messages/" + m.ID)
 	prefix := `href="/sessions/` + sess.ID + `?at=`
 	i := strings.Index(body, prefix)
 	if i < 0 {

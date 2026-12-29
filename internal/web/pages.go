@@ -1,7 +1,6 @@
 package web
 
 import (
-	"cmp"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -10,21 +9,20 @@ import (
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 )
 
-// historyPage is how many messages a room page shows.
+// historyPage is how many messages a thread page shows at once.
 const historyPage = 50
 
 // messageView is a message with what the viewer may do with it.
 type messageView struct {
 	api.Message
 	CanDelete bool
-	// Thread is the id of the thread the message starts or belongs to.
-	Thread string
-	// RootExcerpt is the first words of the message a reply's thread
-	// starts with, when known.
-	RootExcerpt string
-	// FirstUnread marks the oldest message new since the viewer's last
-	// visit.
-	FirstUnread bool
+	// Shows is what the message's line about it names, if anything, and
+	// ShowDirect has it say that the message is direct.
+	Shows      *api.Scope
+	ShowDirect bool
+	// InThread is set on a thread page, Named for the message its address
+	// names.
+	InThread, Named bool
 }
 
 // TurnLink links to the author session's page at the message's time,
@@ -33,30 +31,52 @@ func (m messageView) TurnLink() string {
 	return "/sessions/" + url.PathEscape(m.Author.SessionID) + "?" + url.Values{"at": {m.CreatedAt.UTC().Format(time.RFC3339Nano)}}.Encode()
 }
 
-// ThreadLink opens the message's thread beside its room's conversation.
-func (m messageView) ThreadLink() string {
-	return threadLink(m.RoomID, m.Thread)
+// messageLink opens a message in its thread.
+func messageLink(id string) string { return "/messages/" + url.PathEscape(id) }
+
+// scopeLink is the page of a scope.
+func scopeLink(s api.Scope) string {
+	return "/responsibilities?" + url.Values{"scope": {s.Ref("")}}.Encode()
 }
 
-func threadLink(room, thread string) string {
-	return "/rooms/" + url.PathEscape(room) + "?" + url.Values{"thread": {thread}}.Encode()
+// scopeName names what a message is about in a line of a list.
+func scopeName(s api.Scope) string {
+	switch s.Kind {
+	case api.ScopeRepo:
+		return s.Repo
+	case api.ScopeTicket:
+		return s.Key
+	case api.ScopeMergeRequest:
+		return s.Repo + "!" + s.Key
+	case api.ScopePath, api.ScopeBranch:
+		return s.Repo + ":" + s.Key
+	}
+	return string(s.Kind) + ":" + s.Key
 }
 
-// messageLink opens a message in its thread; a message that starts one
-// has no threadID.
-func messageLink(room, threadID, id string) string {
-	return threadLink(room, cmp.Or(threadID, id)) + "#t-" + url.PathEscape(id)
+// subjectOf is what to show for a message that may name what it is about:
+// else the repository or ticket it was posted for, if any.
+func subjectOf(about *api.Scope, room *api.RoomLink) *api.Scope {
+	switch {
+	case about != nil || room == nil:
+		return about
+	case room.Kind == api.RoomRepo:
+		return &api.Scope{Kind: api.ScopeRepo, Repo: room.Key}
+	case room.Kind == api.RoomTask:
+		return &api.Scope{Kind: api.ScopeTicket, Key: room.Key}
+	}
+	return nil
 }
 
 func (v *viewer) messages(msgs []api.Message) []messageView {
 	out := make([]messageView, len(msgs))
 	for i, m := range msgs {
-		thread := m.ThreadID
-		if thread == "" {
-			thread = m.ID
+		about := m.About
+		if about == nil {
+			about = m.Scope
 		}
 		// The server decides; this only hides buttons that would fail.
-		out[i] = messageView{Message: m, CanDelete: v.ID.Owns(m.Author.Person) || v.Admin, Thread: thread}
+		out[i] = messageView{Message: m, CanDelete: v.ID.Owns(m.Author.Person) || v.Admin, Shows: about, ShowDirect: m.Direct}
 	}
 	return out
 }

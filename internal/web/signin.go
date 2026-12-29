@@ -37,7 +37,7 @@ func setCookie(rw http.ResponseWriter, name, value string, maxAge int) {
 func (w *Web) handleLogin(rw http.ResponseWriter, r *http.Request) {
 	st := signInState{
 		State: randomToken(), Verifier: oauth2.GenerateVerifier(), Nonce: randomToken(),
-		Return: safeReturn(r.URL.Query().Get("return"), "/rooms"), Expires: time.Now().Add(stateTTL),
+		Return: safeReturn(r.URL.Query().Get("return"), "/"), Expires: time.Now().Add(stateTTL),
 	}
 	target, err := w.cfg.Client.AuthCodeURL(r.Context(), st.State, st.Verifier, st.Nonce)
 	if err != nil {

@@ -97,7 +97,7 @@ type Web struct {
 
 // pageNames are the templates in templates/ besides layout.html and
 // partials.html.
-var pageNames = []string{"home", "rooms", "room", "sessions", "session", "responsibilities", "search", "me", "admin", "message"}
+var pageNames = []string{"home", "thread", "sessions", "session", "responsibilities", "search", "me", "admin", "message"}
 
 // New parses the templates and returns the UI.
 func New(cfg Config) (*Web, error) {
@@ -154,7 +154,8 @@ var funcs = template.FuncMap{
 	"relation":  func(k api.ResponsibilityKind) string { return relationWords[k] },
 	"scopeWord": func(k api.ScopeKind) string { return scopeWords[k] },
 	"ticket":    api.Ticket,
-	"room":      roomName,
+	"scopeLink": scopeLink,
+	"scopeName": scopeName,
 	"marks":     marks,
 	"markdown":  markdown,
 	"plain":     plain,
@@ -164,13 +165,7 @@ var funcs = template.FuncMap{
 	"rest":      rest,
 	"lines":     lines,
 	"add":       func(a, b int) int { return a + b },
-	"msgctx": func(m messageView, csrf, ret string, prefix ...string) msgCtx {
-		c := msgCtx{messageView: m, CSRF: csrf, Return: ret, Prefix: "m-"}
-		if len(prefix) > 0 && prefix[0] != "" {
-			c.Prefix = prefix[0]
-		}
-		return c
-	},
+	"msgctx":    func(m messageView, csrf, ret string) msgCtx { return msgCtx{messageView: m, CSRF: csrf, Return: ret} },
 	"kindLabel": func(k api.MessageKind) string { return kindLabels[k] },
 	"ruleName":  ruleName,
 	"plural":    plural,
@@ -285,27 +280,17 @@ func who(p api.Principal) string {
 	return p.Person
 }
 
-// roomName names a room for people; direct rooms have no name of their own.
-func roomName(kind api.RoomKind, key string) string {
-	if kind == api.RoomDirect {
-		return "direct messages"
-	}
-	return key
-}
-
-// msgCtx is what the message partial needs. Prefix starts the element
-// id: "m-" in the conversation, "t-" in the thread beside it.
+// msgCtx is what the message partial needs.
 type msgCtx struct {
 	messageView
 	CSRF   string
 	Return string
-	Prefix string
 }
 
 // messagesCtx renders a run of messages.
 type messagesCtx struct {
-	Messages             []messageView
-	CSRF, Return, Prefix string
+	Messages     []messageView
+	CSRF, Return string
 }
 
 type viewer struct {
@@ -339,19 +324,22 @@ func (w *Web) Handler() http.Handler {
 	page("GET /{$}", w.handleHome)
 	page("POST /inbox/{id}/dismiss", w.handleDismiss)
 	page("POST /inbox/{id}/restore", w.handleRestore)
-	page("GET /rooms", w.handleRooms)
-	page("GET /rooms/{id}", w.handleRoom)
-	// Thread pages before 0.6.0 had their own address; links to them live
-	// on in agents' transcripts and people's notes.
-	pages.HandleFunc("GET /rooms/{id}/threads/{msg}", func(rw http.ResponseWriter, r *http.Request) {
-		http.Redirect(rw, r, threadLink(r.PathValue("id"), r.PathValue("msg")), http.StatusMovedPermanently)
-	})
-	page("GET /rooms/{id}/presence", w.handlePresence)
-	page("GET /rooms/{id}/since", w.handleSince)
-	page("POST /rooms/{id}/read", w.handleRead)
+	// Links to the rooms of the UI before 0.18.0 live on in messages,
+	// tickets and agents' transcripts.
+	moved := func(pattern string, to func(*http.Request) string) {
+		pages.HandleFunc(pattern, func(rw http.ResponseWriter, r *http.Request) {
+			http.Redirect(rw, r, to(r), http.StatusMovedPermanently)
+		})
+	}
+	moved("GET /rooms", func(*http.Request) string { return "/responsibilities" })
+	moved("GET /rooms/{id}/threads/{msg}", func(r *http.Request) string { return messageLink(r.PathValue("msg")) })
+	page("GET /rooms/{id}", w.handleOldRoom)
+	page("GET /presence", w.handlePresence)
 	page("GET /events", w.handleEvents)
 	pages.HandleFunc("GET /auth/state", w.handleSignInState)
 
+	page("GET /messages/{id}", w.handleThread)
+	page("GET /messages/{id}/since", w.handleSince)
 	page("POST /messages/{id}/delete", w.handleDeleteMessage)
 	page("GET /sessions", w.handleSessions)
 	page("GET /sessions/{id}", w.handleSession)
@@ -549,17 +537,25 @@ type page struct {
 	HTMX  string
 	// Search fills the header's search field.
 	Search searchBox
-	// Live is the room whose messages the page follows, if any.
-	Live string
-	Data any
+	// LiveThread is the thread and LiveScope the scope whose messages the
+	// page follows, if any.
+	LiveThread, LiveScope string
+	Data                  any
 }
 
-// searchBox is the header's search field: the query shown, and the room
-// it may keep to on a room's page.
+// searchBox is the header's search field: the query shown, and the
+// repository it may keep to on a page about one.
 type searchBox struct {
-	Q        string
-	Room     string
-	RoomName string
+	Q    string
+	Repo string
+}
+
+// searchIn is the search field of a page about a scope.
+func searchIn(s *api.Scope) searchBox {
+	if s == nil {
+		return searchBox{}
+	}
+	return searchBox{Repo: s.Repo}
 }
 
 // render writes a page with status.

@@ -13,7 +13,7 @@ import (
 // stopped.
 func TestSessionStatePages(t *testing.T) {
 	a := newApp(t, options{})
-	quiet, room := a.repoRoom("dev:alice:acme-devs", "quiet", "acme/api")
+	quiet, _ := a.repoRoom("dev:alice:acme-devs", "quiet", "acme/api")
 	stopped, _ := a.repoRoom("dev:alice:acme-devs", "stopped", "acme/api")
 	if s := a.apiAs("dev:alice:acme-devs", "POST", "/api/v1/sessions/"+stopped.ID+"/end", nil, nil); s != http.StatusOK {
 		t.Fatalf("end: %d", s)
@@ -52,7 +52,7 @@ func TestSessionStatePages(t *testing.T) {
 		t.Error("Now does not count the stopped session")
 	}
 	// only sessions heard from lately sit around the fire
-	for _, path := range []string{"/", "/rooms/" + room.ID} {
+	for _, path := range []string{"/", "/responsibilities?scope=repo:acme/api"} {
 		if body := page(path); strings.Contains(body, `href="/sessions/`+quiet.ID+`">`) && strings.Contains(body, `class="seat"`) {
 			t.Errorf("%s seats a silent session", path)
 		}

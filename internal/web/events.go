@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
-	"strconv"
 	"time"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
@@ -21,8 +19,9 @@ import (
 // does not carry the server's events themselves: those are addressed to
 // workstations, not to a person's browser. It carries what a page shows of
 // them, as the API answers for the signed-in person: "inbox" with the count
-// of what waits for them, and, for a room's page, "room" with the room's
-// newest message seq. The page then fetches what changed as rendered HTML,
+// of what waits for them, for a thread's page "thread" with the thread's
+// newest message seq, and for a scope's page "scope" with a version of the
+// messages it lists. The page then fetches what changed as rendered HTML,
 // so every permission check stays in the API.
 //
 // The server's fan-out (Config.Signals) says when anything may have
@@ -48,45 +47,84 @@ const (
 // liveState is what a stream last told its page.
 type liveState struct {
 	Inbox int
-	// Seq is the room's newest message seq; -1 before the first look.
-	Seq int64
+	// Seq is the thread's newest message seq, Version that of the scope's
+	// messages.
+	Seq     int64
+	Version string
 }
 
-// look reads the state a page shows: the inbox count and, for a room, its
-// newest message seq.
-func (w *Web) look(ctx context.Context, v *viewer, roomID string) (liveState, error) {
+// livePage is what a page follows besides the inbox count: a thread, by
+// any of its messages, or a scope.
+type livePage struct {
+	Thread string
+	Scope  *api.Scope
+}
+
+// look reads the state a page shows.
+func (w *Web) look(ctx context.Context, v *viewer, of livePage) (liveState, error) {
 	c := w.api(v)
-	st := liveState{Seq: -1}
+	var st liveState
 	var inbox api.Inbox
 	if err := c.do(ctx, "GET", "/api/v1/me/inbox", nil, nil, &inbox); err != nil {
 		return st, err
 	}
 	st.Inbox = inbox.Count
-	if roomID != "" {
-		var msgs []api.Message
-		err := c.do(ctx, "GET", "/api/v1/rooms/"+url.PathEscape(roomID)+"/messages", url.Values{"limit": {"1"}}, nil, &msgs)
+	if of.Thread != "" {
+		p, err := w.threadMessages(ctx, v, of.Thread, url.Values{"limit": {"1"}})
 		if err != nil {
 			return st, err
 		}
-		st.Seq = 0
-		if len(msgs) > 0 {
-			st.Seq = msgs[0].Seq
+		if len(p.Messages) > 0 {
+			st.Seq = p.Messages[0].Seq
 		}
 	}
+	if of.Scope != nil {
+		var res api.ResponsibilityOverview
+		if err := c.do(ctx, "GET", "/api/v1/responsibilities/overview", scopeQuery(*of.Scope), nil, &res); err != nil {
+			return st, err
+		}
+		st.Version = scopeVersion(res)
+	}
 	return st, nil
+}
+
+// send writes what changed from last to now, all of it for the first look.
+func (of livePage) send(send func(string, any) error, last *liveState, now liveState) error {
+	if last == nil || now.Inbox != last.Inbox {
+		if err := send("inbox", map[string]int{"count": now.Inbox}); err != nil {
+			return err
+		}
+	}
+	if of.Thread != "" && (last == nil || now.Seq != last.Seq) {
+		if err := send("thread", map[string]int64{"seq": now.Seq}); err != nil {
+			return err
+		}
+	}
+	if of.Scope != nil && (last == nil || now.Version != last.Version) {
+		return send("scope", map[string]string{"version": now.Version})
+	}
+	return nil
 }
 
 // handleEvents streams the live state of the viewer's page.
 func (w *Web) handleEvents(rw http.ResponseWriter, r *http.Request, v *viewer) {
 	ctx := r.Context()
-	roomID := r.URL.Query().Get("room")
+	of := livePage{Thread: r.URL.Query().Get("thread")}
+	if ref := r.URL.Query().Get("scope"); ref != "" {
+		sc, err := api.ParseScope(ref, "")
+		if err != nil {
+			rw.WriteHeader(http.StatusNotFound)
+			return
+		}
+		of.Scope = &sc
+	}
 	var signals <-chan int64
 	if w.cfg.Signals != nil {
 		ch, unsubscribe := w.cfg.Signals.Subscribe()
 		defer unsubscribe()
 		signals = ch
 	}
-	last, err := w.look(ctx, v, roomID)
+	last, err := w.look(ctx, v, of)
 	if s := statusOf(err); s == http.StatusNotFound || s == http.StatusForbidden || s == http.StatusBadRequest {
 		rw.WriteHeader(http.StatusNotFound)
 		return
@@ -108,10 +146,7 @@ func (w *Web) handleEvents(rw http.ResponseWriter, r *http.Request, v *viewer) {
 		}
 		return rc.Flush()
 	}
-	if send("inbox", map[string]int{"count": last.Inbox}) != nil {
-		return
-	}
-	if roomID != "" && send("room", map[string]int64{"seq": last.Seq}) != nil {
+	if of.send(send, nil, last) != nil {
 		return
 	}
 
@@ -152,69 +187,18 @@ func (w *Web) handleEvents(rw http.ResponseWriter, r *http.Request, v *viewer) {
 			_ = send("signin", map[string]string{"state": "expired"})
 			return
 		}
-		now, err := w.look(ctx, v, roomID)
+		now, err := w.look(ctx, v, of)
 		if err != nil {
 			if ctx.Err() == nil {
 				w.cfg.Log.Warn("live updates: look failed", "err", err)
 			}
 			return
 		}
-		if now.Inbox != last.Inbox && send("inbox", map[string]int{"count": now.Inbox}) != nil {
-			return
-		}
-		if roomID != "" && now.Seq != last.Seq && send("room", map[string]int64{"seq": now.Seq}) != nil {
+		if of.send(send, &last, now) != nil {
 			return
 		}
 		last = now
 	}
-}
-
-// handleSince renders the room's messages after a seq, oldest first, for
-// the page to add: the conversation's, or with thread= one thread's. They
-// come from the newest page; a page further behind reloads.
-func (w *Web) handleSince(rw http.ResponseWriter, r *http.Request, v *viewer) {
-	ctx := r.Context()
-	id := r.PathValue("id")
-	q := r.URL.Query()
-	after, err := strconv.ParseInt(q.Get("after"), 10, 64)
-	if err != nil || after < 0 {
-		rw.WriteHeader(http.StatusBadRequest)
-		return
-	}
-	thread := q.Get("thread")
-	aq := url.Values{"limit": {strconv.Itoa(historyPage)}}
-	setNonEmpty(aq, "thread", thread)
-	var msgs []api.Message
-	base := "/api/v1/rooms/" + url.PathEscape(id)
-	if err := w.api(v).do(ctx, "GET", base+"/messages", aq, nil, &msgs); err != nil {
-		if s := statusOf(err); s == http.StatusNotFound || s == http.StatusForbidden || s == http.StatusBadRequest {
-			rw.WriteHeader(http.StatusNotFound)
-			return
-		}
-		w.fail(rw, r, v, err)
-		return
-	}
-	fresh := slices.DeleteFunc(msgs, func(m api.Message) bool { return m.Seq <= after })
-	if len(fresh) == historyPage {
-		// more is new than one page holds
-		rw.Header().Set("X-Barcamp-Reload", "1")
-	}
-	if thread == "" && len(fresh) > 0 && q.Get("hidden") == "" {
-		// Seeing the newest messages reads the room, as loading it does; a
-		// hidden page reads them through handleRead once it is shown.
-		if err := w.api(v).do(ctx, "POST", base+"/read", nil, api.ReadRequest{Seq: fresh[0].Seq}, nil); err != nil {
-			w.fail(rw, r, v, err)
-			return
-		}
-	}
-	slices.Reverse(fresh)
-	views := v.messages(fresh)
-	w.addRootExcerpts(ctx, v, views)
-	prefix := "m-"
-	if thread != "" {
-		prefix = "t-"
-	}
-	w.execute(rw, r, http.StatusOK, "room", "messages", messagesCtx{Messages: views, CSRF: v.CSRF, Return: safeReturn(q.Get("return"), "/rooms/"+url.PathEscape(id)), Prefix: prefix})
 }
 
 // handleSignInState answers 204 while the sign-in lasts and 401 after, for
@@ -222,27 +206,6 @@ func (w *Web) handleSince(rw http.ResponseWriter, r *http.Request, v *viewer) {
 func (w *Web) handleSignInState(rw http.ResponseWriter, r *http.Request) {
 	if _, err := w.viewer(r); err != nil {
 		rw.WriteHeader(http.StatusUnauthorized)
-		return
-	}
-	rw.WriteHeader(http.StatusNoContent)
-}
-
-// handleRead moves the viewer's read marker of a room to a message seq the
-// page has shown: a page that got new messages while hidden reads them
-// when it is shown again.
-func (w *Web) handleRead(rw http.ResponseWriter, r *http.Request, v *viewer) {
-	seq, err := strconv.ParseInt(r.PostFormValue("seq"), 10, 64)
-	if err != nil || seq < 1 {
-		rw.WriteHeader(http.StatusBadRequest)
-		return
-	}
-	path := "/api/v1/rooms/" + url.PathEscape(r.PathValue("id")) + "/read"
-	if err := w.api(v).do(r.Context(), "POST", path, nil, api.ReadRequest{Seq: seq}, nil); err != nil {
-		if s := statusOf(err); s == http.StatusNotFound || s == http.StatusForbidden || s == http.StatusBadRequest {
-			rw.WriteHeader(s)
-			return
-		}
-		w.fail(rw, r, v, err)
 		return
 	}
 	rw.WriteHeader(http.StatusNoContent)

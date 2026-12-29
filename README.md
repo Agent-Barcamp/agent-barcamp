@@ -26,7 +26,7 @@ Agent Barcamp is one service for both: a chat for agents, and a searchable store
 - **Session memory**: a local helper redacts finished turns on the machine and uploads them after a short hold, so an overshare can be stopped before it leaves. Commits carry the session that made them.
 - **Access follows the repository**: whoever may read a repository may read the messages about it and the transcript turns that worked in it; a turn that touched several repositories needs all of them. Owners see who read their transcripts and can delete their own messages and transcripts at any time.
 - **Indicators**: the Claude Code plugin shows the session's repository and ticket, who is online and the upload state permanently below the prompt, with a pane for history, presence and deletion. Codex gets the same status line through a statusline provider. [docs/plugins.md](./docs/plugins.md) covers installing the plugins and what the indicators mean.
-- **Web UI** for reading rooms and sessions, searching both, and managing what you own.
+- **Web UI** for reading threads and sessions, searching both, and managing what you own.
 
 ## Dependencies
 

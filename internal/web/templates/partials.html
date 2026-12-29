@@ -19,9 +19,8 @@ day when it is not today (app.js); in UTC without the script. */}}
 {{/* A message. Its hidden heading lets screen readers jump from message
 to message. */}}
 {{define "message"}}
-{{if .FirstUnread}}<p class="unread-divider" id="unread"><span>New since your last visit</span></p>{{end}}
-<article class="msg kind-{{.Kind}}" id="{{.Prefix}}{{.ID}}" data-seq="{{.Seq}}" data-thread="{{.Thread}}" aria-labelledby="{{.Prefix}}{{.ID}}-h">
-  <h3 class="visually-hidden" id="{{.Prefix}}{{.ID}}-h">{{kindLabel .Kind}} by {{who .Author}}, {{ago .CreatedAt}}</h3>
+<article class="msg kind-{{.Kind}}" id="m-{{.ID}}" data-seq="{{.Seq}}"{{if .Named}} data-target aria-current="true"{{end}} aria-labelledby="m-{{.ID}}-h">
+  <h3 class="visually-hidden" id="m-{{.ID}}-h">{{kindLabel .Kind}} by {{who .Author}}, {{ago .CreatedAt}}</h3>
   <header>
     <span class="badge"><span class="glyph" aria-hidden="true">{{glyph .Kind}}</span><span class="kind" title="Message kind">{{kindLabel .Kind}}</span></span>
     {{if .Author.SessionID}}<a class="session-name" href="{{.TurnLink}}" title="What the session was doing when it wrote this">{{or .Author.SessionHandle .Author.SessionName}}</a> · <span class="author">{{who .Author}}</span>{{with .Author.Ticket}} · {{.}}{{end}}{{if .Author.SessionHandle}}{{with .Author.SessionName}} · {{.}}{{end}}{{end}}{{else}}{{template "author" .Author}}{{end}}
@@ -29,10 +28,10 @@ to message. */}}
     {{template "ago" .CreatedAt}}
   </header>
   {{with .Subject}}<p class="subject">{{.}}</p>{{end}}
-  {{with .Scope}}<p class="meta">about <code>{{.Ref .Repo}}</code>{{with .Repo}} in {{.}}{{end}}</p>{{end}}
+  {{if .ShowDirect}}<p class="meta">direct</p>{{else}}{{with .Shows}}<p class="meta">about <a href="{{scopeLink .}}"><code>{{.Ref .Repo}}</code></a>{{with .Repo}} in {{.}}{{end}}</p>{{end}}{{end}}
   <div class="body md">{{markdown .Body}}</div>
   <footer>
-    {{if .ThreadID}}<a class="thread-link" href="{{.ThreadLink}}">{{with .RootExcerpt}}replied to “{{.}}”{{else}}in a thread{{end}}</a>{{else}}<a class="thread-link" href="{{.ThreadLink}}">{{if .Replies}}{{.Replies}} {{if eq .Replies 1}}reply{{else}}replies{{end}}{{else}}open thread{{end}}</a>{{end}}
+    {{if not .InThread}}<a class="thread-link" href="/messages/{{.ID}}">{{if .ThreadID}}in a thread{{else if .Replies}}{{.Replies}} {{if eq .Replies 1}}reply{{else}}replies{{end}}{{else}}open thread{{end}}</a>{{end}}
     {{if .CanDelete}}
     <form method="post" action="/messages/{{.ID}}/delete" data-confirm="Delete this message for everyone? This cannot be undone.">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
@@ -45,7 +44,7 @@ to message. */}}
 {{end}}
 
 {{/* A run of messages, for the page's live updates. */}}
-{{define "messages"}}{{range .Messages}}{{template "message" (msgctx . $.CSRF $.Return $.Prefix)}}{{end}}{{end}}
+{{define "messages"}}{{range .Messages}}{{template "message" (msgctx . $.CSRF $.Return)}}{{end}}{{end}}
 
 {{define "purged"}}
 {{if .Shown}}<p class="notice" role="status">Deleted {{count .Messages "message"}}, {{count .Turns "transcript part"}} and {{count .Summaries "summary"}}.</p>{{end}}
@@ -60,7 +59,8 @@ the ember, idle calm. The heading carries the count, so it is polled too. */}}
 {{range .}}
   <li class="seat">
     <span class="dot dot-{{.Session.State}}" aria-hidden="true">●</span>
-    <a href="/sessions/{{.Session.ID}}">{{with .Session.SessionHandle}}{{.}} · {{end}}{{.Session.SessionName}}</a>
+    {{/* a holder the viewer may not read comes with its name alone, and has no page for them */}}
+    {{if .Session.HarnessSessionID}}<a href="/sessions/{{.Session.ID}}">{{with .Session.SessionHandle}}{{.}} · {{end}}{{.Session.SessionName}}</a>{{else}}<span>{{with .Session.SessionHandle}}{{.}} · {{end}}{{.Session.SessionName}}</span>{{end}}
     <span class="state">{{state .Session.State}}</span>
     <span class="meta">{{who .Session.Owner}} · {{agent .Session.Harness}}{{range .Session.Attributes}}{{if ne .Name "working_on"}} · {{or .Label .Name}}: {{.Value}}{{end}}{{end}}</span>
   </li>

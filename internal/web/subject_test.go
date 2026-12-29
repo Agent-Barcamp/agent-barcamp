@@ -16,8 +16,8 @@ func TestSubjectShown(t *testing.T) {
 	peer, _ := a.repoRoom("dev:bob:acme-devs", "b1", "acme/api")
 	alice := a.login("alice", "acme-devs")
 
-	a.postAs(bobDev, api.PostMessageRequest{SessionID: peer.ID, Kind: api.KindNote, RoomID: room.ID, Body: "no gist"})
-	_, body, _ := alice.get("/rooms/" + room.ID)
+	plain := a.postAs(bobDev, api.PostMessageRequest{SessionID: peer.ID, Kind: api.KindNote, RoomID: room.ID, Body: "no gist"})
+	_, body, _ := alice.get("/messages/" + plain.ID)
 	if strings.Contains(body, `class="subject"`) {
 		t.Errorf("a message without a subject got one: %s", body)
 	}
@@ -27,8 +27,7 @@ func TestSubjectShown(t *testing.T) {
 	m := a.postAs(bobDev, api.PostMessageRequest{SessionID: peer.ID, Kind: api.KindQuestion, RoomID: room.ID,
 		Mentions: []string{mine.ID}, Subject: subject, Body: "details"})
 	for name, path := range map[string]string{
-		"room":   "/rooms/" + room.ID,
-		"thread": "/rooms/" + room.ID + "?thread=" + m.ID,
+		"thread": "/messages/" + m.ID,
 		"home":   "/",
 	} {
 		_, body, _ := alice.get(path)

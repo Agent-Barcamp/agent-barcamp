@@ -306,18 +306,23 @@ document.querySelectorAll(".secret-marks").forEach(function (list) {
   markText(list.closest(".turn"), secrets, "secret");
 });
 
-// Brings what a link points at into view: the turn the server marked or
-// #turn-<n> names, opened; a message (#m-<id>, or #t-<id> in the thread
-// beside the conversation); the thread on a narrow screen, where it
-// stands above the conversation; else the first unread message, else the
-// newest one.
-var narrow = window.matchMedia && window.matchMedia("(max-width: 50rem)").matches;
-var target = document.querySelector("[data-target]") ||
+// Brings what a link points at into view: the turn or message the server
+// marked, or the one #turn-<n> or #m-<id> names, opened. #t-<id> names a
+// message in links from before 0.18.0.
+var message = /^#[mt]-[\w-]+$/.test(location.hash) && document.getElementById("m-" + location.hash.slice(3));
+var target = message || document.querySelector("[data-target]") ||
   (/^#turn-\d+$/.test(location.hash) && document.getElementById(location.hash.slice(1)));
-var message = /^#[mt]-[\w-]+$/.test(location.hash) &&
-  (document.getElementById(location.hash.slice(1)) || document.getElementById("t-" + location.hash.slice(3)));
-var threadHead = document.getElementById("thread-h");
-if (target) {
+if (message) {
+  // the address may name a reply where the server marked another message
+  document.querySelectorAll(".msg[data-target]").forEach(function (el) {
+    el.removeAttribute("data-target");
+    el.removeAttribute("aria-current");
+  });
+  message.classList.add("flash");
+  message.scrollIntoView({ block: "center" });
+} else if (target && target.classList.contains("msg")) {
+  target.scrollIntoView({ block: "center" });
+} else if (target) {
   for (var d = target.closest("details"); d; d = d.parentElement.closest("details")) {
     d.open = true;
   }
@@ -326,27 +331,6 @@ if (target) {
     details.open = true;
   }
   target.scrollIntoView();
-} else if (message) {
-  message.classList.add("flash");
-  message.scrollIntoView({ block: "center" });
-} else if (threadHead && narrow) {
-  threadHead.focus({ preventScroll: true });
-  threadHead.scrollIntoView();
-} else if (!location.hash && document.getElementById("unread")) {
-  document.getElementById("unread").scrollIntoView({ block: "start" });
-} else if (!location.hash && document.querySelector(".conversation #latest")) {
-  document.getElementById("latest").scrollIntoView({ block: "end" });
-}
-
-// The room list filters as one types.
-var roomFilter = document.querySelector("[data-room-filter]");
-if (roomFilter) {
-  roomFilter.addEventListener("input", function () {
-    var q = roomFilter.value.trim().toLowerCase();
-    document.querySelectorAll(".room-row[data-name]").forEach(function (row) {
-      row.hidden = q !== "" && row.getAttribute("data-name").toLowerCase().indexOf(q) < 0;
-    });
-  });
 }
 
 // An expired sign-in shows a banner before the reader types into a form
@@ -367,12 +351,13 @@ document.addEventListener("htmx:responseError", function (event) {
 });
 
 // Live updates (events.go): the count of what waits in the tab's title and
-// the header, new messages in the open room and its thread. Now offers to
-// show new items rather than replacing what one may be typing.
+// the header, new replies on a thread's page, the messages on a scope's.
+// Now offers to show new items rather than replacing what one may be typing.
 var live = document.body.hasAttribute("data-live") && window.EventSource && window.fetch;
 if (live) {
   var baseTitle = document.title.replace(/^\(\d+\) /, "");
-  var room = document.body.getAttribute("data-live-room");
+  var thread = document.body.getAttribute("data-live-thread");
+  var scope = document.body.getAttribute("data-live-scope");
   var conversation = document.querySelector(".conversation[data-newest-seq]");
   var shownSeq = conversation ? parseInt(conversation.getAttribute("data-newest-seq"), 10) : 0;
   var shownInbox = null;
@@ -401,7 +386,8 @@ if (live) {
     reload.addEventListener("click", function () { location.reload(); });
   }
 
-  var add = function (url, into, prefix) {
+  // fetchPage gets HTML of this site, or null.
+  var fetchPage = function (url) {
     return fetch(url, { credentials: "same-origin", headers: { "HX-Request": "true" } }).then(function (resp) {
       if (resp.status === 401) {
         signedOut();
@@ -412,73 +398,58 @@ if (live) {
         return null;
       }
       return resp.ok ? resp.text() : null;
-    }).then(function (html) {
+    });
+  };
+
+  var followThread = function (seq) {
+    if (!conversation || seq <= shownSeq) {
+      return;
+    }
+    var after = shownSeq;
+    shownSeq = seq;
+    var into = document.getElementById("latest");
+    var ret = encodeURIComponent(conversation.getAttribute("data-return"));
+    fetchPage("/messages/" + encodeURIComponent(thread) + "/since?after=" + after + "&return=" + ret).then(function (html) {
       if (!html) {
         return;
       }
       var box = document.createElement("div");
       box.innerHTML = html;
-      Array.prototype.forEach.call(box.querySelectorAll("article.msg"), function (el) {
+      box.querySelectorAll("article.msg").forEach(function (el) {
         if (!document.getElementById(el.id)) {
           el.classList.add("arrived");
           into.parentNode.insertBefore(el, into);
           localTimes(el);
         }
       });
-      var empty = into.parentNode.querySelector(".empty");
-      if (empty) {
-        empty.remove();
+    });
+  };
+
+  var followScope = function (version) {
+    var shown = document.querySelector("[data-live-part]");
+    if (!shown || shown.getAttribute("data-version") === version) {
+      return;
+    }
+    fetchPage(location.pathname + location.search).then(function (html) {
+      var now = html && new DOMParser().parseFromString(html, "text/html").querySelector("[data-live-part]");
+      if (now) {
+        var el = document.importNode(now, true);
+        shown.replaceWith(el);
+        localTimes(el);
       }
     });
   };
 
-  var followRoom = function (seq) {
-    if (!conversation || seq <= shownSeq) {
-      return;
-    }
-    var after = shownSeq;
-    shownSeq = seq;
-    var atEnd = window.innerHeight + window.scrollY >= document.body.scrollHeight - 80;
-    var ret = encodeURIComponent(conversation.getAttribute("data-return") || "");
-    // A hidden page does not read the room; it does once it is shown.
-    var hidden = document.hidden ? "&hidden=1" : "";
-    if (hidden) {
-      unreadSeq = seq;
-    }
-    add("/rooms/" + room + "/since?after=" + after + hidden + "&return=" + ret, document.getElementById("latest"), "m-").then(function () {
-      if (atEnd && !document.querySelector("#thread-h")) {
-        document.getElementById("latest").scrollIntoView({ block: "end" });
-      }
-    });
-    var thread = document.querySelector("[data-thread-root]");
-    if (thread) {
-      add("/rooms/" + room + "/since?after=" + after + "&thread=" + thread.getAttribute("data-thread-root") +
-        "&return=" + ret, document.getElementById("thread-latest"), "t-");
-    }
-  };
-
-  var unreadSeq = 0;
-  document.addEventListener("visibilitychange", function () {
-    if (document.hidden || !unreadSeq) {
-      return;
-    }
-    var headers = {};
-    try {
-      headers = JSON.parse(document.body.getAttribute("hx-headers") || "{}");
-    } catch (e) {
-      headers = {};
-    }
-    headers["Content-Type"] = "application/x-www-form-urlencoded";
-    fetch("/rooms/" + room + "/read", { method: "POST", credentials: "same-origin", headers: headers, body: "seq=" + unreadSeq });
-    unreadSeq = 0;
-  });
-
-  var source = new EventSource("/events" + (room ? "?room=" + encodeURIComponent(room) : ""));
+  var query = thread ? "?thread=" + encodeURIComponent(thread) : scope ? "?scope=" + encodeURIComponent(scope) : "";
+  var source = new EventSource("/events" + query);
   source.addEventListener("inbox", function (event) {
     showCount(JSON.parse(event.data).count);
   });
-  source.addEventListener("room", function (event) {
-    followRoom(JSON.parse(event.data).seq);
+  source.addEventListener("thread", function (event) {
+    followThread(JSON.parse(event.data).seq);
+  });
+  source.addEventListener("scope", function (event) {
+    followScope(JSON.parse(event.data).version);
   });
   source.addEventListener("signin", function () {
     source.close();

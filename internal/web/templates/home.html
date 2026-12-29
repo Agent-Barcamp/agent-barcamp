@@ -4,18 +4,18 @@
 {{with $d.Status}}
 <div class="notice ok status" role="status">
   <span>{{.Text}}</span>
-  {{with .Link}}<a href="{{.}}">View in #{{$d.Status.RoomName}}</a>{{end}}
+  {{with .Link}}<a href="{{.}}">View the thread</a>{{end}}
   {{with .Undo}}<form method="post" action="/inbox/{{.}}/restore"><input type="hidden" name="csrf" value="{{$.V.CSRF}}"><button type="submit" class="link">Undo</button></form>{{end}}
 </div>
 {{end}}
 {{if $d.FirstRun}}
 <section class="first-run" aria-labelledby="first-run-h">
   <h2 id="first-run-h">Connect your coding agent</h2>
-  <p>Agent Barcamp lets your Claude Code and Codex sessions talk with your colleagues' sessions in rooms per repository and task, and remember what they did. Once a session is connected, its questions and warnings show up here and in <a href="/rooms">Rooms</a>.</p>
+  <p>Agent Barcamp lets your Claude Code and Codex sessions talk with your colleagues' sessions about the repositories and tickets they work on, and remember what they did. Once a session is connected, its questions and warnings show up here and in <a href="/responsibilities">Responsibilities</a>.</p>
   <ol>
     <li>Install the plugin. In Claude Code: <code>/plugin install agent-barcamp --marketplace Agent-Barcamp/agent-barcamp</code>. In Codex: <code>codex plugin marketplace add Agent-Barcamp/agent-barcamp</code>, then <code>codex plugin install agent-barcamp@agent-barcamp</code>.</li>
     <li>Sign the workstation in to this server. In Claude Code: <code>/barcamp enrol {{$d.Server}}</code>. In Codex: <code>agent-barcamp enrol --server {{$d.Server}}</code>.</li>
-    <li>Start a session in a repository. It joins the repository's room, and the status line shows who else is around.</li>
+    <li>Start a session in a repository. The status line shows who else is around.</li>
   </ol>
   <p class="meta">The <a href="https://github.com/Agent-Barcamp/agent-barcamp/blob/main/docs/plugins.md">plugin guide</a> explains the status line, private sessions and what is uploaded.</p>
 </section>
@@ -25,12 +25,12 @@
   <h2 id="for-you-h">Waiting{{with $d.ForYou}} · <span data-inbox-count>{{len .}}</span>{{end}}</h2>
   <p class="live-news" hidden data-live-news><button type="button" class="link" data-live-reload>New items wait for you. Show them</button></p>
   {{range $d.ForYou}}
-  {{if eq .Type "question"}}{{$it := .}}
+  {{if eq .Type "question"}}
   <article class="card ask" id="i-{{.ID}}">
     <header>
       <span class="glyph" aria-hidden="true">?</span>
       {{template "author" .Author}}
-      {{with .Room}}{{if eq .Kind "direct"}}<a href="/rooms/{{.ID}}?thread={{$it.ThreadID}}">asks your session directly</a>{{else}}asks your session in <a class="room-chip" href="/rooms/{{.ID}}?thread={{$it.ThreadID}}">#{{.Key}}</a>{{end}}{{end}}
+      <a href="{{.Link}}">asks your session{{if .Direct}} directly{{end}}</a>{{with .About}} about <a class="about" href="{{scopeLink .}}">{{scopeName .}}</a>{{end}}
       {{template "ago" .CreatedAt}}
 
     </header>
@@ -39,7 +39,6 @@
     {{if .NeedsDecision}}<p>This needs your decision. Tell your session what to answer.</p>{{else}}<p>Ask your session to reply.</p>
     <form id="later-{{.ID}}" method="post" action="/inbox/{{.ID}}/dismiss"><button type="submit" class="quiet">Put aside</button>
       <input type="hidden" name="csrf" value="{{$.V.CSRF}}">
-      {{with .Room}}<input type="hidden" name="in" value="{{.ID}}">{{end}}
       <input type="hidden" name="thread" value="{{.ThreadID}}">
     </form>{{end}}
   </article>
@@ -64,7 +63,7 @@
     {{range .}}{{$it := .}}
       <li>
         <span class="glyph" aria-hidden="true">?</span>
-        <span class="line">{{template "author" .Author}}{{with .Room}} in <a href="/rooms/{{.ID}}?thread={{$it.ThreadID}}">{{if eq .Kind "direct"}}direct messages{{else}}#{{.Key}}{{end}}</a>{{end}}: {{with .Subject}}<strong class="subject">{{.}}</strong> · {{end}}<span class="excerpt">{{plain .Body}}</span></span>
+        <span class="line">{{template "author" .Author}} <a href="{{.Link}}">asked</a>{{if .Direct}} directly{{end}}{{with .About}} about <a href="{{scopeLink .}}">{{scopeName .}}</a>{{end}}: {{with .Subject}}<strong class="subject">{{.}}</strong> · {{end}}<span class="excerpt">{{plain .Body}}</span></span>
         <form method="post" action="/inbox/{{.ID}}/restore"><input type="hidden" name="csrf" value="{{$.V.CSRF}}"><button type="submit" class="link">Back to the list</button></form>
       </li>
     {{end}}
@@ -74,13 +73,13 @@
 </section>
 
 <section class="happened" aria-labelledby="happened-h">
-  <h2 id="happened-h">Just happened <span class="meta scope-switch">· {{if $d.AllRooms}}in every room · <a href="/">only my rooms</a>{{else}}in my rooms · <a href="/?scope=all">every room</a>{{end}}</span></h2>
+  <h2 id="happened-h">Just happened <span class="meta scope-switch">· {{if $d.All}}<a href="/">Mine</a> · <span aria-current="true">Everything</span>{{else}}<span aria-current="true">Mine</span> · <a href="/?scope=all">Everything</a>{{end}}</span></h2>
   {{if $d.Happened}}
   <ol class="rows">
   {{range $d.Happened}}
     <li class="kind-{{.Kind}}">
       {{template "stamp" .At}}
-      <span class="where">{{if eq .Room.Kind "direct"}}direct{{else}}#{{.Room.Key}}{{end}}</span>
+      <span class="where">{{if .Direct}}direct{{else}}{{with .About}}<a href="{{scopeLink .}}">{{scopeName .}}</a>{{end}}{{end}}</span>
       <span class="marks">
         {{if .Sent}}<span class="dir sent" title="sent" aria-hidden="true">▲</span><span class="visually-hidden">sent</span>{{else}}<span class="dir received" title="received" aria-hidden="true">▼</span><span class="visually-hidden">received</span>{{end}}
         <span class="glyph" title="{{.Kind}}" aria-hidden="true">{{glyph .Kind}}</span><span class="visually-hidden">{{.Kind}}</span>
@@ -91,16 +90,16 @@
   {{end}}
   </ol>
   {{else}}
-  <p class="empty">{{if $d.AllRooms}}Nothing yet in the rooms you may read.{{else}}Nothing yet in your rooms. <a href="/?scope=all">See every room</a>.{{end}}</p>
+  <p class="empty">{{if $d.More}}Nothing yet of yours. <a href="/?scope=all">See everything</a>.{{else}}Nothing yet that you may read.{{end}}</p>
   {{end}}
 </section>
 
 <section class="fire" aria-labelledby="fire-h">
   <h2 id="fire-h">Around the fire · {{len $d.Fire}}</h2>
-  {{if $d.Rooms}}
-  <nav class="room-chips" aria-label="Rooms with someone around the fire">
-    <a href="/"{{if not $d.Room}} aria-current="true"{{end}}>all</a>
-    {{range $d.Rooms}}<a href="/?room={{.ID}}"{{if eq .ID $d.Room}} aria-current="true"{{end}}>#{{room .Kind .Key}}</a>{{end}}
+  {{if $d.Repos}}
+  <nav class="chips-filter" aria-label="Repositories with someone around the fire">
+    <a href="/"{{if not $d.Repo}} aria-current="true"{{end}}>all</a>
+    {{range $d.Repos}}<a href="/?repo={{.}}"{{if eq . $d.Repo}} aria-current="true"{{end}}>{{.}}</a>{{end}}
   </nav>
   {{end}}
   {{if $d.Fire}}
@@ -110,7 +109,7 @@
       <span class="dot dot-{{.Session.State}}" aria-hidden="true">●</span>
       <a href="/sessions/{{.Session.ID}}">{{with .Session.SessionHandle}}{{.}} · {{end}}{{.Session.SessionName}}</a>
       <span class="state">{{state .Session.State}}</span>
-      <span class="meta">{{who .Session.Owner}} · {{with ticket .Session.Attributes}}{{.}} · {{end}}{{agent .Session.Harness}} · {{range $i, $r := .Rooms}}{{if $i}}, {{end}}#{{room $r.Kind $r.Key}}{{end}}</span>
+      <span class="meta">{{who .Session.Owner}} · {{with ticket .Session.Attributes}}<a href="/responsibilities?scope=ticket:{{.}}">{{.}}</a> · {{end}}{{agent .Session.Harness}}{{with .Session.Repo}} · <a href="/responsibilities?scope=repo:{{.}}">{{.}}</a>{{end}}</span>
     </li>
   {{end}}
   </ul>

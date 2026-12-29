@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -80,7 +81,7 @@ func (s *stream) next(event string) map[string]any {
 	}
 }
 
-// A page follows what waits for the viewer and its room's messages
+// A page follows what waits for the viewer and its thread's replies
 // without a reload: a stream says what changed, the page fetches the new
 // messages as HTML.
 func TestLiveUpdates(t *testing.T) {
@@ -90,25 +91,25 @@ func TestLiveUpdates(t *testing.T) {
 	first := a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, RoomID: room.ID, Kind: api.KindNote, Body: "first"})
 	alice := a.login("alice", "acme-devs")
 
-	_, body, _ := alice.get("/rooms/" + room.ID)
-	for _, want := range []string{`data-live-room="` + room.ID + `"`, fmt.Sprintf(`data-newest-seq="%d"`, first.Seq)} {
+	_, body, _ := alice.get("/messages/" + first.ID)
+	for _, want := range []string{`data-live-thread="` + first.ID + `"`, fmt.Sprintf(`data-newest-seq="%d"`, first.Seq)} {
 		if !strings.Contains(body, want) {
-			t.Errorf("room page lacks %s", want)
+			t.Errorf("thread page lacks %s", want)
 		}
 	}
-	s := alice.stream("/events?room=" + room.ID)
+	s := alice.stream("/events?thread=" + first.ID)
 	if n := s.next("inbox")["count"]; n != 0.0 {
 		t.Fatalf("first inbox count %v", n)
 	}
-	if seq := s.next("room")["seq"]; seq != float64(first.Seq) {
-		t.Fatalf("first room seq %v, want %d", seq, first.Seq)
+	if seq := s.next("thread")["seq"]; seq != float64(first.Seq) {
+		t.Fatalf("first thread seq %v, want %d", seq, first.Seq)
 	}
 
-	warning := a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, RoomID: room.ID, Kind: api.KindWarning, Body: "LIVE breaking change"})
-	if seq := s.next("room")["seq"]; seq != float64(warning.Seq) {
-		t.Fatalf("room seq after a post %v, want %d", seq, warning.Seq)
+	warning := a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, RoomID: room.ID, ThreadID: first.ID, Kind: api.KindWarning, Body: "LIVE breaking change"})
+	if seq := s.next("thread")["seq"]; seq != float64(warning.Seq) {
+		t.Fatalf("thread seq after a reply %v, want %d", seq, warning.Seq)
 	}
-	status, frag, _ := alice.get(fmt.Sprintf("/rooms/%s/since?after=%d", room.ID, first.Seq), "HX-Request", "true")
+	status, frag, _ := alice.get(fmt.Sprintf("/messages/%s/since?after=%d", first.ID, first.Seq), "HX-Request", "true")
 	if status != http.StatusOK || strings.Contains(frag, "<html") || !strings.Contains(frag, "LIVE breaking change") ||
 		!strings.Contains(frag, `id="m-`+warning.ID+`"`) || strings.Contains(frag, ">first<") {
 		t.Fatalf("new messages: %d %s", status, frag)
@@ -161,68 +162,58 @@ func rewrite(next http.Handler, edit func(r *http.Request, v any) any) http.Hand
 	}
 }
 
-// The room list puts the rooms the viewer works in first and counts
-// unread messages only there; a filter finds a room among many. The
-// server answers every room by default, so the page asks for the
-// viewer's rooms by name.
-func TestRoomsGroupedByJoined(t *testing.T) {
+// A scope's page says when its messages change: a new one, or a reply to
+// one of them. It tells nothing to who may not read the scope.
+func TestScopeLiveUpdates(t *testing.T) {
 	a := newApp(t, options{})
-	_, mine := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
-	_, other := a.register(bobDev, "b1", "acme/web", "Web")
-	a.postAs(bobDev, api.PostMessageRequest{RoomID: mine.ID, Kind: api.KindNote, Body: "one"})
-	a.postAs(bobDev, api.PostMessageRequest{RoomID: other.ID, Kind: api.KindNote, Body: "two"})
+	_, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
+	bSess, _ := a.register(bobDev, "b1", "acme/api", "Metrics")
 	alice := a.login("alice", "acme-devs")
-	_, body, _ := alice.get("/rooms")
-	yours, others := section(t, body, "mine-h"), section(t, body, "others-h")
-	if !strings.Contains(yours, "/rooms/"+mine.ID) || strings.Contains(yours, "/rooms/"+other.ID) || !strings.Contains(yours, `class="unread"`) {
-		t.Errorf("your rooms: %s", yours)
+	sc := api.Scope{Kind: api.ScopeRepo, Repo: "acme/api"}
+	version := func() string {
+		t.Helper()
+		_, body, _ := alice.get("/responsibilities?scope=repo:acme/api")
+		if !strings.Contains(body, `data-live-scope="repo:acme/api"`) {
+			t.Fatalf("scope page follows nothing: %s", body)
+		}
+		m := regexp.MustCompile(`data-live-part data-version="([0-9a-f]+)"`).FindStringSubmatch(body)
+		if m == nil {
+			t.Fatalf("no version: %s", body)
+		}
+		return m[1]
 	}
-	if !strings.Contains(others, "/rooms/"+other.ID) || strings.Contains(others, `class="unread"`) {
-		t.Errorf("other rooms: %s", others)
+	before := version()
+	s := alice.stream("/events?scope=repo%3Aacme%2Fapi")
+	if v := s.next("scope")["version"]; v != before {
+		t.Fatalf("first version %v, page has %s", v, before)
 	}
-	if !strings.Contains(body, `data-room-filter`) {
-		t.Error("no room filter")
+	m := a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, RoomID: room.ID, Kind: api.KindQuestion, Body: "LIVE on the repository", Scope: &sc})
+	posted := s.next("scope")["version"]
+	if posted == before || posted != version() {
+		t.Fatalf("version after a post %v, page has %s", posted, version())
 	}
-	_, body, _ = alice.get("/rooms?q=web")
-	if strings.Contains(body, "/rooms/"+mine.ID+"#") || !strings.Contains(body, "/rooms/"+other.ID) {
-		t.Errorf("filtered room list: %s", body)
+	a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, RoomID: room.ID, ThreadID: m.ID, Kind: api.KindNote, Body: "more"})
+	if v := s.next("scope")["version"]; v == posted {
+		t.Fatalf("a reply changes nothing")
 	}
-	// Around the fire on Now still shows every room with someone there.
-	_, body, _ = alice.get("/")
-	if !strings.Contains(section(t, body, "fire-h"), `href="/?room=`+other.ID+`"`) {
-		t.Errorf("Now's fire misses other rooms: %s", section(t, body, "fire-h"))
+	_, body, _ := alice.get("/responsibilities?scope=repo:acme/api")
+	if !strings.Contains(body, "LIVE on the repository") || !strings.Contains(body, "1 reply") {
+		t.Errorf("scope page: %s", body)
 	}
 
-	// A server before room scopes answers every room to both and marks
-	// none joined: the list stays one list with every unread count.
-	b := newApp(t, options{api: func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == "GET" && r.URL.Path == "/api/v1/rooms" {
-				q := r.URL.Query()
-				q.Set("scope", "all")
-				r.URL.RawQuery = q.Encode()
-				rewrite(next, func(_ *http.Request, v any) any {
-					for _, room := range v.([]any) {
-						delete(room.(map[string]any), "joined")
-					}
-					return v
-				})(w, r)
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
-	}})
-	_, r1 := b.register(aliceDev, "a1", "acme/api", "Rate limiter")
-	_, r2 := b.register(bobDev, "b1", "acme/web", "Web")
-	b.postAs(bobDev, api.PostMessageRequest{RoomID: r2.ID, Kind: api.KindNote, Body: "two"})
-	_, body, _ = b.login("alice", "acme-devs").get("/rooms")
-	if strings.Contains(body, "Your rooms") || !strings.Contains(body, "/rooms/"+r1.ID) || !strings.Contains(body, `class="unread"`) {
-		t.Errorf("ungrouped room list: %s", body)
+	frank := a.login("frank", "newbies").stream("/events?scope=repo%3Aacme%2Fapi")
+	seen := frank.next("scope")["version"]
+	a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, RoomID: room.ID, Kind: api.KindQuestion, Body: "unseen", Scope: &sc})
+	s.next("scope")
+	select {
+	case ev := <-frank.events:
+		t.Errorf("a stranger hears of it: %v after %v", ev, seen)
+	case <-time.After(2 * time.Second):
 	}
 }
 
 // "Put aside" says what it did, can be undone and leads to the question's
-// room; put-aside questions can be taken back. Answering says where the
+// thread; put-aside questions can be taken back. Answering says where the
 // answer went.
 func TestLaterCanBeUndone(t *testing.T) {
 	var restored []string
@@ -247,17 +238,17 @@ func TestLaterCanBeUndone(t *testing.T) {
 	alice := a.login("alice", "acme-devs")
 	_, body, _ := alice.get("/")
 	forYou := section(t, body, "for-you-h")
-	if !strings.Contains(forYou, `name="in" value="`+room.ID+`"`) || strings.Contains(forYou, `name="then" value="answered"`) {
+	if !strings.Contains(forYou, `name="thread" value="`+q.ID+`"`) || strings.Contains(forYou, `name="then" value="answered"`) {
 		t.Fatalf("For you forms: %s", forYou)
 	}
 	token := alice.csrf()
-	s, loc, _ := alice.post("/inbox/"+q.ID+"/dismiss", url.Values{"csrf": {token}, "in": {room.ID}, "thread": {q.ID}})
+	s, loc, _ := alice.post("/inbox/"+q.ID+"/dismiss", url.Values{"csrf": {token}, "thread": {q.ID}})
 	if s != http.StatusSeeOther || !strings.HasPrefix(loc, "/?") || !strings.Contains(loc, "aside="+q.ID) {
 		t.Fatalf("later: %d %s", s, loc)
 	}
 	_, body, _ = alice.get(loc)
 	for _, want := range []string{`role="status"`, "Put aside", `action="/inbox/` + q.ID + `/restore"`, ">Undo<",
-		`href="/rooms/` + room.ID + `?thread=` + q.ID + `"`, "View in #acme/api"} {
+		`href="/messages/` + q.ID + `">View the thread</a>`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("after later, Now lacks %q", want)
 		}
