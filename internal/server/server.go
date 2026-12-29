@@ -257,12 +257,19 @@ func (s *Server) identify(r *http.Request) (auth.Identity, error) {
 }
 
 // identityOf is the identity of a workstation, with its groups only while
-// they are fresh.
+// they are fresh, and for an in-cluster agent's with its service as it is
+// configured now.
 func (s *Server) identityOf(ws store.Workstation) auth.Identity {
-	return auth.Identity{
+	id := auth.Identity{
 		Person: ws.Person, DisplayName: ws.DisplayName, WorkstationID: ws.ID,
 		Groups: s.cfg.Freshness().Groups(ws.Groups, ws.GroupsRefreshedAt, time.Now()),
 	}
+	if name, ok := strings.CutPrefix(ws.Name, store.ServiceWorkstationPrefix); ok && strings.HasPrefix(ws.Person, auth.TeamPrefix) {
+		// a service no longer configured is the empty one, which reads nothing
+		svc, _ := s.ServiceAccounts.Service(name)
+		id.Service = &svc
+	}
+	return id
 }
 
 func (s *Server) isAdmin(id auth.Identity) bool    { return id.Subject().InGroup(s.cfg.AdminsGroup) }

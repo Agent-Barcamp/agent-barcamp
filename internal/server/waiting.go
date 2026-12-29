@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"time"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/store"
@@ -65,15 +64,11 @@ func (s *Server) handOutWaiting(ctx context.Context, sessionID string, scopes []
 // session, or nil when it went to none.
 func (s *Server) handOut(ctx context.Context, sender *reader, q store.RoomMessage, prefer string) (*api.ReachedSession, error) {
 	p := s.scopeReader(sender, q.Room, q.Kind, q.Author.SessionID, *q.Scope)
-	members, err := s.Store.Members(ctx, q.Room.ID, time.Time{})
-	if err != nil {
-		return nil, err
-	}
 	list, err := s.Store.ScopedResponsibilities(ctx, []api.Scope{*q.Scope})
 	if err != nil {
 		return nil, err
 	}
-	out, err := p.resolve(list, members)
+	out, err := p.resolve(list)
 	if err != nil || len(out) == 0 {
 		return nil, err
 	}

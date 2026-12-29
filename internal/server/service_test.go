@@ -27,13 +27,18 @@ func (f fakeReviewer) Review(_ context.Context, token string) (auth.Identity, er
 	return auth.Identity{Person: auth.TeamPrefix + svc.Team, DisplayName: svc.Name, Service: &svc}, nil
 }
 
+func (f fakeReviewer) Service(name string) (auth.Service, bool) {
+	svc, ok := f[name]
+	return svc, ok
+}
+
 func serviceCluster(t *testing.T) *replica {
 	t.Helper()
 	r := newCluster(t, 1, nil)[0]
 	r.srv.ServiceAccounts = fakeReviewer{
 		"helper": {Name: "helper", Team: "platform",
-			Rooms: []auth.RoomRef{{Kind: api.RoomRepo, Key: "acme/api"}, {Kind: api.RoomGeneral}, {Kind: api.RoomTask, Key: "PROJ-7"}}},
-		"other": {Name: "other", Team: "platform", Rooms: []auth.RoomRef{{Kind: api.RoomRepo, Key: "acme/api"}}},
+			Repositories: []string{"acme/api"}, Tickets: []string{"PROJ-7"}},
+		"other": {Name: "other", Team: "platform", Repositories: []string{"acme/api"}},
 	}
 	return r
 }
@@ -44,6 +49,15 @@ func (c *client) registerA2A(name string) api.RegisterSessionResponse {
 	c.must(http.StatusOK, "POST", "/api/v1/sessions", api.RegisterSessionRequest{Harness: api.HarnessA2A, HarnessSessionID: name,
 		Attributes: []api.Attribute{}}, &res)
 	return res
+}
+
+// registerBare registers a service's session that joins nothing.
+func (c *client) registerBare(name string) api.Session {
+	c.t.Helper()
+	var res api.RegisterSessionResponse
+	c.must(http.StatusOK, "POST", "/api/v1/sessions", api.RegisterSessionRequest{Harness: api.HarnessA2A, HarnessSessionID: name,
+		Attributes: []api.Attribute{}}, &res)
+	return res.Session
 }
 
 func TestServiceUnknown(t *testing.T) {
@@ -78,7 +92,7 @@ func TestServiceReadsOnlyConfiguredRooms(t *testing.T) {
 			t.Errorf("post about %s: %d, want %d", c.scope.Ref(""), got, c.want)
 		}
 	}
-	svc.must(http.StatusOK, "GET", "/api/v1/messages/"+generalRoomNote(t, r), nil, nil)
+	svc.must(http.StatusNotFound, "GET", "/api/v1/messages/"+generalRoomNote(t, r), nil, nil)
 
 	// a person's message the service may not read stays closed to it
 	alice := r.client(t, "dev:alice:acme-devs")
@@ -145,11 +159,11 @@ func TestEnrolRefusesTeamSubjects(t *testing.T) {
 // members of a service's team own what its agents uploaded.
 func TestServiceTranscripts(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	acme := []auth.RoomRef{{Kind: api.RoomRepo, Key: "acme/api"}}
+	acme := []string{"acme/api"}
 	r.srv.ServiceAccounts = fakeReviewer{
-		"reader": {Name: "reader", Team: "search", Rooms: acme, ReadTranscripts: true},
-		"noread": {Name: "noread", Team: "search", Rooms: acme},
-		"bot":    {Name: "bot", Team: "platform", Rooms: acme},
+		"reader": {Name: "reader", Team: "search", Repositories: acme, ReadTranscripts: true},
+		"noread": {Name: "noread", Team: "search", Repositories: acme},
+		"bot":    {Name: "bot", Team: "platform", Repositories: acme},
 	}
 	alice := r.client(t, "dev:alice:acme-devs").enrol("laptop")
 	inAcme := alice.register("h1", "acme/api", "main").Session
@@ -208,11 +222,11 @@ func TestServiceTranscripts(t *testing.T) {
 // their output, while a service without it reads whole turns.
 func TestServiceProseOnly(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	acme := []auth.RoomRef{{Kind: api.RoomRepo, Key: "acme/api"}}
+	acme := []string{"acme/api"}
 	r.srv.ServiceAccounts = fakeReviewer{
-		"prose":  {Name: "prose", Team: "search", Rooms: acme, ReadTranscripts: true, ProseOnly: true},
-		"whole":  {Name: "whole", Team: "search", Rooms: acme, ReadTranscripts: true},
-		"noread": {Name: "noread", Team: "search", Rooms: acme, ProseOnly: true},
+		"prose":  {Name: "prose", Team: "search", Repositories: acme, ReadTranscripts: true, ProseOnly: true},
+		"whole":  {Name: "whole", Team: "search", Repositories: acme, ReadTranscripts: true},
+		"noread": {Name: "noread", Team: "search", Repositories: acme, ProseOnly: true},
 	}
 	alice := r.client(t, "dev:alice:acme-devs").enrol("laptop")
 	sess := alice.register("h1", "acme/api", "main").Session
@@ -269,5 +283,72 @@ func TestServiceProseOnly(t *testing.T) {
 	r.client(t, "svc.whole.token").must(http.StatusOK, "GET", turnsPath(sess.ID), nil, fresh(&turns))
 	if len(turns) != 2 || len(turns[0].Entries) != 4 || len(turns[1].Entries) != 1 {
 		t.Errorf("whole turns %+v", turns)
+	}
+}
+
+// TestServiceReachedByScope checks that a service's session, which joins
+// nothing, is reached by a scope and a mention exactly where its service may
+// read, and no longer once the service is not configured.
+func TestServiceReachedByScope(t *testing.T) {
+	r := serviceCluster(t)
+	services := r.srv.ServiceAccounts.(fakeReviewer)
+	svc := r.client(t, "svc.helper.token")
+	bot := svc.registerBare("bot")
+	repo := func(name string) api.Scope { return api.Scope{Kind: api.ScopeRepo, Repo: name} }
+	ticket := func(key string) api.Scope { return api.Scope{Kind: api.ScopeTicket, Key: key} }
+	svc.must(http.StatusOK, "POST", "/api/v1/sessions/"+bot.ID+"/responsibilities",
+		api.DeclareRequest{Kind: api.WorkingOn, Scopes: []api.Scope{repo("acme/api"), ticket("PROJ-7")}}, nil)
+
+	alice := r.client(t, "dev:alice:acme-devs").enrol("laptop")
+	asker := alice.register("a1", "acme/api", "main").Session
+	ask := func(sc api.Scope, mentions ...string) (int, api.PostMessageResponse) {
+		var res api.PostMessageResponse
+		status := alice.do("POST", "/api/v1/messages", api.PostMessageRequest{SessionID: asker.ID, Kind: api.KindQuestion,
+			Body: "who knows?", Scope: &sc, Mentions: mentions}, &res)
+		return status, res
+	}
+	reached := func(res api.PostMessageResponse) bool {
+		return res.Reach != nil && slices.ContainsFunc(res.Reach.Sessions, func(x api.ReachedSession) bool {
+			return x.Principal.SessionID == bot.ID
+		})
+	}
+
+	for _, sc := range []api.Scope{repo("acme/api"), ticket("PROJ-7")} {
+		if status, res := ask(sc); status != http.StatusOK || !reached(res) {
+			t.Errorf("scope %+v: %d %+v, want the service reached", sc, status, res.Reach)
+		}
+	}
+	for _, sc := range []api.Scope{repo("acme/web"), ticket("PROJ-8")} {
+		if status, res := ask(sc); status != http.StatusOK || reached(res) {
+			t.Errorf("scope %+v: %d %+v, want the service not reached", sc, status, res.Reach)
+		}
+	}
+	// by a mention only where it may read
+	if status, _ := ask(repo("acme/api"), bot.ID); status != http.StatusOK {
+		t.Errorf("mention in acme/api: %d", status)
+	}
+	if status, _ := ask(repo("acme/web"), bot.ID); status != http.StatusNotFound {
+		t.Errorf("mention in acme/web: %d, want 404", status)
+	}
+
+	// sharing a team does not put a service into another's conversation
+	other := r.client(t, "svc.other.token").registerBare("other")
+	olga := r.client(t, "dev:olga:ops").enrol("laptop")
+	op := olga.register("o1", "acme/api", "main").Session
+	first := olga.post(api.PostMessageRequest{SessionID: op.ID, Kind: api.KindQuestion, Body: "between us", ToSessionID: bot.ID})
+	if status := olga.do("POST", "/api/v1/messages", api.PostMessageRequest{SessionID: op.ID, Kind: api.KindNote,
+		Body: "and you", ThreadID: first.ID, Mentions: []string{other.ID}}, nil); status != http.StatusNotFound {
+		t.Errorf("mention of an outsider in a direct conversation: %d, want 404", status)
+	}
+	olga.post(api.PostMessageRequest{SessionID: op.ID, Kind: api.KindNote, Body: "you again", ThreadID: first.ID,
+		Mentions: []string{bot.ID}})
+
+	// a service that is no longer configured reads nothing
+	delete(services, "helper")
+	if status, res := ask(repo("acme/api")); status != http.StatusOK || reached(res) {
+		t.Errorf("removed service: %d %+v, want it not reached", status, res.Reach)
+	}
+	if status, _ := ask(repo("acme/api"), bot.ID); status != http.StatusNotFound {
+		t.Errorf("mention of a removed service: %d, want 404", status)
 	}
 }

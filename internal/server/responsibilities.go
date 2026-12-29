@@ -162,7 +162,7 @@ func (rd *reader) ticket(key, linked string) (bool, error) {
 		return true, nil
 	}
 	if svc := rd.id.Service; svc != nil {
-		return svc.Allows(api.RoomTask, key), nil
+		return svc.ReadsTicket(key), nil
 	}
 	if ok, err := rd.repo(linked); ok || err != nil {
 		return ok, err
@@ -972,12 +972,12 @@ func (s *Server) scopeReader(sender *reader, room store.Room, kind api.MessageKi
 		seen: map[string]bool{}, may: map[string]bool{}}
 }
 
-// mayRead reports whether a session's person may read the room. An
-// in-cluster agent's service is only known while it calls, so its sessions
-// read the rooms they joined.
-func (p *scopeReader) mayRead(sess store.Session, members []store.Session) (bool, error) {
-	if strings.HasPrefix(sess.Owner.Person, "team:") {
-		return slices.ContainsFunc(members, func(m store.Session) bool { return m.ID == sess.ID }), nil
+// mayRead reports whether a session's person may read the room.
+func (p *scopeReader) mayRead(sess store.Session) (bool, error) {
+	// the sessions of a team's agents are not one another: one is in a direct
+	// conversation only if it is a side of it
+	if p.room.Kind == api.RoomDirect && strings.HasPrefix(sess.Owner.Person, auth.TeamPrefix) {
+		return inConversation(p.room, sess.ID), nil
 	}
 	if ok, cached := p.may[sess.WorkstationID]; cached {
 		return ok, nil
@@ -1009,7 +1009,7 @@ func (p *scopeReader) sees(r store.Responsibility) (bool, error) {
 // those at it now or in the last hour; a note reaches nobody. A question
 // about a whole repository wakes only who claims it as a whole, or else who
 // declared to work on it.
-func (p *scopeReader) resolve(list []store.Responsibility, members []store.Session) ([]api.Delivery, error) {
+func (p *scopeReader) resolve(list []store.Responsibility) ([]api.Delivery, error) {
 	p.reach = api.ScopeReach{Pinned: p.reach.Pinned}
 	if p.kind == api.KindNote {
 		return nil, nil
@@ -1031,7 +1031,7 @@ func (p *scopeReader) resolve(list []store.Responsibility, members []store.Sessi
 		}
 		ok, err := p.sees(r)
 		if err == nil && ok {
-			ok, err = p.mayRead(r.Session, members)
+			ok, err = p.mayRead(r.Session)
 		}
 		if err != nil {
 			return nil, err
@@ -1130,12 +1130,9 @@ func (s *Server) addressScope(w http.ResponseWriter, r *http.Request, rd *reader
 		p.reach.Pinned = post.Pin
 	}
 	// ask the providers before the transaction holds the room
-	members, err := s.Store.Members(ctx, room.ID, time.Time{})
+	list, err := s.Store.ScopedResponsibilities(ctx, []api.Scope{sc})
 	if err == nil {
-		var list []store.Responsibility
-		if list, err = s.Store.ScopedResponsibilities(ctx, []api.Scope{sc}); err == nil {
-			_, err = p.resolve(list, members)
-		}
+		_, err = p.resolve(list)
 	}
 	if err != nil {
 		s.fail(w, r, err)

@@ -136,8 +136,14 @@ func TestTokenReviewMapsServiceAccount(t *testing.T) {
 	if id.Service.Name != "cluster-agents" || !id.Service.ReadTranscripts {
 		t.Errorf("service %+v", id.Service)
 	}
-	if !id.Service.Allows(api.RoomRepo, "acme/api") || id.Service.Allows(api.RoomRepo, "acme/web") {
-		t.Error("room permissions do not follow the configuration")
+	if !id.Service.ReadsRepository("acme/api") || id.Service.ReadsRepository("acme/web") || id.Service.ReadsTicket("acme/api") {
+		t.Error("permissions do not follow the configuration")
+	}
+	if svc, ok := r.Service("cluster-agents"); !ok || !svc.ReadsRepository("acme/api") {
+		t.Errorf("service by name %+v, %v", svc, ok)
+	}
+	if _, ok := r.Service("stranger"); ok {
+		t.Error("found a service that is not configured")
 	}
 	if got := f.lastAuth.Load(); got != "Bearer server-token" {
 		t.Errorf("review sent with %q, want the server's own token", got)
@@ -243,13 +249,29 @@ func TestLoadServices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(services) != 1 || services[0].Name != "cluster-agents" || len(services[0].Rooms) != 3 {
+	if len(services) != 1 || services[0].Name != "cluster-agents" || services[0].Rooms != nil ||
+		!slices.Equal(services[0].Repositories, []string{"acme/api"}) || !slices.Equal(services[0].Tickets, []string{"PROJ-1"}) {
 		t.Fatalf("services %+v", services)
+	}
+	// both spellings are merged without duplicates
+	data = `{"services": [{"namespace": "a", "serviceAccount": "b", "name": "c", "team": "t",
+		"repositories": ["acme/web", "acme/api"], "tickets": ["PROJ-1"],
+		"rooms": [{"kind": "repo", "key": "acme/api"}, {"kind": "task", "key": "PROJ-2"}]}]}`
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if services, err = LoadServices(path); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(services[0].Repositories, []string{"acme/web", "acme/api"}) ||
+		!slices.Equal(services[0].Tickets, []string{"PROJ-1", "PROJ-2"}) {
+		t.Fatalf("merged %+v", services)
 	}
 	for name, bad := range map[string]string{
 		"missing team":      `{"services": [{"namespace": "a", "serviceAccount": "b", "name": "c"}]}`,
 		"direct room":       `{"services": [{"namespace": "a", "serviceAccount": "b", "name": "c", "team": "t", "rooms": [{"kind": "direct", "key": "x"}]}]}`,
 		"repo without key":  `{"services": [{"namespace": "a", "serviceAccount": "b", "name": "c", "team": "t", "rooms": [{"kind": "repo"}]}]}`,
+		"empty ticket":      `{"services": [{"namespace": "a", "serviceAccount": "b", "name": "c", "team": "t", "tickets": [""]}]}`,
 		"duplicate account": `{"services": [{"namespace": "a", "serviceAccount": "b", "name": "c", "team": "t"}, {"namespace": "a", "serviceAccount": "b", "name": "d", "team": "t"}]}`,
 		"duplicate name":    `{"services": [{"namespace": "a", "serviceAccount": "b", "name": "c", "team": "t"}, {"namespace": "a", "serviceAccount": "x", "name": "c", "team": "t"}]}`,
 		"unknown field":     `{"services": [{"namespace": "a", "serviceAccount": "b", "name": "c", "team": "t", "room": []}]}`,

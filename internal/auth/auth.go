@@ -242,6 +242,8 @@ func (n ClaimNames) claims(raw map[string]any) (Claims, error) {
 // connector authenticates this way.
 type ServiceAccountReviewer interface {
 	Review(ctx context.Context, token string) (Identity, error)
+	// Service returns the configured service of a name.
+	Service(name string) (Service, bool)
 }
 
 // NoServiceAccounts refuses every service-account token. It stands in when
@@ -252,3 +254,6 @@ type NoServiceAccounts struct{}
 func (NoServiceAccounts) Review(context.Context, string) (Identity, error) {
 	return Identity{}, fmt.Errorf("%w: in-cluster agents are not configured", ErrUnauthenticated)
 }
+
+// Service implements ServiceAccountReviewer.
+func (NoServiceAccounts) Service(string) (Service, bool) { return Service{}, false }

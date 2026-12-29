@@ -26,17 +26,32 @@ func TestLoadConfig(t *testing.T) {
 		time.Duration(c.HeartbeatInterval) != time.Minute {
 		t.Fatalf("defaults %+v %+v", c, p)
 	}
+	// both spellings are merged without duplicates; the general room of old
+	// files names nothing; a session counts offline past a longer heartbeat
+	writeFile(t, path, `{"server": "http://x", "serverTokenFile": "t", "heartbeatInterval": "5m", "participants": [
+		{"name": "both", "endpoint": "http://a", "repositories": ["acme/api", "acme/web"], "tickets": ["PROJ-7"],
+			"rooms": [{"kind": "repo", "key": "acme/api"}, {"kind": "task", "key": "PROJ-8"}, {"kind": "general"}]},
+		{"name": "general", "endpoint": "http://a", "rooms": [{"kind": "general"}]}]}`)
+	if c, err = LoadConfig(path); err != nil {
+		t.Fatal(err)
+	}
+	p, g := c.Participants[0], c.Participants[1]
+	if !slices.Equal(p.Repositories, []string{"acme/api", "acme/web"}) || !slices.Equal(p.Tickets, []string{"PROJ-7", "PROJ-8"}) ||
+		p.Rooms != nil || len(g.Repositories)+len(g.Tickets) != 0 || time.Duration(c.HeartbeatInterval) != time.Minute {
+		t.Fatalf("folded %+v %+v %+v", c, p, g)
+	}
 	for name, bad := range map[string]string{
-		"no participants": `{"server": "http://x", "serverTokenFile": "t", "participants": []}`,
-		"bad server":      `{"server": "x", "serverTokenFile": "t", "participants": [{"name": "a", "endpoint": "http://a", "rooms": [{"kind": "general"}]}]}`,
-		"no token file":   `{"server": "http://x", "participants": [{"name": "a", "endpoint": "http://a", "rooms": [{"kind": "general"}]}]}`,
-		"no rooms":        `{"server": "http://x", "serverTokenFile": "t", "participants": [{"name": "a", "endpoint": "http://a"}]}`,
-		"direct room":     `{"server": "http://x", "serverTokenFile": "t", "participants": [{"name": "a", "endpoint": "http://a", "rooms": [{"kind": "direct", "key": "x"}]}]}`,
-		"bad trigger":     `{"server": "http://x", "serverTokenFile": "t", "participants": [{"name": "a", "endpoint": "http://a", "rooms": [{"kind": "general"}], "triggers": ["all"]}]}`,
-		"bad protocol":    `{"server": "http://x", "serverTokenFile": "t", "participants": [{"name": "a", "endpoint": "http://a", "rooms": [{"kind": "general"}], "protocol": "2"}]}`,
-		"bad duration":    `{"server": "http://x", "serverTokenFile": "t", "participants": [{"name": "a", "endpoint": "http://a", "rooms": [{"kind": "general"}], "timeout": 5}]}`,
-		"duplicate name":  `{"server": "http://x", "serverTokenFile": "t", "participants": [{"name": "a", "endpoint": "http://a", "rooms": [{"kind": "general"}]}, {"name": "a", "endpoint": "http://b", "rooms": [{"kind": "general"}]}]}`,
-		"unknown field":   `{"server": "http://x", "serverTokenFile": "t", "agents": []}`,
+		"no participants":  `{"server": "http://x", "serverTokenFile": "t", "participants": []}`,
+		"bad server":       `{"server": "x", "serverTokenFile": "t", "participants": [{"name": "a", "endpoint": "http://a", "rooms": [{"kind": "general"}]}]}`,
+		"no token file":    `{"server": "http://x", "participants": [{"name": "a", "endpoint": "http://a", "rooms": [{"kind": "general"}]}]}`,
+		"no rooms":         `{"server": "http://x", "serverTokenFile": "t", "participants": [{"name": "a", "endpoint": "http://a"}]}`,
+		"empty repository": `{"server": "http://x", "serverTokenFile": "t", "participants": [{"name": "a", "endpoint": "http://a", "repositories": [""]}]}`,
+		"direct room":      `{"server": "http://x", "serverTokenFile": "t", "participants": [{"name": "a", "endpoint": "http://a", "rooms": [{"kind": "direct", "key": "x"}]}]}`,
+		"bad trigger":      `{"server": "http://x", "serverTokenFile": "t", "participants": [{"name": "a", "endpoint": "http://a", "rooms": [{"kind": "general"}], "triggers": ["all"]}]}`,
+		"bad protocol":     `{"server": "http://x", "serverTokenFile": "t", "participants": [{"name": "a", "endpoint": "http://a", "rooms": [{"kind": "general"}], "protocol": "2"}]}`,
+		"bad duration":     `{"server": "http://x", "serverTokenFile": "t", "participants": [{"name": "a", "endpoint": "http://a", "rooms": [{"kind": "general"}], "timeout": 5}]}`,
+		"duplicate name":   `{"server": "http://x", "serverTokenFile": "t", "participants": [{"name": "a", "endpoint": "http://a", "rooms": [{"kind": "general"}]}, {"name": "a", "endpoint": "http://b", "rooms": [{"kind": "general"}]}]}`,
+		"unknown field":    `{"server": "http://x", "serverTokenFile": "t", "agents": []}`,
 	} {
 		writeFile(t, path, bad)
 		if _, err := LoadConfig(path); err == nil {

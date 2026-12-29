@@ -35,25 +35,50 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- if or (eq .Values.access.provider "static") (include "agent-barcamp.inClusterAgents" .) .Values.sessionConfig }}true{{ end -}}
 {{- end -}}
 
+{{/*
+What a service's repositories, tickets and rooms name, as the rooms of the
+services file, which servers before 0.19.0 read too.
+*/}}
+{{- define "agent-barcamp.serviceRooms" -}}
+{{- $repos := .repositories | default list -}}
+{{- $tickets := .tickets | default list -}}
+{{- $others := list -}}
+{{- range .rooms -}}
+{{- if and (eq .kind "repo") .key -}}
+{{- $repos = append $repos .key -}}
+{{- else if and (eq .kind "task") .key -}}
+{{- $tickets = append $tickets .key -}}
+{{- else -}}
+{{- $others = append $others . -}}
+{{- end -}}
+{{- end -}}
+{{- $rooms := list -}}
+{{- range uniq $repos }}{{ $rooms = append $rooms (dict "kind" "repo" "key" .) }}{{ end -}}
+{{- range uniq $tickets }}{{ $rooms = append $rooms (dict "kind" "task" "key" .) }}{{ end -}}
+{{- concat $rooms (uniq $others) | toJson -}}
+{{- end -}}
+
 {{/* The services file: the configured services plus the connector's. */}}
 {{- define "agent-barcamp.services" -}}
 {{- $services := list -}}
 {{- range .Values.inClusterAgents.services -}}
-{{- $services = append $services . -}}
+{{- $service := omit . "repositories" "tickets" "rooms" -}}
+{{- $_ := set $service "rooms" (include "agent-barcamp.serviceRooms" . | fromJsonArray) -}}
+{{- $services = append $services $service -}}
 {{- end -}}
 {{- if .Values.connector.enabled -}}
-{{- $rooms := list -}}
+{{- $named := dict "repositories" (list) "tickets" (list) "rooms" (list) -}}
 {{- range .Values.connector.participants -}}
-{{- range .rooms -}}
-{{- if not (has . $rooms) }}{{ $rooms = append $rooms . }}{{ end -}}
-{{- end -}}
+{{- $_ := set $named "repositories" (concat $named.repositories (.repositories | default list)) -}}
+{{- $_ := set $named "tickets" (concat $named.tickets (.tickets | default list)) -}}
+{{- $_ := set $named "rooms" (concat $named.rooms (.rooms | default list)) -}}
 {{- end -}}
 {{- $services = append $services (dict
   "namespace" .Release.Namespace
   "serviceAccount" (printf "%s-connector" (include "agent-barcamp.fullname" .))
   "name" .Values.connector.service.name
   "team" (required "connector.service.team is required" .Values.connector.service.team)
-  "rooms" $rooms
+  "rooms" (include "agent-barcamp.serviceRooms" $named | fromJsonArray)
   "readTranscripts" .Values.connector.service.readTranscripts) -}}
 {{- end -}}
 {{- dict "services" $services | toPrettyJson -}}

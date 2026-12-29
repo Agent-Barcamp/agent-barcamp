@@ -26,7 +26,7 @@ func (s *Server) reader(ctx context.Context, id auth.Identity) *reader {
 }
 
 // repo reports whether the caller may read a repository. An in-cluster
-// agent reads the repositories of the repo rooms its service names.
+// agent reads the repositories its service names.
 func (rd *reader) repo(repo string) (bool, error) {
 	if repo == "" {
 		return false, nil
@@ -56,7 +56,7 @@ func (rd *reader) prefetch(repos []string) error {
 	}
 	if svc := rd.id.Service; svc != nil {
 		for _, repo := range ask {
-			rd.repos[repo] = svc.Allows(api.RoomRepo, repo)
+			rd.repos[repo] = svc.ReadsRepository(repo)
 		}
 		return nil
 	}
@@ -96,12 +96,13 @@ func (rd *reader) unreadable() []string {
 // room applies the permission rule to a room: repo rooms follow their
 // repository, task rooms the repositories linked to them plus the operators
 // group, the general room, which holds old messages only, the operators
-// group, and direct rooms their
-// participants. An in-cluster agent reads only the repo, task and general
-// rooms its service names, and the direct rooms it takes part in.
+// group, and direct rooms their participants. An in-cluster agent reads only
+// the rooms of the repositories and tickets its service names, and the direct
+// rooms it takes part in.
 func (rd *reader) room(room store.Room) (bool, error) {
 	if svc := rd.id.Service; svc != nil && room.Kind != api.RoomDirect {
-		return svc.Allows(room.Kind, room.Key), nil
+		return room.Kind == api.RoomRepo && svc.ReadsRepository(room.Key) ||
+			room.Kind == api.RoomTask && svc.ReadsTicket(room.Key), nil
 	}
 	switch room.Kind {
 	case api.RoomRepo:
@@ -222,7 +223,7 @@ func (s *Server) taskRoom(ctx context.Context, rd *reader, sess store.Session, k
 	if !task.Exists {
 		return store.Room{}, errUnknown
 	}
-	allowed := s.isOperator(rd.id) || rd.id.Service.Allows(api.RoomTask, key)
+	allowed := s.isOperator(rd.id) || rd.id.Service.ReadsTicket(key)
 	if !allowed && rd.id.Service == nil {
 		if allowed, err = rd.repo(sess.Repo); err != nil {
 			return store.Room{}, err
