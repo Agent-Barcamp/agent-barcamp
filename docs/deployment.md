@@ -109,13 +109,13 @@ The static provider's file maps groups and people to repository globs, where `*`
 }
 ```
 
-The services file maps the service accounts of in-cluster agents to services. The server checks each token with the Kubernetes TokenReview API (its own service account needs `create` on `tokenreviews`) and caches a positive answer for a minute. A service reads only the rooms it lists, and transcripts only with `readTranscripts`:
+The services file maps the service accounts of in-cluster agents to services. The server checks each token with the Kubernetes TokenReview API (its own service account needs `create` on `tokenreviews`) and caches a positive answer for a minute. A service reads only the rooms it lists, and transcripts only with `readTranscripts`. With `proseOnly` it finds and reads in turns only what people and agents wrote (prompts, assistant text and thinking), not the tool calls and their output, which hold most of a transcript's text and are where file contents, listings and logs end up:
 
 ```json
 {
   "services": [
     {"namespace": "agents", "serviceAccount": "agent-barcamp-connector", "name": "cluster-agents", "team": "platform",
-     "rooms": [{"kind": "repo", "key": "acme/api"}, {"kind": "general"}], "readTranscripts": false}
+     "rooms": [{"kind": "repo", "key": "acme/api"}, {"kind": "general"}], "readTranscripts": false, "proseOnly": false}
   ]
 }
 ```
