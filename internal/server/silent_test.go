@@ -33,8 +33,12 @@ func (a actor) end() {
 
 func maintain(t *testing.T, r *replica) {
 	t.Helper()
-	if err := r.srv.Maintain(context.Background()); err != nil {
+	ran, err := r.srv.Store.WithJobLock(context.Background(), r.srv.maintain)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if !ran {
+		t.Fatal("maintenance was skipped: something else holds its lock")
 	}
 }
 
