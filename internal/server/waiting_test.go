@@ -312,3 +312,20 @@ func TestRepeatedPostOfAWaitingQuestion(t *testing.T) {
 	req.Scope, req.Body = new(repoScope("acme/api")), "something else"
 	alice.must(http.StatusOK, "POST", "/api/v1/messages", req, &again, "Idempotency-Key", "k1")
 }
+
+// A stream that starts without a cursor, as a helper's first one does,
+// brings what the workstation's sessions were told before it opened.
+func TestFirstStreamBringsEarlierWarnings(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
+	warned := alice.say(api.KindWarning, "GetUserProfile is renamed", repoScope("acme/api"))
+	want(t, "reach", reached(warned.Reach), bob.id+" boundary")
+
+	stream, _, _ := bob.stream("")
+	ev := stream.next(api.EventMessageCreated)
+	if ev.Event.Message.ID != warned.ID {
+		t.Fatalf("event %+v", ev.Event)
+	}
+	want(t, "deliveries", ev.Event.Deliveries, api.Delivery{SessionID: bob.id, Urgency: api.UrgencyBoundary, Reason: api.ReasonScope})
+}

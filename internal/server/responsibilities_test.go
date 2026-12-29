@@ -232,7 +232,7 @@ func TestScopedDelivery(t *testing.T) {
 	if err := r.pool.QueryRow(context.Background(), `SELECT workstation_id::text FROM sessions WHERE id = $1`, dave.id).Scan(&ws); err != nil {
 		t.Fatal(err)
 	}
-	again, err := r.srv.Store.UnackedWakes(context.Background(), ws, ev.Event.Seq)
+	again, err := r.srv.Store.Unacked(context.Background(), ws, ev.Event.Seq, false)
 	if err != nil || len(again) == 0 {
 		t.Fatalf("unacked %+v %v", again, err)
 	}

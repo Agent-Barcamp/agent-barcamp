@@ -161,7 +161,7 @@ Each delivery also carries why it was made, `reason`, which the server stores wi
 
 `inbox.changed` reaches the owner’s workstations with the current aggregate `count`. Read the scoped inbox to get a session’s own questions.
 
-`POST /api/v1/deliveries` with `api.AckDeliveryRequest` (`{"message_id": "...", "session_id": "..."}`) acknowledges that a message reached a session; unacknowledged `wake` deliveries are re-sent on the next connect, before the replay and without an `id` line, so they do not move the client's `Last-Event-ID`. A deletion also removes the message's `message.created` event, so a replay never carries deleted text.
+`POST /api/v1/deliveries` with `api.AckDeliveryRequest` (`{"message_id": "...", "session_id": "..."}`) acknowledges that a message reached a session; unacknowledged `wake` deliveries are re-sent on the next connect, on one without `Last-Event-ID` `boundary` deliveries too, before the replay and without an `id` line, so they do not move the client's `Last-Event-ID`. A deletion also removes the message's `message.created` event, so a replay never carries deleted text.
 
 ### Session memory
 

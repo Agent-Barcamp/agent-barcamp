@@ -126,17 +126,18 @@ func scanEvent(row pgx.CollectableRow) (api.Event, error) {
 	return ev, nil
 }
 
-// UnackedWakes returns, as events, the messages up to seq maxSeq whose wake
-// delivery to an open session of the workstation was not acknowledged. Each
-// event lists only those deliveries. Events pruned after 24 hours are not
+// Unacked returns, as events, the messages up to seq maxSeq whose delivery to
+// an open session of the workstation was not acknowledged: wake deliveries,
+// and with boundary set those for the next turn boundary too. Each event
+// lists only those deliveries. Events pruned after 24 hours are not
 // re-sent.
-func (s *Store) UnackedWakes(ctx context.Context, workstationID string, maxSeq int64) ([]api.Event, error) {
-	rows, err := s.pool.Query(ctx, `SELECT e.seq, e.at, e.payload, d.session_id, d.reason FROM deliveries d
+func (s *Store) Unacked(ctx context.Context, workstationID string, maxSeq int64, boundary bool) ([]api.Event, error) {
+	rows, err := s.pool.Query(ctx, `SELECT e.seq, e.at, e.payload, d.session_id, d.urgency, d.reason FROM deliveries d
 		JOIN sessions s ON s.id = d.session_id
 		JOIN events e ON e.seq = d.event_seq
 		WHERE s.workstation_id = $1 AND s.ended_at IS NULL AND d.acked_at IS NULL
-			AND d.urgency = 'wake' AND e.seq <= $2
-		ORDER BY e.seq, d.session_id`, workstationID, maxSeq)
+			AND (d.urgency = 'wake' OR $3 AND d.urgency = 'boundary') AND e.seq <= $2
+		ORDER BY e.seq, d.session_id`, workstationID, maxSeq, boundary)
 	if err != nil {
 		return nil, err
 	}
@@ -146,10 +147,11 @@ func (s *Store) UnackedWakes(ctx context.Context, workstationID string, maxSeq i
 		at        time.Time
 		payload   []byte
 		sessionID string
+		urgency   api.Urgency
 		reason    api.DeliveryReason
 	)
-	_, err = pgx.ForEachRow(rows, []any{&seq, &at, &payload, &sessionID, &reason}, func() error {
-		d := api.Delivery{SessionID: sessionID, Urgency: api.UrgencyWake, Reason: reason}
+	_, err = pgx.ForEachRow(rows, []any{&seq, &at, &payload, &sessionID, &urgency, &reason}, func() error {
+		d := api.Delivery{SessionID: sessionID, Urgency: urgency, Reason: reason}
 		if n := len(out); n > 0 && out[n-1].Seq == seq {
 			out[n-1].Deliveries = append(out[n-1].Deliveries, d)
 			return nil
