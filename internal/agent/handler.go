@@ -335,12 +335,18 @@ func (a *Agent) Handler() http.Handler {
 		a.forwardTo(w, r, "/api/v1/sessions/"+url.PathEscape(serverID)+"/transcript")
 	})
 
+	// plugins before 0.18.0 ask for rooms; their sessions run on after an
+	// update, until they are restarted
+	for _, route := range []string{"/v1/rooms", "/v1/rooms/"} {
+		mux.HandleFunc(route, func(w http.ResponseWriter, _ *http.Request) {
+			writeError(w, http.StatusGone, "restart_session", "Agent Barcamp was updated and has no rooms any more, which this session's older plugin asks for. "+
+				"Ask the person to restart this session.")
+		})
+	}
+
 	// server API pass-through, under the workstation credential
 	for _, route := range []string{
-		"GET /v1/rooms",
 		"GET /v1/search",
-		"GET /v1/rooms/{id}/messages",
-		"GET /v1/rooms/{id}/presence",
 		"POST /v1/messages",
 		"GET /v1/messages/{id}",
 		"GET /v1/messages/{id}/thread",
@@ -359,8 +365,6 @@ func (a *Agent) Handler() http.Handler {
 		// held turns of any of the person's sessions, by server session id
 		"POST /v1/sessions/{id}/turns/{seq}/release",
 		"DELETE /v1/sessions/{id}/turns/{seq}",
-		"POST /v1/rooms/join",
-		"POST /v1/rooms/{id}/leave",
 	} {
 		mux.HandleFunc(route, a.forward)
 	}
@@ -401,7 +405,7 @@ func writeTurnResult(w http.ResponseWriter, err error) {
 }
 
 // forward sends a helper API request to the server API and copies the
-// answer back; joins and leaves also update the session's room list.
+// answer back.
 func (a *Agent) forward(w http.ResponseWriter, r *http.Request) {
 	a.forwardTo(w, r, "/api"+r.URL.Path)
 }
@@ -461,33 +465,13 @@ func (a *Agent) forwardTo(w http.ResponseWriter, r *http.Request, path string) {
 	}
 	defer resp.Body.Close()
 	answer := io.Reader(resp.Body)
-	if resp.StatusCode/100 == 2 {
-		switch {
-		case hsid != "":
-			data, err := io.ReadAll(resp.Body)
-			if err != nil {
-				writeError(w, 502, "server_unreachable", err.Error())
-				return
-			}
-			answer = bytes.NewReader(a.withDelivery(data, r.PathValue("id"), hsid))
-		case r.URL.Path == "/v1/rooms/join":
-			data, err := io.ReadAll(resp.Body)
-			if err != nil {
-				writeError(w, 502, "server_unreachable", err.Error())
-				return
-			}
-			var jr api.JoinRoomRequest
-			var room api.Room
-			if json.Unmarshal(body, &jr) == nil && json.Unmarshal(data, &room) == nil && room.ID != "" {
-				a.noteJoined(jr.SessionID, room)
-			}
-			answer = bytes.NewReader(data)
-		case strings.HasSuffix(r.URL.Path, "/leave"):
-			var lr api.LeaveRoomRequest
-			if json.Unmarshal(body, &lr) == nil {
-				a.noteLeft(lr.SessionID, r.PathValue("id"))
-			}
+	if resp.StatusCode/100 == 2 && hsid != "" {
+		data, err := io.ReadAll(resp.Body)
+		if err != nil {
+			writeError(w, 502, "server_unreachable", err.Error())
+			return
 		}
+		answer = bytes.NewReader(a.withDelivery(data, r.PathValue("id"), hsid))
 	}
 	if ct := resp.Header.Get("Content-Type"); ct != "" {
 		w.Header().Set("Content-Type", ct)

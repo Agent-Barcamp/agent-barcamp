@@ -58,7 +58,7 @@ func TestLoadSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	if s.Server != "https://barcamp.example.org" || s.Repository.Remote != "upstream" || s.Forge != forgeGitHub ||
-		len(s.Attributes) != 3 || s.Attributes[2].Source.Command[0] != "sh" || *s.Rooms.General {
+		len(s.Attributes) != 3 || s.Attributes[2].Source.Command[0] != "sh" {
 		t.Fatalf("settings %+v", s)
 	}
 	if got := DefaultServer(dir, func(string) string { return "" }); got != "https://barcamp.example.org" {
@@ -74,7 +74,6 @@ func TestLoadSettings(t *testing.T) {
 		"unknown source":  `{"attributes": [{"name": "x", "source": {"type": "file"}}]}`,
 		"bad forge":       `{"forge": "svn"}`,
 		"bad repo regexp": `{"repository": {"pattern": "("}}`,
-		"bad rule":        `{"rooms": {"rules": [{"kind": "direct", "attribute": "x"}]}}`,
 		"not JSON":        `{`,
 	} {
 		writeSettings(t, dir, body)
@@ -85,7 +84,6 @@ func TestLoadSettings(t *testing.T) {
 }
 
 func TestMergeConfigPrecedence(t *testing.T) {
-	off := false
 	// Without any configuration: branch and workstation.
 	none := mergeConfig(settings{}, api.SessionConfig{})
 	if got := specNames(none); !slices.Equal(got, []string{"branch", "workstation"}) {
@@ -98,7 +96,6 @@ func TestMergeConfigPrecedence(t *testing.T) {
 			{Name: "ticket", Label: "Ticket", Source: api.AttributeSource{Type: api.SourceBranchRegex, Pattern: `[A-Z]+-\d+`}},
 			{Name: "workstation", Source: api.AttributeSource{Type: api.SourceWorkstation}},
 		},
-		Rooms: api.RoomConfig{General: &off, Rules: []api.RoomRule{{Kind: api.RoomTask, Attribute: "ticket"}}},
 	}
 	server := mergeConfig(settings{}, org)
 	if got := specNames(server); !slices.Equal(got, []string{"branch", "ticket", "workstation"}) {

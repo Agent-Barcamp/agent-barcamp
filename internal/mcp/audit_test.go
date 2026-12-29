@@ -365,7 +365,6 @@ func TestSearchRowsAndHints(t *testing.T) {
 	q := url.Values{"q": {"rename"}, "limit": {"10"}, "format": {"page"}, "since": {testNow.Add(-searchWindow).UTC().Format(time.RFC3339)}}
 	qp := url.Values{"q": {"rename"}, "limit": {"10"}, "format": {"page"}, "since": {testNow.Add(-searchWindow).UTC().Format(time.RFC3339)}, "person": {"Bob"}}
 	_, callTool := stubTools(t, map[string]any{
-		"/v1/rooms?scope=all": []api.Room{},
 		"/v1/search?" + q.Encode(): []api.SearchHit{{Type: "turn", ID: "t1", SessionID: "s1", Chunk: "s1/2/0", Snippet: "x",
 			Owner: api.Principal{Person: "bob", DisplayName: "Bob Example"}, SessionState: api.StateBusy, MoreInSession: 3}},
 		"/v1/search?" + qp.Encode(): []api.SearchHit{},

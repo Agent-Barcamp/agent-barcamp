@@ -144,7 +144,6 @@ Keep the server's task configuration as it is: `--task-provider` (`BARCAMP_TASK_
 ## Migration and compatibility
 
 - Database migration `0005_session_attributes.sql` moves each existing session's workstation name, branch and ticket into attributes of the same names (`readers` visibility) and drops the old columns, so pages, filters and searches of old sessions keep working. Roll the server out with all replicas replaced at once, or accept that old replicas fail session reads until they are gone.
-- Helpers before 0.5.0 send `branch` and `ticket` instead of attributes. The server maps them to `workstation`, `branch` and `ticket` attributes and joins the repository, ticket and general rooms as before, and a heartbeat with a new branch or ticket updates them and joins the new ticket's room. The server accepts this until 0.7.0.
 - Helpers from 0.5.0 on talk to a server before 0.5.0 without a session configuration (it answers `404`, which counts as none); upgrade the server first.
 
 ## See also
