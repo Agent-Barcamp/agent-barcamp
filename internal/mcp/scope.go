@@ -21,7 +21,7 @@ import (
 const scopeHelp = "an existing file or directory of this session's repository (ci/pipeline/), !<number> for a merge request, or branch:<name>, " +
 	"ticket:<key>, alert:<name>, incident:<id>; another repository as path:group/project:<path>, a whole one as repo:group/project"
 
-var errNoResponsibilities = errors.New("the server is older and has no responsibilities: use a room and mentions")
+var errNoResponsibilities = errors.New("the server is older and has no responsibilities: it must be updated")
 
 // olderServer reports whether the server has no such route: its answer then
 // is not an API error.
@@ -37,8 +37,7 @@ func scopeError(err error) error {
 	case olderServer(err):
 		return errNoResponsibilities
 	case errors.As(err, &le) && strings.Contains(le.Body.Message, fmt.Sprintf("unknown scope kind %q", api.ScopeRepo)):
-		return errors.New("the server is older and takes no whole-repository scopes: name a directory, branch or merge request, " +
-			"or use a room and mentions")
+		return errors.New("the server is older and takes no whole-repository scopes: name a directory, branch or merge request")
 	}
 	return err
 }

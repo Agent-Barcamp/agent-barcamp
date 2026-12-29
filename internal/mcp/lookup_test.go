@@ -95,12 +95,11 @@ func TestSearchTool(t *testing.T) {
 	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	long := strings.Repeat("lorem ipsum ", 100) + "the **broker** moved " + strings.Repeat("dolor sit ", 100)
 	h, callTool := stubTools(t, map[string]any{
-		"/v1/rooms?scope=all": []api.Room{{ID: "r1", Kind: api.RoomRepo, Key: "acme/api"}},
 		"/v1/search?format=page&harness=codex&limit=5&q=broker&repo=acme%2Fapi&since=2026-11-01T00%3A00%3A00Z": []api.SearchHit{
-			{Type: "message", ID: "m1", SessionID: "s1", RoomID: "r1", Repo: "acme/api", Owner: api.Principal{Person: "bob", DisplayName: "Bob"}, Snippet: "the **broker** moved", At: at, PeerContent: true},
+			{Type: "message", ID: "m1", SessionID: "s1", RoomID: "r1", About: &api.Scope{Kind: api.ScopeRepo, Repo: "acme/api"}, Repo: "acme/api", Owner: api.Principal{Person: "bob", DisplayName: "Bob"}, Snippet: "the **broker** moved", At: at, PeerContent: true},
 			{Type: "turn", ID: "t1", SessionID: "s1", Repo: "acme/api", Owner: api.Principal{Person: "bob"}, Snippet: long, At: at, TurnSeq: 3, PeerContent: true,
 				Chunk: "s1/3/2", Partial: true},
-			{Type: "message", ID: "m2", RoomID: "r-direct", Owner: api.Principal{Person: "carl"}, Snippet: "**broker**\ncreds", At: at},
+			{Type: "message", ID: "m2", RoomID: "r-direct", Direct: true, Owner: api.Principal{Person: "carl"}, Snippet: "**broker**\ncreds", At: at},
 		},
 		"/v1/search?format=page&limit=10&q=x&since=2026-09-12T00%3A00%3A00Z":                                                []api.SearchHit{},
 		"/v1/search?attribute=ticket%3DPROJ-1&attribute=team%3Dpay&format=page&limit=10&q=x&since=2026-09-12T00%3A00%3A00Z": []api.SearchHit{},
@@ -116,9 +115,9 @@ func TestSearchTool(t *testing.T) {
 		t.Fatalf("rows %v (calls %v)", rows, h.calls)
 	}
 	want := []map[string]any{
-		{"type": "message", "id": "m1", "session": "s1", "room": "repo:acme/api", "author": "Bob", "snippet": "the **broker** moved"},
+		{"type": "message", "id": "m1", "session": "s1", "about": "repo:acme/api", "author": "Bob", "snippet": "the **broker** moved"},
 		{"type": "turn", "session": "s1", "turn_seq": float64(3), "author": "bob", "repo": "acme/api", "chunk": "s1/3/2", "partial": true},
-		{"type": "message", "room": "r-direct", "author": "carl", "snippet": "**broker** creds"},
+		{"type": "message", "about": "direct", "author": "carl", "snippet": "**broker** creds"},
 	}
 	for i, w := range want {
 		for k, v := range w {
@@ -127,8 +126,8 @@ func TestSearchTool(t *testing.T) {
 			}
 		}
 	}
-	if _, ok := rows[1]["room"]; ok {
-		t.Errorf("turn hit has a room: %v", rows[1])
+	if _, ok := rows[1]["about"]; ok {
+		t.Errorf("turn hit is about something: %v", rows[1])
 	}
 	if s := rows[1]["snippet"].(string); len([]rune(s)) > maxSnippet || !strings.Contains(s, "**broker**") || !strings.HasPrefix(s, "…") || !strings.HasSuffix(s, "…") {
 		t.Errorf("long snippet not cut around the match: %q", s)
@@ -161,25 +160,41 @@ func TestSearchTool(t *testing.T) {
 	}
 }
 
+// Presence is of a repository, by default the session's, or of a ticket.
 func TestPresenceFiltersByAttribute(t *testing.T) {
 	session := func(id, ticket string) api.Presence {
 		return api.Presence{Session: api.Session{ID: id, Attributes: []api.Attribute{{Name: "ticket", Label: "Ticket", Value: ticket}}}}
 	}
-	_, callTool := stubTools(t, map[string]any{
-		"/v1/rooms?scope=all":   []api.Room{{ID: "r1", Kind: api.RoomRepo, Key: "acme/api"}},
-		"/v1/rooms/r1/presence": []api.Presence{session("s1", "PROJ-1"), session("s2", "PROJ-2")},
+	both := []api.Presence{session("s1", "PROJ-1"), session("s2", "PROJ-2")}
+	h, callTool := stubTools(t, map[string]any{
+		"/v1/sessions/resolve?pids=": api.HelperSession{SessionID: "me", HarnessSessionID: "h", Repo: "acme/api"},
+		// the server reads a ticket by the asking session's repository
+		"/v1/presence?repo=acme%2Fapi&session=me": both,
+		"/v1/presence?repo=acme%2Fweb&session=me": both[:1],
+		"/v1/presence?session=me&ticket=PROJ-2":   both[1:],
 	})
 	var rows []api.Presence
-	untrustedJSON(t, must(t, callTool, "barcamp_presence", map[string]any{"room": "repo:acme/api", "attributes": []string{"ticket=PROJ-2"}}), &rows)
+	untrustedJSON(t, must(t, callTool, "barcamp_presence", map[string]any{"attributes": []string{"ticket=PROJ-2"}}), &rows)
 	if len(rows) != 1 || rows[0].Session.ID != "s2" || rows[0].Session.Attributes[0].Label != "Ticket" {
 		t.Fatalf("filtered presence %+v", rows)
 	}
-	untrustedJSON(t, must(t, callTool, "barcamp_presence", map[string]any{"room": "repo:acme/api"}), &rows)
-	if len(rows) != 2 {
-		t.Fatalf("presence %+v", rows)
+	for args, want := range map[string]int{"": 2, "repo:acme/web": 1, "ticket:PROJ-2": 1} {
+		in := map[string]any{}
+		if kind, key, ok := strings.Cut(args, ":"); ok {
+			in[kind] = key
+		}
+		untrustedJSON(t, must(t, callTool, "barcamp_presence", in), &rows)
+		if len(rows) != want {
+			t.Fatalf("presence of %q: %+v (calls %v)", args, rows, h.calls)
+		}
 	}
-	if text, isErr := callTool("barcamp_presence", map[string]any{"room": "repo:acme/api", "attributes": []string{"=x"}}); !isErr || !strings.Contains(text, "name=value") {
-		t.Fatalf("bad filter = %q %v", text, isErr)
+	for want, args := range map[string]map[string]any{
+		"name=value": {"attributes": []string{"=x"}},
+		"not both":   {"repo": "acme/api", "ticket": "PROJ-2"},
+	} {
+		if text, isErr := callTool("barcamp_presence", args); !isErr || !strings.Contains(text, want) {
+			t.Fatalf("%v = %q %v", args, text, isErr)
+		}
 	}
 }
 
@@ -246,7 +261,6 @@ func sessionAnswers(at time.Time) map[string]any {
 	}
 	msgAt := at.Add(time.Minute + 2*time.Second)
 	return map[string]any{
-		"/v1/rooms?scope=all": []api.Room{{ID: "r1", Kind: api.RoomRepo, Key: "acme/api"}},
 		"/v1/sessions/s1": api.Session{ID: "s1", Owner: api.Principal{Person: "bob", DisplayName: "Bob"}, Harness: api.HarnessCodex,
 			Repo: "acme/api", Attributes: []api.Attribute{{Name: "branch", Label: "Branch", Value: "main"}}, State: api.StateEnded, StartedAt: at},
 		"/v1/sessions/s1/summary":               api.Summary{SessionID: "s1", Text: "Moved the queue."},
@@ -254,7 +268,7 @@ func sessionAnswers(at time.Time) map[string]any {
 		"/v1/sessions/s1/turns?from=2&limit=51": turns[1:],
 		"/v1/sessions/s1/turns?from=2&limit=2":  turns[1:3],
 		"/v1/sessions/s1/turns?from=3&limit=2":  turns[2:],
-		"/v1/messages/m1":                       api.Message{ID: "m1", RoomID: "r1", Author: api.Principal{Person: "bob", SessionID: "s1"}, CreatedAt: msgAt},
+		"/v1/messages/m1":                       api.Message{ID: "m1", RoomID: "r1", About: &api.Scope{Kind: api.ScopeRepo, Repo: "acme/api"}, Author: api.Principal{Person: "bob", SessionID: "s1"}, CreatedAt: msgAt},
 		"/v1/sessions/s1/turns?at=" + url.QueryEscape(msgAt.Format(time.RFC3339Nano)) + "&limit=1": turns[1:2],
 		"/v1/messages/m-person": api.Message{ID: "m-person", RoomID: "r1", Author: api.Principal{Person: "bob"}, CreatedAt: msgAt},
 	}
@@ -289,7 +303,7 @@ func TestSessionToolIndex(t *testing.T) {
 
 	// by message: the index from the turn it was posted in
 	untrustedJSON(t, must(t, callTool, "barcamp_session", map[string]any{"message": "m1"}), &got)
-	if got.Message == nil || got.Message.ID != "m1" || got.Message.Room != "repo:acme/api" || got.Message.Turn != 2 || got.Index[0].Seq != 2 {
+	if got.Message == nil || got.Message.ID != "m1" || got.Message.About != "repo:acme/api" || got.Message.Turn != 2 || got.Index[0].Seq != 2 {
 		t.Fatalf("by message = %+v", got)
 	}
 	if text, isErr := callTool("barcamp_session", map[string]any{"message": "m-person"}); !isErr || !strings.Contains(text, "not written by an agent session") {
@@ -474,8 +488,8 @@ func TestWebLinks(t *testing.T) {
 	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	answers := sessionAnswers(at)
 	answers["/v1/status"] = api.Status{Server: "https://barcamp.example.org"}
-	answers["/v1/rooms/r1/messages?format=page&limit=20"] = []api.Message{{ID: "m1", RoomID: "r1", Body: "the broker moved"}}
-	answers["/v1/rooms/r1/messages?format=page&limit=20&thread=m1"] = api.MessagePage{Messages: []api.Message{{ID: "m1", RoomID: "r1", Body: "the broker moved"}}}
+	answers["/v1/messages/m1/thread?limit=20&mark_read="+sessID] = api.MessagePage{Messages: []api.Message{{ID: "m1", RoomID: "r1", Body: "the broker moved"}}}
+	answers["/v1/sessions/resolve?pids="] = api.HelperSession{SessionID: sessID, HarnessSessionID: "h-me"}
 	h, callTool := stubTools(t, answers)
 	const site = "https://barcamp.example.org"
 	var got sessionResult
@@ -488,7 +502,7 @@ func TestWebLinks(t *testing.T) {
 	if len(got.Turns) != 1 || got.Turns[0].TurnSeq != 2 {
 		t.Fatalf("turn link = %+v (calls %v)", got.Turns, h.calls)
 	}
-	for _, link := range []string{site + "/rooms/r1/threads/m1", site + "/rooms/r1#m-m1", site + "/rooms/r1/threads/root#m-m1"} {
+	for _, link := range []string{site + "/messages/m1", site + "/messages/root#m-m1", site + "/rooms/r1/threads/m1", site + "/rooms/r1#m-m1", site + "/rooms/r1/threads/root#m-m1"} {
 		for _, field := range []string{"message", "session"} {
 			untrustedJSON(t, must(t, callTool, "barcamp_session", map[string]any{field: link}), &got)
 			if got.Message == nil || got.Message.ID != "m1" || got.Session.ID != "s1" {
@@ -508,13 +522,16 @@ func TestWebLinks(t *testing.T) {
 		}
 	}
 
-	for _, link := range []string{site + "/rooms/r1", site + "/rooms/r1/threads/m1"} {
-		if text := must(t, callTool, "barcamp_history", map[string]any{"room": link}); !strings.Contains(text, "the broker moved") {
+	for _, link := range []string{site + "/messages/m1", site + "/rooms/r1/threads/m1"} {
+		if text := must(t, callTool, "barcamp_history", map[string]any{"thread": link}); !strings.Contains(text, "the broker moved") {
 			t.Fatalf("history of %s = %q", link, text)
 		}
 	}
-	if text, isErr := callTool("barcamp_history", map[string]any{"room": "https://evil.example.com/rooms/r1"}); !isErr || !strings.Contains(text, "barcamp.example.org") {
-		t.Fatalf("foreign room link = %q %v", text, isErr)
+	if text, isErr := callTool("barcamp_history", map[string]any{"thread": site + "/rooms/r1"}); !isErr || !strings.Contains(text, "barcamp_history scope=") {
+		t.Fatalf("link without a message = %q %v", text, isErr)
+	}
+	if text, isErr := callTool("barcamp_history", map[string]any{"thread": "https://evil.example.com/messages/m1"}); !isErr || !strings.Contains(text, "barcamp.example.org") {
+		t.Fatalf("foreign link = %q %v", text, isErr)
 	}
 }
 
@@ -535,7 +552,7 @@ func TestSessionToolWithoutTranscript(t *testing.T) {
 func TestToolsFollowTheProcessToItsNewSession(t *testing.T) {
 	answers := auditAnswers()
 	h, callTool := stubTools(t, answers)
-	note := map[string]any{"subject": "gist", "kind": "note", "room": "platform", "mentions": []string{otherID}, "body": "x"}
+	note := map[string]any{"subject": "gist", "kind": "note", "session": otherID, "body": "x"}
 	for _, id := range []string{sessID, otherID} {
 		answers["/v1/sessions/resolve?pids="] = api.HelperSession{SessionID: id, HarnessSessionID: "h-" + id}
 		must(t, callTool, "barcamp_post", note)

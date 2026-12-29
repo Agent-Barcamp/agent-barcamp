@@ -53,7 +53,7 @@ func TestResponsibilitiesEndToEnd(t *testing.T) {
 	if err := alice.local.Do(ctx, "POST", mine, api.DeclareRequest{Kind: api.Claims, Scopes: []api.Scope{dirScope}, Term: api.Term{WhileSession: true}}, nil); err != nil {
 		t.Fatal(err)
 	}
-	room := claimant.Rooms[0].ID
+	room := alice.joinRoom(t, claimant.Session.ID, api.RoomRepo, "acme/api")
 	if err := alice.local.Do(ctx, "POST", "/v1/rooms/"+room+"/leave", api.LeaveRoomRequest{SessionID: claimant.Session.ID}, nil); err != nil {
 		t.Fatal(err)
 	}

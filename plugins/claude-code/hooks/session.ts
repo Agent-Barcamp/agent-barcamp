@@ -14,7 +14,7 @@ export function noHelper(): Snapshot {
 }
 
 function emptyPane(): PaneData {
-  return { messages: [], rooms: {}, seats: [], stopped: 0, exchanges: [], conversation: '', turns: [], allParts: false, hits: [], query: '', notice: '' }
+  return { messages: [], scopes: [], feed: null, seats: [], stopped: 0, exchanges: [], conversation: '', turns: [], allParts: false, hits: [], query: '', notice: '' }
 }
 
 export function emptyInbox(): InboxState {
@@ -26,15 +26,15 @@ export function emptyInbox(): InboxState {
 const snapshot = atom({ plugin: 'agent-barcamp', key: 'snapshot' } as const, noHelper(), {
   shape: 'snapshot-2',
 })
-const room = atom({ plugin: 'agent-barcamp', key: 'room' } as const, '')
+const scope = atom({ plugin: 'agent-barcamp', key: 'scope' } as const, '')
 const thread = atom({ plugin: 'agent-barcamp', key: 'thread' } as const, null as ThreadView | null, {
-  shape: 'thread-2',
+  shape: 'thread-3',
 })
-const inbox = atom({ plugin: 'agent-barcamp', key: 'inbox' } as const, emptyInbox(), { shape: 'inbox-3' })
+const inbox = atom({ plugin: 'agent-barcamp', key: 'inbox' } as const, emptyInbox(), { shape: 'inbox-4' })
 /** The question the band shows and the pane's keys act on; '' is the newest. */
 const selected = atom({ plugin: 'agent-barcamp', key: 'selected' } as const, '')
 const pane = atom({ plugin: 'agent-barcamp', key: 'pane' } as const, emptyPane(), {
-  shape: 'pane-6',
+  shape: 'pane-7',
 })
 const toasted = atom({ plugin: 'agent-barcamp', key: 'toasted' } as const, '')
 const dismissed = atom({ plugin: 'agent-barcamp', key: 'dismissed' } as const, null as DismissedItem | null, {
@@ -66,11 +66,11 @@ export function getSelected($: StateDollar): Promise<string> {
 export async function setSelected($: StateDollar, value: string): Promise<void> {
   await update($, selected, () => value)
 }
-export function getRoom($: StateDollar): Promise<string> {
-  return read($, room)
+export function getScope($: StateDollar): Promise<string> {
+  return read($, scope)
 }
-export async function setRoom($: StateDollar, value: string): Promise<void> {
-  await update($, room, () => value)
+export async function setScope($: StateDollar, value: string): Promise<void> {
+  await update($, scope, () => value)
 }
 export function getPane($: StateDollar): Promise<PaneData> {
   return read($, pane)

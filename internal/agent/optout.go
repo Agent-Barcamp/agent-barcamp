@@ -21,7 +21,7 @@ import (
 
 // OptOut is what is switched off for the sessions of this workstation.
 type OptOut struct {
-	// Off: no hooks, no rooms, no chat, no memory.
+	// Off: no hooks, no chat, no memory.
 	Off bool `json:"off,omitempty"`
 	// MemoryOff: every session starts private; /barcamp private off
 	// resumes capture for that session only.

@@ -213,16 +213,21 @@ type Status struct {
 	SessionTicket string `json:"session_ticket,omitempty"`
 	// SubtitleLimit is MaxWorkingOn when an attribute shows what the session
 	// works on, so that the Claude Code mod refuses a longer /rename.
-	SubtitleLimit int          `json:"subtitle_limit,omitempty"`
-	Talking       int          `json:"talking"`
-	Waiting       int          `json:"waiting"`
-	Connected     bool         `json:"connected"`
-	Server        string       `json:"server"`
-	SessionID     string       `json:"session_id"`
-	Rooms         []StatusRoom `json:"rooms"`
-	Online        int          `json:"online"`
-	Memory        MemoryStatus `json:"memory"`
-	Enrolment     EnrolStatus  `json:"enrolment"`
+	SubtitleLimit int    `json:"subtitle_limit,omitempty"`
+	Talking       int    `json:"talking"`
+	Waiting       int    `json:"waiting"`
+	Connected     bool   `json:"connected"`
+	Server        string `json:"server"`
+	SessionID     string `json:"session_id"`
+	// Rooms are the session's rooms, kept for clients before 0.18.0.
+	Rooms []StatusRoom `json:"rooms"`
+	// Places are the repository and the ticket the session works in, with
+	// who is online there.
+	Places []StatusPlace `json:"places,omitempty"`
+	// Online is the most sessions online at one of the places.
+	Online    int          `json:"online"`
+	Memory    MemoryStatus `json:"memory"`
+	Enrolment EnrolStatus  `json:"enrolment"`
 	// ForYou counts what waits for the session: questions that ask it and
 	// the person's held turns (GET /v1/inbox?session=). Without a session
 	// it counts the person's whole inbox.
@@ -239,7 +244,18 @@ type Status struct {
 	Preferences *Preferences `json:"preferences,omitempty"`
 }
 
-// StatusRoom is one joined room in the status object.
+// StatusPlace is where a session works: its repository (ScopeRepo, keyed by
+// its path) or its ticket (ScopeTicket, keyed by the ticket's key).
+type StatusPlace struct {
+	Kind ScopeKind `json:"kind"`
+	Key  string    `json:"key"`
+	// Online counts the sessions online there; 0 while the helper does not
+	// know.
+	Online int `json:"online"`
+}
+
+// StatusRoom is one joined room in the status object, kept for clients
+// before 0.18.0.
 type StatusRoom struct {
 	ID     string   `json:"id"`
 	Kind   RoomKind `json:"kind"`

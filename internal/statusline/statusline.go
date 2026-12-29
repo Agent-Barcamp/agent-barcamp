@@ -64,8 +64,8 @@ type Options struct {
 	// OnCommand is how the person switches Agent Barcamp back on;
 	// OnCommandFor gives it per harness.
 	OnCommand string
-	// Columns is the width the line has; room names shorten to fit it. 0
-	// keeps them whole.
+	// Columns is the width the line has; repository names shorten to fit
+	// it. 0 keeps them whole.
 	Columns int
 }
 
@@ -136,7 +136,7 @@ func Memory(m api.MemoryStatus, elapsed time.Duration, loc *time.Location, alway
 	return Segment{Text: "off", Color: Muted}
 }
 
-// aroundTheFire says how many sessions share the rooms, this one included.
+// aroundTheFire says how many sessions share a place, this one included.
 func aroundTheFire(online int) string {
 	if online <= 1 {
 		return "alone so far"
@@ -153,34 +153,33 @@ func seats(online int) string {
 	return strings.Repeat(seat, online)
 }
 
-// namedRooms are the rooms the line names: every joined room but direct
-// ones, whose key names two principals and what waits in them shows as
-// "for you".
-func namedRooms(all []api.StatusRoom) []api.StatusRoom {
-	rooms := make([]api.StatusRoom, 0, len(all))
-	for _, r := range all {
-		if r.Kind != api.RoomDirect {
-			rooms = append(rooms, r)
+// namedPlaces are the places the line names: the repository and the ticket,
+// without a ticket that already stands beside the session's handle.
+func namedPlaces(st *api.Status) []api.StatusPlace {
+	var places []api.StatusPlace
+	for _, p := range st.Places {
+		if p.Kind != api.ScopeTicket || st.SessionHandle == "" || p.Key != st.SessionTicket {
+			places = append(places, p)
 		}
 	}
-	return rooms
+	return places
 }
 
-// roomNames are the rooms as the line shows them: by their key, as the web
-// names them, with overflow columns taken off for a line that would not
-// fit. A repository's owner part goes from the left behind an ellipsis
-// (acme/api, …e/api, …/api), room by room in order; never the repository's
-// own name nor another kind of room.
-func roomNames(rooms []api.StatusRoom, overflow int) []string {
+// placeNames are the places as the line shows them: by their key, with
+// overflow columns taken off for a line that would not fit. A repository's
+// owner part goes from the left behind an ellipsis (acme/api, …e/api,
+// …/api), one place after the other; never the repository's own name nor a
+// ticket.
+func placeNames(places []api.StatusPlace, overflow int) []string {
 	need := max(overflow, 0)
-	names := make([]string, 0, len(rooms))
-	for _, r := range rooms {
-		name := r.Key
-		if slash := strings.LastIndex(r.Key, "/"); need > 0 && r.Kind == api.RoomRepo && slash > 0 {
-			owner := []rune(r.Key[:slash])
+	names := make([]string, 0, len(places))
+	for _, p := range places {
+		name := p.Key
+		if slash := strings.LastIndex(p.Key, "/"); need > 0 && p.Kind == api.ScopeRepo && slash > 0 {
+			owner := []rune(p.Key[:slash])
 			if save := min(need, len(owner)-1); save > 0 {
 				need -= save
-				name = "…" + string(owner[save+1:]) + r.Key[slash:]
+				name = "…" + string(owner[save+1:]) + p.Key[slash:]
 			}
 		}
 		names = append(names, name)
@@ -226,16 +225,15 @@ func Segments(s Snapshot, now time.Time, o Options) []Segment {
 	if !st.Connected {
 		return append(out("disconnected, retrying", Error), memory...)
 	}
-	// the helper orders the rooms as configured
-	rooms := namedRooms(st.Rooms)
-	full := line(roomNames(rooms, 0), st, memory)
+	places := namedPlaces(st)
+	full := line(placeNames(places, 0), st, memory)
 	if over := utf8.RuneCountInString(Plain(full)) - o.Columns; o.Columns > 0 && over > 0 {
-		return line(roomNames(rooms, over), st, memory)
+		return line(placeNames(places, over), st, memory)
 	}
 	return full
 }
 
-// line is a connected line with the rooms named names.
+// line is a connected line with the places named names.
 func line(names []string, st *api.Status, memory []Segment) []Segment {
 	line := []Segment{{Text: fireLit + " barcamp", Color: Brand, Bold: true}, {Text: " "}}
 	if st.SessionHandle != "" {
@@ -245,11 +243,11 @@ func line(names []string, st *api.Status, memory []Segment) []Segment {
 		}
 		line = append(line, Segment{Text: " " + who + " "})
 	}
-	if len(names) == 0 {
-		line = append(line, Segment{Text: " no rooms", Color: Muted})
+	if len(st.Places) == 0 {
+		line = append(line, Segment{Text: " no repository", Color: Muted})
 	}
 	for _, name := range names {
-		line = append(line, Segment{Text: " "}, Segment{Text: "#", Color: Muted}, Segment{Text: name})
+		line = append(line, Segment{Text: " "}, Segment{Text: name})
 	}
 	line = append(line, Segment{Text: "  "})
 	// what waits for the person takes the place of who is around the fire:

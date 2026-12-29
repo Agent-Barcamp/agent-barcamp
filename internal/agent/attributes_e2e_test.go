@@ -30,7 +30,7 @@ var exampleConfig = api.SessionConfig{
 }
 
 // The server's session configuration and the workstation's settings
-// decide the attributes and rooms; transcript-derived attributes follow
+// decide the attributes; transcript-derived attributes follow
 // the captured turns and disappear when the session turns private.
 func TestSessionAttributesEndToEnd(t *testing.T) {
 	ts := realServer(t, func(d *server.Deps) { d.SessionConfig = exampleConfig })
@@ -61,9 +61,18 @@ func TestSessionAttributesEndToEnd(t *testing.T) {
 	if got := names(h.reg.Session.Attributes); !slices.Equal(got, []string{"branch=feat/PROJ-12-login", "ticket=PROJ-12", "note=secret plan"}) {
 		t.Fatalf("attributes %v", got)
 	}
-	if got := roomList(h.reg.Rooms); got != "repo:acme/api,task:PROJ-12" {
+	// room rules of a configuration are ignored: the helper proposes none
+	if got := roomList(h.reg.Rooms); got != "" {
 		t.Fatalf("rooms %s", got)
 	}
+	// without a room, the server still says who is online where it works
+	eventually(t, "the session online at its repository and ticket", func() bool {
+		var st api.Status
+		if err := h.local.Do(context.Background(), "GET", "/v1/status?harness_session_id=m1", nil, &st); err != nil {
+			t.Fatal(err)
+		}
+		return slices.Equal(st.Places, []api.StatusPlace{{Kind: api.ScopeRepo, Key: "acme/api", Online: 1}, {Kind: api.ScopeTicket, Key: "PROJ-12", Online: 1}})
+	})
 	sid := h.reg.Session.ID
 	alice := client.New(ts.URL, "dev:alice:acme-devs")
 	bob := client.New(ts.URL, "dev:bob:acme-devs")
@@ -192,8 +201,9 @@ func roomList(rooms []api.Room) string {
 	return strings.Join(out, ",")
 }
 
-// A session that starts in a room learns of the warnings the room got
-// lately, at registration, for its session start; joining late missed them.
+// What the server says was warned about lately reaches the session start: a
+// session that still is in a room, joined before 0.18.0, gets it when it
+// registers again.
 func TestRegistrationPassesRecentWarningsOn(t *testing.T) {
 	ts := realServer(t)
 	dir, err := os.MkdirTemp("", "bcw")
@@ -222,10 +232,23 @@ func TestRegistrationPassesRecentWarningsOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := gitRepo(t, "git@git.example.org:acme/api.git", "main")
-	var res api.RegisterSessionResponse
-	if err := h.local.Do(context.Background(), "POST", "/v1/sessions", api.HelperRegisterRequest{Harness: api.HarnessCodex, HarnessSessionID: "a1", Cwd: repo, PID: os.Getpid()}, &res); err != nil {
-		t.Fatal(err)
+	register := func() (res api.RegisterSessionResponse) {
+		t.Helper()
+		if err := h.local.Do(context.Background(), "POST", "/v1/sessions", api.HelperRegisterRequest{Harness: api.HarnessCodex, HarnessSessionID: "a1", Cwd: repo, PID: os.Getpid()}, &res); err != nil {
+			t.Fatal(err)
+		}
+		return res
 	}
+	first := register()
+	if len(first.RecentWarnings) != 0 {
+		t.Fatalf("a session in no room: recent warnings = %+v", first.RecentWarnings)
+	}
+	h.joinRoom(t, first.Session.ID, api.RoomRepo, "acme/api")
+	// the helper registers again, as after the server forgot the session
+	h.agent.mu.Lock()
+	h.agent.st.Sessions["a1"].ServerID = ""
+	h.agent.mu.Unlock()
+	res := register()
 	if len(res.RecentWarnings) != 1 || res.RecentWarnings[0].ID != warned.ID {
 		t.Fatalf("recent warnings = %+v", res.RecentWarnings)
 	}

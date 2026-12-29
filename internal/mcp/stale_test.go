@@ -17,7 +17,7 @@ func TestPostToStoppedSessionSaysSo(t *testing.T) {
 	_, callTool := stubTools(t, answers)
 	for name, to := range map[string]map[string]any{
 		"direct":  {"session": otherID},
-		"mention": {"room": "general", "mentions": []string{otherID}},
+		"mention": {"thread": rootID, "mentions": []string{otherID}},
 	} {
 		args := map[string]any{"subject": "gist", "kind": "question", "body": "may I?"}
 		for k, v := range to {
@@ -39,7 +39,7 @@ func TestInboxSaysSentWhileStopped(t *testing.T) {
 	answers := scopeAnswers()
 	until := time.Date(2026, 12, 10, 14, 11, 0, 0, time.UTC)
 	answers["/v1/inbox?session="+sessID] = api.Inbox{Count: 1, Items: []api.InboxItem{{ID: "q", Type: api.InboxQuestion,
-		CreatedAt: until.Add(-time.Hour), Room: &api.RoomLink{ID: roomID, Kind: api.RoomGeneral, Key: "general"}, StoppedUntil: &until}}}
+		CreatedAt: until.Add(-time.Hour), StoppedUntil: &until}}}
 	_, callTool := stubTools(t, answers)
 	if text := must(t, callTool, "barcamp_inbox", map[string]any{}); !strings.Contains(text, `"stopped_until":"2026-12-10T14:11:00Z"`) {
 		t.Fatalf("%q", text)

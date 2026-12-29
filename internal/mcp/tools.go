@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -44,11 +45,9 @@ type historyRow struct {
 	Subject        string    `json:"subject,omitempty"`
 	// NeedsDecision marks a question that needs the asked person's decision.
 	NeedsDecision bool `json:"needs_decision,omitempty"`
-	// Scope is what the message is about.
-	Scope string `json:"scope,omitempty"`
-	// Room is where it was posted, where a result spans rooms.
-	Room string `json:"room,omitempty"`
-	Body string `json:"body"`
+	// About is what the message is about, or "direct".
+	About string `json:"about,omitempty"`
+	Body  string `json:"body"`
 	// CutBytes is how much of the body is not shown.
 	CutBytes int `json:"cut_bytes,omitempty"`
 }
@@ -56,10 +55,7 @@ type historyRow struct {
 func rowOf(m api.Message, maxBody int) historyRow {
 	r := historyRow{ID: m.ID, Seq: m.Seq, Kind: string(m.Kind), Author: authorName(m.Author), Person: m.Author.Person,
 		Session: m.Author.SessionID, Thread: m.ThreadID, Replies: m.Replies, Mentions: m.Mentions, MentionHandles: m.MentionHandles, At: m.CreatedAt,
-		Subject: m.Subject, NeedsDecision: m.NeedsDecision}
-	if m.Scope != nil {
-		r.Scope = m.Scope.Ref("")
-	}
+		Subject: m.Subject, NeedsDecision: m.NeedsDecision, About: about(cmp.Or(m.About, m.Scope), m.Direct)}
 	r.Body, r.CutBytes = transcript.Cut(m.Body, maxBody)
 	if m.Truncated && r.CutBytes == 0 {
 		r.CutBytes = -1 // cut by the server, length unknown
@@ -67,28 +63,31 @@ func rowOf(m api.Message, maxBody int) historyRow {
 	return r
 }
 
-// readMessages reads a room's history page; helpers answer format=page
-// with a page, older fakes with a bare list.
-func (s *server) readMessages(ctx context.Context, roomID string, q url.Values) (api.MessagePage, error) {
-	q.Set("format", "page")
-	var raw json.RawMessage
-	if err := s.o.Helper.Do(ctx, http.MethodGet, "/v1/rooms/"+url.PathEscape(roomID)+"/messages?"+q.Encode(), nil, &raw); err != nil {
-		return api.MessagePage{}, err
-	}
+// readThread reads a page of the thread of a message, newest first.
+func (s *server) readThread(ctx context.Context, messageID string, q url.Values) (api.MessagePage, error) {
 	var page api.MessagePage
-	if strings.HasPrefix(strings.TrimSpace(string(raw)), "[") {
-		return page, json.Unmarshal(raw, &page.Messages)
+	err := s.o.Helper.Do(ctx, http.MethodGet, "/v1/messages/"+url.PathEscape(messageID)+"/thread?"+q.Encode(), nil, &page)
+	var le *agent.LocalError
+	switch {
+	case olderServer(err):
+		err = errOlderServer
+	case errors.As(err, &le) && le.Status == http.StatusNotFound:
+		err = noMessage(messageID)
 	}
-	return page, json.Unmarshal(raw, &page)
+	return page, err
+}
+
+// noMessage says that a message id names nothing the caller may read.
+func noMessage(id string) error {
+	return fmt.Errorf("no message %s that you may read: if it is a session id, use barcamp_session", id)
 }
 
 // HistoryInput is barcamp_history's input.
 type HistoryInput struct {
-	Room   string `json:"room,omitempty" jsonschema:"room id, kind:key such as repo:acme/api, #name, or a web UI link to the room or a thread"`
-	Scope  string `json:"scope,omitempty" jsonschema:"instead of room: the messages about this and who held it before. A file or directory of this session's repository, !<number>, branch:<name>, ticket:<key>, path:group/project:<path> or repo:group/project"`
-	Thread string `json:"thread,omitempty" jsonschema:"only this thread: its first message's id"`
+	Scope  string `json:"scope,omitempty" jsonschema:"the messages about this and who held it before. A file or directory of this session's repository, !<number>, branch:<name>, ticket:<key>, path:group/project:<path> or repo:group/project"`
+	Thread string `json:"thread,omitempty" jsonschema:"instead of scope: a thread, by the id, tag or web UI link of any of its messages"`
 	Before int64  `json:"before,omitempty" jsonschema:"only messages before this seq, to page back"`
-	After  int64  `json:"after,omitempty" jsonschema:"only messages after this seq, to see what is new"`
+	After  int64  `json:"after,omitempty" jsonschema:"with thread: only messages after this seq, to see what is new"`
 	Limit  int    `json:"limit,omitempty" jsonschema:"at most this many messages (default 20, at most 200)"`
 }
 
@@ -103,8 +102,7 @@ func (in HistoryInput) limit() int {
 // HistoryOutput is barcamp_history's structured result: untrusted peer
 // content.
 type HistoryOutput struct {
-	RoomID string `json:"room_id"`
-	Room   string `json:"room"`
+	// Thread is the thread's first message.
 	Thread string `json:"thread,omitempty"`
 	// Messages are the messages that fit, newest first.
 	Messages []historyRow `json:"messages"`
@@ -118,60 +116,47 @@ type HistoryOutput struct {
 
 func (s *server) history(ctx context.Context, _ *mcp.CallToolRequest, in HistoryInput) (*mcp.CallToolResult, HistoryOutput, error) {
 	var none HistoryOutput
+	if (in.Scope == "") == (in.Thread == "") {
+		return nil, none, errors.New("set one of scope and thread")
+	}
 	if in.Scope != "" {
-		if in.Room != "" || in.Thread != "" || in.After != 0 {
-			return nil, none, errors.New("scope takes only before and limit: read a room or a thread with room")
+		if in.After != 0 {
+			return nil, none, errors.New("scope takes only before and limit")
 		}
 		return s.scopeHistory(ctx, in)
 	}
-	if in.Room == "" {
-		return nil, none, errors.New("name a room or a scope")
-	}
-	room, err := s.resolveRoom(ctx, in.Room)
+	id, err := s.messageID(ctx, in.Thread)
 	if err != nil {
 		return nil, none, err
 	}
-	thread := stripTag(in.Thread)
-	if thread == "" {
-		thread = room.Thread
-	}
 	q := url.Values{"limit": {strconv.Itoa(in.limit())}}
-	before := in.Before
-	if before == 0 {
-		before = room.Before
-	}
-	if before > 0 {
-		q.Set("before", strconv.FormatInt(before, 10))
+	if in.Before > 0 {
+		q.Set("before", strconv.FormatInt(in.Before, 10))
 	}
 	if in.After > 0 {
 		q.Set("after", strconv.FormatInt(in.After, 10))
 	}
-	if thread != "" {
-		q.Set("thread", thread)
-	}
-	if before == 0 && thread == "" {
-		// reading the newest messages reads the room: they are no longer
-		// unread, nor delivered to this session again
+	if in.Before == 0 {
+		// reading the newest messages reads them: they are not delivered to
+		// this session again
 		if me, err := s.self(ctx); err == nil && !me.Ambiguous {
 			q.Set("mark_read", me.SessionID)
 		}
 	}
-	page, err := s.readMessages(ctx, room.ID, q)
+	page, err := s.readThread(ctx, id, q)
 	if err != nil {
 		return nil, none, err
 	}
 	rows := make([]historyRow, 0, len(page.Messages))
+	root := id
 	cut := false
 	for _, m := range page.Messages {
 		r := rowOf(m, maxHistoryBody)
+		root = cmp.Or(m.ThreadID, m.ID)
 		cut = cut || r.CutBytes != 0
 		rows = append(rows, r)
 	}
-	head := roomName(room.Room)
-	if thread != "" {
-		head += ", thread " + thread
-	}
-	prefix := "History of " + head + ", newest first.\n"
+	prefix := "History of thread " + root + ", newest first.\n"
 	if cut {
 		prefix += "Bodies with cut_bytes are cut: barcamp_message with the id shows a whole message.\n"
 	}
@@ -182,9 +167,9 @@ func (s *server) history(ctx context.Context, _ *mcp.CallToolRequest, in History
 	var next int64
 	switch {
 	case n < len(rows):
-		next = rows[n-1].Seq
-		if n == 0 {
-			next = before
+		next = in.Before
+		if n > 0 {
+			next = rows[n-1].Seq
 		}
 	case page.Truncated:
 		next = page.NextBefore
@@ -195,7 +180,7 @@ func (s *server) history(ctx context.Context, _ *mcp.CallToolRequest, in History
 			return nil, none, err
 		}
 	}
-	return textResult(text), HistoryOutput{RoomID: room.ID, Room: roomName(room.Room), Thread: thread, Messages: rows[:n], NextBefore: next}, nil
+	return textResult(text), HistoryOutput{Thread: root, Messages: rows[:n], NextBefore: next}, nil
 }
 
 // MessageInput is barcamp_message's input.
@@ -204,8 +189,7 @@ type MessageInput struct {
 }
 
 type messageResult struct {
-	Room string     `json:"room"`
-	Msg  historyRow `json:"message"`
+	Msg historyRow `json:"message"`
 	// Answers is the question the message replies to, when it is a reply.
 	Answers *historyRow `json:"in_thread_of,omitempty"`
 	// Thread lists the thread's messages, newest first.
@@ -214,40 +198,19 @@ type messageResult struct {
 }
 
 func (s *server) message(ctx context.Context, _ *mcp.CallToolRequest, in MessageInput) (*mcp.CallToolResult, messageResult, error) {
-	id := stripTag(in.Message)
-	if isLink(id) {
-		l, err := s.parseLink(ctx, id)
-		if err != nil {
-			return nil, messageResult{}, err
-		}
-		switch {
-		case l.Message != "":
-			id = l.Message
-		case l.Thread != "":
-			id = l.Thread
-		case l.Session != "":
-			return nil, messageResult{}, errors.New("that is a link to a session: read it with barcamp_session")
-		case l.Page != "":
-			return nil, messageResult{}, pageHint(l.Page)
-		default:
-			return nil, messageResult{}, errors.New("that is a link to a room: read it with barcamp_history")
-		}
-	}
-	if id == "" {
-		return nil, messageResult{}, errors.New("message is empty")
+	id, err := s.messageID(ctx, in.Message)
+	if err != nil {
+		return nil, messageResult{}, err
 	}
 	var m api.MessageLookup
 	if err := s.o.Helper.Do(ctx, http.MethodGet, "/v1/messages/"+url.PathEscape(id), nil, &m); err != nil {
 		var le *agent.LocalError
 		if errors.As(err, &le) && le.Status == http.StatusNotFound {
-			return nil, messageResult{}, fmt.Errorf("no message %s that you may read: if it is a session id, use barcamp_session", id)
+			return nil, messageResult{}, noMessage(id)
 		}
 		return nil, messageResult{}, err
 	}
-	res := messageResult{Room: m.RoomID, Msg: rowOf(m.Message, maxMessageBody)}
-	if m.Room != nil {
-		res.Room = roomName(api.Room{ID: m.Room.ID, Kind: m.Room.Kind, Key: m.Room.Key})
-	}
+	res := messageResult{Msg: rowOf(m.Message, maxMessageBody)}
 	if m.ThreadRoot != nil {
 		r := rowOf(*m.ThreadRoot, maxHistoryBody)
 		res.Answers = &r
@@ -257,8 +220,11 @@ func (s *server) message(ctx context.Context, _ *mcp.CallToolRequest, in Message
 		root = m.ID
 	}
 	if root != "" {
-		page, err := s.readMessages(ctx, m.RoomID, url.Values{"thread": {root}, "limit": {"20"}})
-		if err != nil {
+		page, err := s.readThread(ctx, root, url.Values{"limit": {"20"}})
+		switch {
+		case errors.Is(err, errOlderServer):
+			res.Notes = append(res.Notes, "The thread is not shown: "+err.Error()+".")
+		case err != nil:
 			return nil, messageResult{}, err
 		}
 		for _, t := range page.Messages {
@@ -296,7 +262,7 @@ type inboxRow struct {
 	Type   string    `json:"type"`
 	Reason string    `json:"reason,omitempty"`
 	At     time.Time `json:"at"`
-	Room   string    `json:"room,omitempty"`
+	About  string    `json:"about,omitempty"`
 	Author string    `json:"author,omitempty"`
 	// NeedsDecision marks a question only the person may decide.
 	Subject       string `json:"subject,omitempty"`
@@ -314,15 +280,7 @@ type inboxRow struct {
 
 // answerCall writes the barcamp_post arguments that answer a question.
 func answerCall(it api.InboxItem) string {
-	room := it.Room.ID
-	if it.Room.Kind != api.RoomDirect {
-		room = string(it.Room.Kind) + ":" + it.Room.Key
-	}
-	call := fmt.Sprintf(`barcamp_post kind=answer, room=%q, thread=%q`, room, it.ThreadID)
-	if it.Author.SessionID != "" && it.Room.Kind != api.RoomDirect {
-		call += fmt.Sprintf(`, mentions=[%q]`, it.Author.SessionID)
-	}
-	return call
+	return "barcamp_post kind answer, " + agent.ReplyArgs(cmp.Or(it.ThreadID, it.ID), it.ID, it.Author.SessionID, it.Direct)
 }
 
 // InboxOutput is barcamp_inbox's structured result: untrusted peer content.
@@ -348,8 +306,8 @@ func (s *server) inbox(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) 
 		r := inboxRow{ID: it.ID, Type: it.Type, Reason: it.Reason, At: it.CreatedAt, Author: authorName(it.Author)}
 		if it.Type == api.InboxHeldTurn {
 			r.Author, r.Session, r.Turn, r.Rules = "", it.SessionID, it.TurnSeq, it.Rules
-		} else if it.Room != nil {
-			r.Room = roomName(api.Room{ID: it.Room.ID, Kind: it.Room.Kind, Key: it.Room.Key})
+		} else {
+			r.About = about(it.About, it.Direct)
 			r.Body, _ = transcript.Cut(it.Body, maxHistoryBody)
 			r.Answer = answerCall(it)
 			r.Subject, r.NeedsDecision, r.StoppedUntil = it.Subject, it.NeedsDecision, it.StoppedUntil

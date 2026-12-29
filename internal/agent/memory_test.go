@@ -42,7 +42,7 @@ func TestMemoryEndpointsAndSearch(t *testing.T) {
 	if err := h.local.Do(ctx, "GET", "/v1/search?q=login", nil, nil); !errors.As(err, &le) || le.Status != 501 {
 		t.Fatalf("search = %v", err)
 	}
-	if err := h.local.Do(ctx, "POST", "/v1/messages", api.PostMessageRequest{RoomID: reg.Rooms[0].ID, Kind: api.KindNote, Body: "personal"}, nil); !errors.As(err, &le) || le.Status != 400 {
+	if err := h.local.Do(ctx, "POST", "/v1/messages", api.PostMessageRequest{RoomID: "room-of-an-older-client", Kind: api.KindNote, Body: "personal"}, nil); !errors.As(err, &le) || le.Status != 400 {
 		t.Fatalf("personal post = %v", err)
 	}
 }

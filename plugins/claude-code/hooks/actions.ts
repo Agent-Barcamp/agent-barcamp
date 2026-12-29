@@ -11,9 +11,10 @@ import type {
   InboxItem,
   Message,
   MessagePage,
-  PaneData,
-  Room,
   Responsibility,
+  Scope,
+  ScopeRow,
+  StatusPlace,
   Session,
   SearchHit,
   Seat,
@@ -21,7 +22,7 @@ import type {
   Snapshot,
   Turn,
 } from '../types'
-import { agentMayAnswer, agentPrompt, decisionPrompt, namedRooms, plain, questionAt, ruleNames, sessionFields, statusSegments } from './format'
+import { agentMayAnswer, agentPrompt, decisionPrompt, plain, questionAt, ruleNames, scopeRef, sessionFields, statusSegments } from './format'
 import { threadURL } from './rows'
 import { enc, settingsPath } from './helper'
 import type { FormatOptions } from './format'
@@ -31,7 +32,7 @@ import {
   getDismissed,
   getInbox,
   getPane,
-  getRoom,
+  getScope,
   getSelected,
   getSnapshot,
   getThread,
@@ -39,7 +40,7 @@ import {
   noHelper,
   setDismissed,
   setInbox,
-  setRoom,
+  setScope,
   setSelected,
   setSnapshot,
   setThread,
@@ -66,13 +67,13 @@ export const HELPER_DOWN =
 
 /** What the person reads while Agent Barcamp is switched off. */
 export const SWITCHED_OFF =
-  'Agent Barcamp is off: sessions join no rooms, get no messages and keep no memory. /barcamp on turns it back on.'
+  'Agent Barcamp is off: sessions get no messages and keep no memory. /barcamp on turns it back on.'
 
-/** How many messages the pane lists, and reads of each joined room. */
+/** How many messages the pane lists about a scope or of a thread. */
 export const MESSAGES_SHOWN = 30
 
-/** Milliseconds after which a room is read again although nothing new was written there, so a deletion shows. */
-const ROOM_MAX_AGE = 30_000
+/** Milliseconds after which the messages about a scope are read again. */
+const FEED_MAX_AGE = 10_000
 
 /** Whether a poll since this module loaded found the helper connected. */
 let connectedOnce = false
@@ -148,7 +149,7 @@ export async function flip($: EngineInterface, args: readonly string[]): Promise
  * Registers this session with the helper once the workstation signs in, or
  * is signed in, and the helper does not know the session: a session that
  * started before the sign-in, in which the person typed /barcamp enrol, or
- * whose sign-in ran elsewhere, would otherwise never join its rooms.
+ * whose sign-in ran elsewhere, would otherwise never connect.
  */
 async function ensureRegistered($: EngineInterface, status: HelperStatus | null): Promise<void> {
   const state = status?.enrolment?.state
@@ -263,65 +264,73 @@ export async function refreshPane($: EngineInterface): Promise<void> {
   if (status === null) return
   await refreshInbox($, status.for_you)
   await refreshSeats($, status)
-  await refreshRooms($, status)
+  await refreshScopes($, status)
   if ((status.memory?.state ?? 'off') !== 'off') await refreshTurns($)
 }
 
-/** The room the list is narrowed to, '' for all of them. */
-export async function selectedRoom($: EngineInterface, status: HelperStatus | null): Promise<string> {
-  const picked = await getRoom($)
-  return namedRooms(status).some(one => one.id === picked) ? picked : ''
+/** A place of the session as a scope. */
+function placeScope({ kind, key }: StatusPlace): Scope {
+  return kind === 'repo' ? { kind, repo: key, key: '' } : { kind, key }
+}
+
+/** The session's repository and ticket, then what else it holds, each scope once. */
+function scopeRows(places: readonly StatusPlace[], held: readonly Responsibility[]): ScopeRow[] {
+  const rows = new Map<string, ScopeRow>()
+  for (const place of places) {
+    const scope = placeScope(place)
+    rows.set(scopeRef(scope), { scope, holds: [], online: place.online })
+  }
+  for (const { kind, scope } of held) {
+    const ref = scopeRef(scope)
+    const row = rows.get(ref) ?? { scope, holds: [] }
+    if (!row.holds.includes(kind)) row.holds.push(kind)
+    rows.set(ref, row)
+  }
+  return [...rows.values()]
+}
+
+/** The row the pane shows the messages of: the picked one, else the first. */
+export async function selectedScope($: EngineInterface, rows: readonly ScopeRow[]): Promise<ScopeRow | undefined> {
+  const picked = await getScope($)
+  return rows.find(row => scopeRef(row.scope) === picked) ?? rows[0]
 }
 
 /**
- * Reads the joined rooms' messages, and the open thread's. Nothing is marked
- * read: `mark_read` would also keep the messages from this session's agent.
+ * Reads what the session holds, the messages about the selected scope and the
+ * open thread's. Nothing is marked read: `mark_read` would also keep the
+ * messages from this session's agent.
  */
-async function refreshRooms($: EngineInterface, status: HelperStatus): Promise<void> {
-  const thread = await getThread($)
-  const joined = namedRooms(status)
-  if (joined.length === 0 && thread === null) return
+async function refreshScopes($: EngineInterface, status: HelperStatus): Promise<void> {
   const { helper } = await bind($)
-  const listed = await helper.call<Room[]>('GET', '/v1/rooms?scope=joined')
-  const info = new Map((listed.kind === 'ok' ? (listed.data ?? []) : []).map(one => [one.id, one]))
+  const id = status.session_id
+  const held = id ? await helper.call<Responsibility[]>('GET', `/v1/sessions/${enc(id)}/responsibilities`) : undefined
+  const rows = scopeRows(status.places ?? [], held?.kind === 'ok' ? (held.data ?? []) : [])
+  await updatePane($, { scopes: rows })
+  const selected = await selectedScope($, rows)
+  if (selected) await readFeed($, helper, selected.scope, id)
+  const thread = await getThread($)
+  if (thread === null) return
+  const reply = await helper.call<MessagePage>('GET', `/v1/messages/${enc(thread.id)}/thread?limit=50`)
+  // The helper answers newest first; a thread reads top to bottom.
+  if (reply.kind === 'ok') await updatePane($, { messages: [...(reply.data?.messages ?? [])].reverse() })
+  else if (reply.kind === 'failed' && reply.status === 404) await notice($, 'Threads need a newer Agent Barcamp server.')
+  else await notice($, failure('Thread', reply))
+}
+
+/** Reads the messages about `scope`, unless those held are about it and fresh. */
+async function readFeed($: EngineInterface, helper: Helper, scope: Scope, session: string | undefined): Promise<void> {
+  const ref = scopeRef(scope)
   const now = await $.clock.now()
-  const held = (await getPane($)).rooms
-  const rooms: PaneData['rooms'] = {}
-  let failed: Reply<unknown> | undefined
-  await Promise.all(
-    joined.map(async ({ id }) => {
-      const last = info.get(id)?.last_message_at
-      const unread = info.get(id)?.unread ?? 0
-      const before = held[id]
-      if (before && info.has(id) && before.last === last && now - before.at < ROOM_MAX_AGE) {
-        rooms[id] = { ...before, unread }
-        return
-      }
-      const reply = await helper.call<MessagePage | Message[]>(
-        'GET',
-        `/v1/rooms/${enc(id)}/messages?limit=${MESSAGES_SHOWN}&format=page`,
-      )
-      if (reply.kind !== 'ok') {
-        failed = reply
-        // what was read stays, and is read again at the next refresh
-        rooms[id] = { messages: before?.messages ?? [], floor: before?.floor ?? 0, unread, at: 0 }
-        return
-      }
-      // a server without the page format answers the list alone
-      const page = Array.isArray(reply.data) ? { messages: reply.data } : reply.data
-      const floor = page.truncated ? (page.next_before ?? 0) : 0
-      rooms[id] = { messages: page.messages ?? [], floor, unread, last, at: now }
-    }),
+  const { feed } = await getPane($)
+  if (feed?.ref === ref && now - feed.at < FEED_MAX_AGE) return
+  const query = `kind=${enc(scope.kind)}&repo=${enc(scope.repo ?? '')}&key=${enc(scope.key)}&history=1`
+  const reply = await helper.call<{ history?: { messages?: Message[] } }>(
+    'GET',
+    `/v1/responsibilities?${query}${session ? `&session=${enc(session)}` : ''}`,
   )
-  await updatePane($, { rooms })
-  if (thread !== null) {
-    const path = `/v1/rooms/${enc(thread.room.id)}/messages?limit=50&thread=${enc(thread.id)}`
-    const reply = await helper.call<Message[]>('GET', path)
-    // The helper answers newest first; a thread reads top to bottom.
-    if (reply.kind === 'ok') await updatePane($, { messages: [...(reply.data ?? [])].reverse() })
-    else failed = reply
-  }
-  if (failed) await notice($, failure('Room history', failed))
+  if (reply.kind !== 'ok') return notice($, failure('Messages', reply))
+  const history = reply.data?.history
+  await updatePane($, { feed: { ref, messages: history && (history.messages ?? []), at: now } })
 }
 
 async function refreshSeats($: EngineInterface, status: HelperStatus): Promise<void> {
@@ -336,7 +345,7 @@ async function refreshSeats($: EngineInterface, status: HelperStatus): Promise<v
     for (const session of sessions) {
       // a server without the state filter lists stopped sessions too
       if (session.state === 'ended') stopped++
-      else seats.push({ session, rooms: [] })
+      else seats.push({ session })
     }
     const last = sessions.at(-1)?.started_at
     if (sessions.length < 200 || !last || before === '&before=' + enc(last)) break
@@ -392,23 +401,25 @@ export async function scrollTo($: EngineInterface, section: Section): Promise<vo
   }
 }
 
-/** Narrows the list to a room; picking the narrowed one again shows all. */
-export async function pickRoom($: EngineInterface, id: string): Promise<void> {
-  const shown = (await getThread($)) === null && (await getRoom($)) === id
-  await setRoom($, shown ? '' : id)
+/** Shows the messages about a scope. */
+export async function pickScope($: EngineInterface, row: ScopeRow): Promise<void> {
+  await setScope($, scopeRef(row.scope))
   await setThread($, null)
   await refreshPane($)
 }
 
 /**
- * The pane shows the message's thread in place of the rooms' messages,
+ * The pane shows the message's thread in place of the messages about a scope,
  * keeping the conversation read-only.
  */
-export async function openThread($: EngineInterface, item: Pick<InboxItem, 'id' | 'room' | 'thread_id'>): Promise<void> {
-  if (item.room === undefined) return
-  await setThread($, { id: item.thread_id ?? item.id, room: item.room })
+export async function openThread(
+  $: EngineInterface,
+  item: Pick<InboxItem, 'id' | 'thread_id' | 'about' | 'scope' | 'direct' | 'room'>,
+): Promise<void> {
+  const { id, thread_id, about, scope, direct, room } = item
+  await setThread($, { id: thread_id ?? id, about, scope, direct, room })
   await updatePane($, { messages: [] })
-  await openPane($, 'rooms', true)
+  await openPane($, 'scopes', true)
 }
 
 export async function closeThread($: EngineInterface): Promise<void> {
@@ -422,7 +433,7 @@ export async function closeThread($: EngineInterface): Promise<void> {
  */
 export async function openInWeb($: EngineInterface, item: InboxItem): Promise<void> {
   const server = (await getSnapshot($)).status?.server
-  const url = item.room && threadURL(server, { id: item.id, room_id: item.room.id, thread_id: item.thread_id })
+  const url = threadURL(server, item)
   if (!url) return openThread($, item)
   const { sysname } = await $.session.machine()
   try {
@@ -471,7 +482,7 @@ export async function stepQuestion($: EngineInterface, step: number): Promise<vo
 }
 
 /**
- * Takes a question off the person's list; it stays in its room. The band
+ * Takes a question off the person's list; it stays open. The band
  * offers to bring it back for a while.
  */
 export async function dismiss($: EngineInterface, item: InboxItem): Promise<void> {
@@ -491,7 +502,7 @@ export async function restore($: EngineInterface, item: InboxItem): Promise<void
   const reply = await helper.call('POST', `/v1/inbox/${enc(item.id)}/restore`)
   await setDismissed($, null)
   if (reply.kind === 'failed' && reply.status === 404) {
-    $.ui.toast('Bringing a question back needs a newer Agent Barcamp server. It is still in its room.', { timeoutMs: 8000 })
+    $.ui.toast('Bringing a question back needs a newer Agent Barcamp server. The question stays open.', { timeoutMs: 8000 })
   } else if (reply.kind !== 'ok') {
     $.ui.toast(failure('Undo', reply), { timeoutMs: 8000 })
   }
@@ -509,7 +520,7 @@ export function heldTurnName(item: InboxItem, mySession: string): string {
 export async function releaseHeld($: EngineInterface, item: InboxItem): Promise<void> {
   const mine = (await getSnapshot($)).status?.session_id ?? ''
   const found = item.rules?.length ? ` The scan found what may be ${ruleNames(item.rules)} in it.` : ''
-  const question = `Release ${heldTurnName(item, mine)}? Readers of its rooms can then search and read it.${found}`
+  const question = `Release ${heldTurnName(item, mine)}? Readers of its repository can then search and read it.${found}`
   if (!(await confirm($, question, 'Release'))) return
   const { helper } = await bind($)
   const reply = await helper.call('POST', `/v1/sessions/${enc(item.session_id ?? '')}/turns/${item.turn_seq ?? 0}/release`)
@@ -551,7 +562,7 @@ export async function holdTurn($: EngineInterface, seq: number): Promise<void> {
  * the server's scan held for review.
  */
 export async function releaseTurn($: EngineInterface, seq: number, heldForReview = false): Promise<void> {
-  if (heldForReview && !(await confirm($, `Release part ${seq} of this session? Readers of its rooms can then search and read it.`, 'Release'))) {
+  if (heldForReview && !(await confirm($, `Release part ${seq} of this session? Readers of its repository can then search and read it.`, 'Release'))) {
     return
   }
   const { helper, harnessSessionId } = await bind($)
@@ -645,8 +656,8 @@ export async function setPrivate($: EngineInterface, isPrivate: boolean): Promis
 
 /**
  * `/barcamp enrol [<server URL>] [replace]`: the helper signs the workstation
- * in, to the configured server when no URL is given, and this session joins
- * its rooms once signed in.
+ * in, to the configured server when no URL is given, and this session
+ * connects once signed in.
  */
 export async function enrol($: EngineInterface, server: string, replace: boolean): Promise<string> {
   const { helper } = await bind($)
@@ -664,31 +675,10 @@ export async function enrol($: EngineInterface, server: string, replace: boolean
   if (st.state === 'failed') {
     return `Signing in to ${where} failed: ${st.error ?? 'no reason given'}. Check the server URL and try again with /barcamp enrol <server URL>.`
   }
-  // the poll registers this session with the helper, which joins it once signed in
+  // the poll registers this session with the helper, which connects it once signed in
   await poll($)
-  if (st.state === 'enrolled') return `Signed in to ${where}. This session joins its rooms in a moment.`
+  if (st.state === 'enrolled') return `Signed in to ${where}. This session connects in a moment.`
   if (st.state !== 'enrolling') return `Signing in to ${where} did not start. Try again with /barcamp enrol <server URL>.`
   const page = st.sign_in_url ? ` If no browser window opened, open ${st.sign_in_url}` : ''
-  return `A browser window opened to sign in to ${where}. This session joins its rooms once you signed in.${page}`
-}
-
-export async function join($: EngineInterface, kind: string, key: string): Promise<string> {
-  if ((kind !== 'repo' && kind !== 'task') || key === '') {
-    return 'Usage: /barcamp join repo <group/project> | /barcamp join task <TICKET-1>'
-  }
-  const current = await poll($)
-  if (current.reason === 'absent') return HELPER_DOWN
-  const status = current.status
-  const enrolment = status?.enrolment?.state
-  if (enrolment === 'not_enrolled' || enrolment === 'failed') {
-    return 'This workstation is not signed in to Agent Barcamp: sign in with /barcamp enrol first.'
-  }
-  if (!status?.session_id) return 'This session is not connected to the Agent Barcamp server yet; try again in a moment.'
-  const { helper } = await bind($)
-  const reply = await helper.call('POST', '/v1/rooms/join', {
-    session_id: status.session_id,
-    kind,
-    key,
-  })
-  return reply.kind === 'ok' ? `Joined ${kind} room ${key}.` : failure('Join', reply)
+  return `A browser window opened to sign in to ${where}. This session connects once you signed in.${page}`
 }

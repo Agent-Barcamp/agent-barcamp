@@ -137,7 +137,7 @@ func TestEndToEndWithRealServer(t *testing.T) {
 	}
 	// without any configuration: branch and workstation, no ticket
 	if reg.Session.Repo != "acme/api" || !slices.Equal(names(reg.Session.Attributes), []string{"branch=feat/PROJ-12-login", "workstation=laptop"}) ||
-		strings.Join(kinds, ",") != "repo acme/api" {
+		len(kinds) != 0 {
 		t.Fatalf("registration = %+v, rooms %v", reg.Session, kinds)
 	}
 

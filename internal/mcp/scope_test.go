@@ -39,9 +39,9 @@ func TestPostWithScopeSaysWhomItReached(t *testing.T) {
 			t.Fatalf("%q lacks %q", text, want)
 		}
 	}
-	// without a room, the repository's
+	// the scope alone addresses it
 	req := h.bodies["POST /v1/messages"].(api.PostMessageRequest)
-	if req.RoomID != roomID || req.Scope == nil || *req.Scope != scope {
+	if req.RoomID != "" || req.Scope == nil || *req.Scope != scope {
 		t.Fatalf("request %+v", req)
 	}
 	answer(&api.ScopeReach{NobodyResponsible: true}, &scope)
@@ -59,10 +59,6 @@ func TestPostWithScopeSaysWhomItReached(t *testing.T) {
 	answer(&api.ScopeReach{Pinned: true}, &scope)
 	if text = post("note"); !strings.Contains(text, "Pinned to ci/pipeline") {
 		t.Fatalf("pinned: %q", text)
-	}
-	answer(nil, nil)
-	if text = post("warning"); !strings.Contains(text, "older") || !strings.Contains(text, "ignored the scope") {
-		t.Fatalf("older server: %q", text)
 	}
 	if text, isErr := callTool("barcamp_post", map[string]any{"subject": "gist", "kind": "note", "scope": "tickets:A-1", "body": "x"}); !isErr || !strings.Contains(text, "unknown kind") {
 		t.Fatalf("bad scope: %q", text)
@@ -151,8 +147,7 @@ func TestHistoryOfAScope(t *testing.T) {
 	sc := api.Scope{Kind: api.ScopeMergeRequest, Repo: "acme/platform", Key: "463"}
 	path := "/v1/responsibilities?history=1&key=463&kind=merge_request&repo=acme%2Fplatform"
 	answers[path] = api.ScopeLookup{Scope: &sc, History: &api.ScopeHistory{
-		Messages: []api.ScopeNotice{{Message: api.Message{ID: "m1", Seq: 7, Kind: api.KindWarning, Body: "do not merge yet", Scope: &sc},
-			Room: api.RoomLink{ID: roomID, Kind: api.RoomRepo, Key: "acme/platform"}}},
+		Messages:   []api.ScopeNotice{{Message: api.Message{ID: "m1", Seq: 7, Kind: api.KindWarning, Body: "do not merge yet", Scope: &sc}}},
 		NextBefore: 7,
 		HeldBefore: []api.PastHolder{{Holder: api.Principal{SessionID: otherID, SessionHandle: "pale-frost-97"}, Kind: api.Claims, Scope: sc,
 			Until: time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)}},
@@ -173,7 +168,7 @@ func TestHistoryOfAScope(t *testing.T) {
 	if text, isErr := callTool("barcamp_history", map[string]any{"scope": "alert:x"}); !isErr || !strings.Contains(text, "no history") {
 		t.Fatalf("none: %q", text)
 	}
-	for _, bad := range []map[string]any{{}, {"room": roomID, "scope": "!463"}, {"scope": "!463", "thread": "m1"}, {"scope": "!463", "after": 3}} {
+	for _, bad := range []map[string]any{{}, {"thread": rootID, "scope": "!463"}, {"scope": "!463", "after": 3}} {
 		if text, isErr := callTool("barcamp_history", bad); !isErr {
 			t.Fatalf("%v: %q", bad, text)
 		}

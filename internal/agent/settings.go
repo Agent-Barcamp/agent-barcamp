@@ -14,8 +14,8 @@ import (
 
 // settingsFile is the workstation's settings in the config directory, which
 // an organization's plugin or a provisioning tool writes to point the
-// workstation at its server and to configure its sessions' attributes and
-// rooms (docs/session-attributes.md).
+// workstation at its server and to configure its sessions' attributes
+// (docs/session-attributes.md).
 const settingsFile = "config.json"
 
 // Local sources: only the workstation's own configuration may use them,
@@ -60,7 +60,8 @@ type settings struct {
 	// Attributes, when set, take precedence over the server's declarations
 	// of the same names; see mergeConfig.
 	Attributes []localAttribute `json:"attributes,omitempty"`
-	Rooms      api.RoomConfig   `json:"rooms"`
+	// Rooms is checked and ignored: helpers before 0.18.0 joined by it.
+	Rooms api.RoomConfig `json:"rooms"`
 }
 
 // repositorySettings says how the repository is read from the session's

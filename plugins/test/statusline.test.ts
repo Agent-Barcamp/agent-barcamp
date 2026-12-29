@@ -51,34 +51,23 @@ const connected = (online: number) =>
   ({
     reason: 'ok',
     at: 0,
-    status: {
-      connected: true,
-      online,
-      rooms: [
-        { id: 'r', kind: 'repo', key: 'acme/api', online },
-        { id: 'g', kind: 'general', key: 'general', online: 1 },
-      ],
-    },
+    status: { connected: true, online, places: [{ kind: 'repo', key: 'acme/api', online }] },
   }) as const
 
-test('the pane header names the open room and who is around its fire', () => {
-  assert.equal(plain(paneHeader(connected(3), 'r')), '▲ Agent Barcamp  #acme/api · 3 around the fire')
-  assert.equal(plain(paneHeader(connected(3), 'g')), '▲ Agent Barcamp  #general · alone so far')
-  assert.equal(plain(paneHeader(connected(3), '')), '▲ Agent Barcamp  #acme/api · 3 around the fire')
-  assert.equal(paneHeader(connected(3), 'r')[0]?.color, 'brand')
+test('the pane header names the repository and who is around its fire', () => {
+  assert.equal(plain(paneHeader(connected(3))), '▲ Agent Barcamp  acme/api · 3 around the fire')
+  assert.equal(plain(paneHeader(connected(1))), '▲ Agent Barcamp  acme/api · alone so far')
+  assert.equal(paneHeader(connected(3))[0]?.color, 'brand')
 })
 
 test('the pane header puts the fire out with the reason', () => {
-  assert.equal(plain(paneHeader({ reason: 'absent', at: 0, status: null }, '')), '△ Agent Barcamp  helper not running · start a new session')
-  const off = paneHeader({ reason: 'ok', at: 0, status: { connected: false } }, '')
+  assert.equal(plain(paneHeader({ reason: 'absent', at: 0, status: null })), '△ Agent Barcamp  helper not running · start a new session')
+  const off = paneHeader({ reason: 'ok', at: 0, status: { connected: false } })
   assert.equal(plain(off), '△ Agent Barcamp  disconnected, retrying')
   assert.equal(off[1]?.color, 'error')
   // before the first connection it is no failure
-  const first = paneHeader({ reason: 'ok', at: 0, status: { connected: false }, connectedOnce: false }, '')
+  const first = paneHeader({ reason: 'ok', at: 0, status: { connected: false }, connectedOnce: false })
   assert.equal(plain(first), '△ Agent Barcamp  connecting…')
   assert.equal(first[1]?.color, 'muted')
-  assert.equal(
-    plain(paneHeader({ reason: 'ok', at: 0, status: { connected: true, rooms: [] } }, '')),
-    '▲ Agent Barcamp  no rooms yet',
-  )
+  assert.equal(plain(paneHeader({ reason: 'ok', at: 0, status: { connected: true } })), '▲ Agent Barcamp  no repository')
 })

@@ -1,15 +1,15 @@
-# Session attributes and rooms
+# Session attributes
 
 ## Overview
 
-Every session carries a few fixed fields that rooms and access control depend on: its id, its owner, its harness and harness session id, its state, whether it is private, its start, end and last heartbeat, and its **repositories**: the one it works in now and every one it worked in. Each transcript turn carries the repositories it touched, the key of access control (see [the design](./design.md#repositories-of-a-turn)). Everything else a session tells others, such as its branch, its ticket or what it is working on, is a configured **attribute**: an ordered list of `{name, label, value, visibility}` that presence, the status line, the web UI and the MCP tools show as they are, and that session lists, presence and search filter by (`name=value`).
+Every session carries a few fixed fields that delivery and access control depend on: its id, its owner, its harness and harness session id, its state, whether it is private, its start, end and last heartbeat, and its **repositories**: the one it works in now and every one it worked in. Each transcript turn carries the repositories it touched, the key of access control (see [the design](./design.md#repositories-of-a-turn)). Everything else a session tells others, such as its branch, its ticket or what it is working on, is a configured **attribute**: an ordered list of `{name, label, value, visibility}` that presence, the status line, the web UI and the MCP tools show as they are, and that session lists, presence and search filter by (`name=value`).
 
-Which attributes a session has, where their values come from and which rooms it joins at start is configuration, so each organization and team can follow its own workflow. Two places configure it:
+Which attributes a session has, where their values come from is configuration, so each organization and team can follow its own workflow. Two places configure it:
 
 - the **workstation's** `config.json` in the helper's configuration folder, which an organization's plugin or provisioning tool writes, as it writes `server` today, and which may use every source, including environment variables, git configuration and commands;
-- the **server's** session configuration (`--session-config`), which the server publishes to every helper and which may only declare attributes, switch built-in derivations and set room rules.
+- the **server's** session configuration (`--session-config`), which the server publishes to every helper and which may only declare attributes and switch built-in derivations.
 
-Without any configuration, a session has a `branch` and a `workstation` attribute and joins the room of its repository and `general`. Ticket keys are an organization's convention, so there is no ticket attribute and no ticket room until you configure one; [the example below](#reproduce-the-behaviour-before-attributes) does.
+Without any configuration, a session has a `branch` and a `workstation` attribute. Ticket keys are an organization's convention, so there is no ticket attribute until you configure one; [the example below](#reproduce-the-behaviour-before-attributes) does.
 
 ## Configuration
 
@@ -28,12 +28,7 @@ Both places share one schema. The workstation's `config.json` (`~/.config/agent-
     {"name": "email", "label": "E-mail", "visibility": "owner", "source": {"type": "git_config", "key": "user.email"}},
     {"name": "on_call", "label": "On call", "max_length": 40,
      "source": {"type": "command", "command": ["<on-call-tool>", "--me"], "timeout": "2s"}}
-  ],
-  "rooms": {
-    "repository": true,
-    "general": true,
-    "rules": [{"kind": "task", "attribute": "ticket"}]
-  }
+  ]
 }
 ```
 
@@ -96,26 +91,16 @@ The agent's text exists because generated titles are made early and never follow
 
 ### Rooms
 
-| Field | Meaning |
-|---|---|
-| `repository` | Join the room of the repository the session works in, and of every repository its turns touch (default `true`) |
-| `general` | Join the general room (default `true`); the server still lets only its configured group in |
-| `rules` | `{"kind": "repo" or "task", "attribute": "<name>"}`: join the room of that kind keyed by the attribute's value, when it has one |
-
-The helper only **proposes** rooms. Room kinds, and the providers that decide who may read them, stay server configuration: a `repo` room needs a repository the access provider (`--access-provider`) knows, and a `task` room a key that matches the server's `--task-key-pattern` and that its task provider (`--task-provider`) knows. The server joins the proposed rooms it can authorize and refuses the others, with a reason, in the registration's `refused` list, which the helper logs; an attribute's pattern on the workstation can never create a room the server cannot authorize. Rooms of other kinds are refused.
-
-The status line shows the joined rooms in this order: the repository's room, the rule rooms in rule order, `general`, then the rooms of other repositories the session's turns touched and rooms joined later with `barcamp_join`.
+Helpers before 0.18.0 also read `rooms` from both places. It is still accepted, and ignored.
 
 ## Precedence
 
 The helper combines the two places for every session:
 
 1. **Attributes**: the server's declarations in their order; a workstation declaration of the same name replaces the server's in place (`"disabled": true` removes it), and the workstation's other declarations follow in their order. When neither place declares attributes, the defaults apply: `branch` (`git_branch`) and `workstation` (`workstation`).
-2. **Room switches** (`repository`, `general`): the workstation's value, else the server's, else `true`.
-3. **Room rules**: the workstation's list when it sets one, even an empty one, else the server's.
-4. `server`, `repository` and `forge` come only from the workstation.
+2. `server`, `repository` and `forge` come only from the workstation.
 
-The helper reads `config.json` again at every heartbeat, so a plugin that rewrites it needs no restart; it fetches the server's configuration at most every 5 minutes. A `config.json` that does not validate is logged once and its attributes and rooms are ignored; its `server` still counts.
+The helper reads `config.json` again at every heartbeat, so a plugin that rewrites it needs no restart; it fetches the server's configuration at most every 5 minutes. A `config.json` that does not validate is logged once and its attributes are ignored; its `server` still counts.
 
 ## Security boundary
 
@@ -135,7 +120,7 @@ The server's configuration reaches every workstation, so it must not be able to 
 
 ## Reproduce the behaviour before attributes
 
-Until 0.5.0 every session had a branch, a ticket from the branch name and its workstation's name, and joined the room of its ticket. This server configuration (`--session-config`, or `sessionConfig` in the Helm chart) does the same for every workstation:
+Until 0.5.0 every session had a branch, a ticket from the branch name and its workstation's name, and was reached through its ticket. This server configuration (`--session-config`, or `sessionConfig` in the Helm chart) does the same for every workstation:
 
 ```json
 {
@@ -143,20 +128,16 @@ Until 0.5.0 every session had a branch, a ticket from the branch name and its wo
     {"name": "branch", "label": "Branch", "source": {"type": "git_branch"}},
     {"name": "ticket", "label": "Ticket", "source": {"type": "branch_regex", "pattern": "[A-Z][A-Z0-9]+-\\d+"}},
     {"name": "workstation", "label": "Workstation", "source": {"type": "workstation"}}
-  ],
-  "rooms": {
-    "rules": [{"kind": "task", "attribute": "ticket"}]
-  }
+  ]
 }
 ```
 
-Keep the server's task configuration as it is: `--task-provider` (`BARCAMP_TASK_PROVIDER`) and `--task-key-pattern` (`BARCAMP_TASK_KEY_PATTERN`) still decide which task keys exist, who may read their rooms and when they close. The `ticket` attribute's pattern only proposes keys; use the same pattern in both places, so that every proposed key is one the server accepts.
+Keep the server's task configuration as it is: `--task-provider` (`BARCAMP_TASK_PROVIDER`) and `--task-key-pattern` (`BARCAMP_TASK_KEY_PATTERN`) still decide which task keys exist and who may read what is about them. The `ticket` attribute's pattern only proposes keys; use the same pattern in both places, so that every proposed key is one the server accepts.
 
 | Before 0.5.0 | Now |
 |---|---|
-| `agent-barcamp agent --ticket-pattern <regex>` | A `ticket` attribute with `branch_regex` and a `task` room rule, in the server's or the workstation's configuration |
-| `--task-key-pattern`, `--task-provider`, Jira settings | Unchanged; they validate and authorize the keys that room rules propose |
-| Ticket room joined from the branch | `{"kind": "task", "attribute": "ticket"}` |
+| `agent-barcamp agent --ticket-pattern <regex>` | A `ticket` attribute with `branch_regex`, in the server's or the workstation's configuration |
+| `--task-key-pattern`, `--task-provider`, Jira settings | Unchanged; they validate and authorize ticket keys |
 | `workstation`, `branch`, `ticket` fields of a session | Attributes of those names |
 | `?ticket=` on `GET /api/v1/sessions` and `GET /api/v1/search` | `?attribute=ticket=<key>` |
 
@@ -168,7 +149,7 @@ Keep the server's task configuration as it is: `--task-provider` (`BARCAMP_TASK_
 
 ## See also
 
-- [The design](./design.md) for identity, rooms and permissions
+- [The design](./design.md) for identity and permissions
 - [The API](./api.md) for the endpoints and wire types
 - [The plugins](./plugins.md) for the helper's configuration folder
 - [Deployment](./deployment.md) for the server's flags and the Helm chart

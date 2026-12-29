@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"net/url"
 	"strings"
 	"testing"
 
@@ -58,42 +57,5 @@ func TestUnverifiedAndRelease(t *testing.T) {
 	// release needs no lookup, so it works for what no longer resolves
 	if text := must(t, callTool, "barcamp_responsibility", map[string]any{"action": "release", "scopes": []string{"path:acme/web:a.ts"}}); !strings.Contains(text, "Released") {
 		t.Fatalf("release: %q", text)
-	}
-}
-
-// A room keyed as the Git remote writes the repository is the scope's, also
-// when the provider writes it otherwise.
-func TestPostByScopeFindsItsRoom(t *testing.T) {
-	spelled := api.Scope{Kind: api.ScopeMergeRequest, Repo: "Acme/Platform", Key: "12"}
-	own := api.Room{ID: roomID, Kind: api.RoomRepo, Key: "acme/platform"}
-	stray := api.Room{ID: otherID, Kind: api.RoomRepo, Key: "Acme/Platform"}
-	other := api.Room{ID: otherID, Kind: api.RoomRepo, Key: "acme/web"}
-	for _, c := range []struct {
-		name, repo, want string
-		rooms            []api.Room
-	}{
-		{"own room", "Acme/Platform", own.ID, []api.Room{own}},
-		{"own room before another spelling", "Acme/Platform", own.ID, []api.Room{stray, own}},
-		{"other repository", "Acme/Web", other.ID, []api.Room{own, other}},
-	} {
-		sc := spelled
-		sc.Repo = c.repo
-		answers := checkedAnswers(api.CheckedScope{Scope: sc, CheckedOut: true})
-		query := "/v1/responsibilities?checks=1&key=12&kind=merge_request&repo=" + url.QueryEscape(c.repo)
-		// only another repository's lookup names the session
-		answers[query], answers[query+"&session="+sessID] = api.ScopeLookup{Scope: &sc}, api.ScopeLookup{Scope: &sc}
-		answers["/v1/rooms?scope=all"] = c.rooms
-		answers["POST /v1/messages"] = api.PostMessageResponse{
-			Message: api.Message{ID: "new", RoomID: c.want, Kind: api.KindWarning, Scope: &sc},
-			Reach:   &api.ScopeReach{NobodyResponsible: true}}
-		h, callTool := stubTools(t, answers)
-		text := must(t, callTool, "barcamp_post",
-			map[string]any{"subject": "gist", "kind": "warning", "scope": "merge_request:" + c.repo + ":12", "body": "x"})
-		if got := h.bodies["POST /v1/messages"].(api.PostMessageRequest).RoomID; got != c.want {
-			t.Errorf("%s: room %s, want %s", c.name, got, c.want)
-		}
-		if c.want == own.ID && !strings.Contains(text, "responsible for !12") {
-			t.Errorf("%s: %q", c.name, text)
-		}
 	}
 }

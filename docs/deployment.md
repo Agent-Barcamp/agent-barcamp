@@ -53,7 +53,7 @@ Every flag falls back to an environment variable: `--database-url` to `BARCAMP_D
 | `--access-cache-ttl` | `5m` | How long positive access answers are cached; negative ones are asked again after 30 seconds |
 | `--task-provider` | `pattern` | `pattern` (any key matching the pattern exists, none is ever done) or `jira` |
 | `--task-key-pattern` | `[A-Z][A-Z0-9]+-[0-9]+` | Ticket keys the server accepts for task rooms, also those room rules propose; and how it finds the ticket in the branch of a helper before 0.5.0 |
-| `--session-config` | | JSON file of the session attributes and room rules published to helpers ([Session attributes and rooms](./session-attributes.md)); only built-in derivations are accepted; empty publishes none |
+| `--session-config` | | JSON file of the session attributes published to helpers ([Session attributes](./session-attributes.md)); room rules in it are only used by helpers before 0.18.0; only built-in derivations are accepted; empty publishes none |
 | `--jira-url`, `--jira-user`, `--jira-token` | | Jira instance and read-only token; set the user for Jira Cloud, leave it empty to send the token as bearer |
 | `--services-config` | | JSON file of in-cluster agents' services (below); empty refuses service-account tokens |
 | `--service-account-audience` | `agent-barcamp` | Audience in-cluster agents' projected tokens must carry |

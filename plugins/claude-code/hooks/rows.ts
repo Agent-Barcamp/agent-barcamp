@@ -3,7 +3,7 @@
 // Every value a peer wrote goes through displayLine.
 
 import type { MessageKind, MessageLookup, Principal, Session } from '../types'
-import { displayLine, personName, scopeRef, stamp, stoppedText, subtitleOf, THEME, ticketOf } from './format.ts'
+import { aboutText, displayLine, isDirect, personName, stamp, stoppedText, subtitleOf, THEME, ticketOf } from './format.ts'
 import type { RowTime } from './format.ts'
 
 export { stamp }
@@ -59,43 +59,31 @@ export function whenText(sent: string, arrived: string | undefined, at: RowTime)
   return `${first} · arrived ${stamp(arrived, at)}${gap}`
 }
 
-/** `#acme/api`, or `direct` for a direct message. */
-function channel(message: MessageLookup): string {
-  if (message.room === undefined) return ''
-  return message.room.kind === 'direct' ? 'direct' : `#${displayLine(message.room.key, 80)}`
-}
-
 const joined = (...parts: string[]) => parts.filter(Boolean).join(' · ')
-
-/** The message's scope, seen from its room's repository; '' without one. */
-function scopeOf(message: MessageLookup): string {
-  if (message.scope === undefined) return ''
-  return scopeRef(message.scope, message.room?.kind === 'repo' ? message.room.key : '')
-}
 
 /** Why the message reached this session; its kind where the reason is unknown. */
 function why(message: MessageLookup): string {
-  const where = channel(message)
+  const what = aboutText(message)
   switch (message.delivery?.reason) {
     case 'question':
-      return joined('question to this session', where)
+      return joined('question to this session', what)
     case 'mention':
-      return joined('mentions this session', where)
+      return joined('mentions this session', what)
     case 'answer':
-      return joined("answer to your agent's question", where)
+      return joined("answer to your agent's question", what)
     case 'warning':
-      return where ? `! warning to everyone in ${where}` : '! warning'
+      return what ? `! warning about ${what}` : '! warning'
     case 'direct':
       return 'direct message'
     case 'claim':
     case 'scope': {
       const claimed = message.delivery.reason === 'claim'
       const works = message.kind === 'question' ? 'works on' : 'is responsible for'
-      const what = `${displayLine(message.kind, 20)} to whoever ${claimed ? 'claims' : works} ${scopeOf(message)}`
-      return joined(message.kind === 'warning' ? `! ${what}` : what, where)
+      const to = `${displayLine(message.kind, 20)} to whoever ${claimed ? 'claims' : works} ${what}`
+      return message.kind === 'warning' ? `! ${to}` : to
     }
     default:
-      return joined(displayLine(message.kind, 20), where)
+      return joined(displayLine(message.kind, 20), what)
   }
 }
 
@@ -155,16 +143,18 @@ const POSTED: Record<MessageKind, string> = {
 
 /**
  * The row of the agent's own post. `peers` are the sessions it is for; with
- * none, it is for the channel.
+ * none, it is for those of its scope or thread.
  */
 export function outgoingRow(message: MessageLookup, peers: readonly Principal[], at: RowTime): Row {
   const one = peers.length === 1 ? peers[0] : undefined
+  const what = aboutText(message)
+  const elsewhere = isDirect(message) ? 'direct message' : message.scope ? `whoever is responsible for ${what}` : what
   const to = one
     ? senderLines(one)
     : [
         peers.map(who => displayLine(who.session_handle ?? personName(who), 40)).join(', ') ||
           (message.mention_handles ?? []).map(handle => displayLine(handle, 40)).join(', ') ||
-          (message.scope ? `whoever is responsible for ${scopeOf(message)}` : channel(message)),
+          elsewhere,
       ]
   let then = 'for information'
   if (message.kind === 'question') {
@@ -175,7 +165,7 @@ export function outgoingRow(message: MessageLookup, peers: readonly Principal[],
     direction: 'sent',
     fields: [
       ...field('To', ...to),
-      ...field('Why', joined(POSTED[message.kind] ?? 'your agent posted', channel(message))),
+      ...field('Why', joined(POSTED[message.kind] ?? 'your agent posted', message.scope ? '' : what)),
       ...field('When', `sent ${stamp(message.created_at, at)}`),
       ...about(message),
       ...field('Next', then),
@@ -206,13 +196,9 @@ export function sessionURL(server: string | undefined, sessionId: string | undef
 }
 
 /**
- * The message's thread in the web UI, at the message: made of the server the
- * helper is enrolled with and ids only, or undefined where either is off.
+ * The message's thread in the web UI: made of the server the helper is
+ * enrolled with and the message's id only, or undefined where either is off.
  */
-export function threadURL(
-  server: string | undefined,
-  message: { id: string; room_id: string; thread_id?: string },
-): string | undefined {
-  const thread = message.thread_id || message.id
-  return webURL(server, [message.id, message.room_id, thread], `/rooms/${message.room_id}?thread=${thread}#m-${message.id}`)
+export function threadURL(server: string | undefined, message: { id: string }): string | undefined {
+  return webURL(server, [message.id], `/messages/${message.id}`)
 }

@@ -245,7 +245,8 @@ func TestScopedDelivery(t *testing.T) {
 	want(t, "resent", again[len(again)-1].Deliveries, api.Delivery{SessionID: dave.id, Urgency: api.UrgencyWake, Reason: api.ReasonClaim})
 	var inbox api.Inbox
 	dave.must(http.StatusOK, "GET", "/api/v1/me/inbox?session="+dave.id, nil, &inbox)
-	if inbox.Count != 1 || inbox.Items[0].ID != got.ID {
+	// newest first; the question that nobody held may have reached dave too
+	if inbox.Count == 0 || inbox.Items[0].ID != got.ID {
 		t.Fatalf("inbox %+v", inbox)
 	}
 	var n int

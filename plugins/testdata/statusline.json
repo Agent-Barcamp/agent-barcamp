@@ -1,5 +1,5 @@
 {
-  "comment": "Status line cases every renderer of the line (the Claude Code mod, the Codex statusline provider, the classic statusLine command) must match. Rooms show by their full key, as the web names them, in the order the helper gives them: the configured order of the rooms a session joined at start, then the others. `snapshot.at` and `now` are milliseconds; `line` is the plain text, `head_color` the colour role of the first segment (the fire and the name), `memory_color` the colour role of the memory part. `for_you_color`, where present, is the colour role of the `? N for you` part, which counts `for_you` less `held_turns`; held turns show as `⚠ N to review`. For a named session, `decisions` show as `⚑ N waits for you` in the attention colour (which `for_you_color` then names) and are not counted in `waiting`. `snapshot.opt_out`, where present, is what the person switched off (`off`, `memory_off`), from the helper or, without one, the workstation settings. `columns`, where present, is the width the line has: past it, repositories lose their owner part from the left behind an ellipsis, room by room, never their own name.",
+  "comment": "Status line cases every renderer of the line (the Claude Code mod, the Codex statusline provider, the classic statusLine command) must match. Places (the repository, then the ticket) show by their full key, in the order the helper gives them; a ticket that stands beside the handle is not named again. `snapshot.at` and `now` are milliseconds; `line` is the plain text, `head_color` the colour role of the first segment (the fire and the name), `memory_color` the colour role of the memory part. `for_you_color`, where present, is the colour role of the `? N for you` part, which counts `for_you` less `held_turns`; held turns show as `⚠ N to review`. For a named session, `decisions` show as `⚑ N waits for you` in the attention colour (which `for_you_color` then names) and are not counted in `waiting`. `snapshot.opt_out`, where present, is what the person switched off (`off`, `memory_off`), from the helper or, without one, the workstation settings. `columns`, where present, is the width the line has: past it, repositories lose their owner part from the left behind an ellipsis, one place after the other, never their own name.",
   "cases": [
     {
       "name": "a named session shows its own exchanges",
@@ -13,11 +13,21 @@
           "session_handle": "quiet-creek-12",
           "talking": 3,
           "waiting": 2,
-          "rooms": [{"id":"r","kind":"repo","key":"acme/api","online":4}],
-          "memory": {"state":"pending","pending_turn":12,"upload_in_seconds":100}
+          "memory": {
+            "state": "pending",
+            "pending_turn": 12,
+            "upload_in_seconds": 100
+          },
+          "places": [
+            {
+              "kind": "repo",
+              "key": "acme/api",
+              "online": 4
+            }
+          ]
         }
       },
-      "line": "▲ barcamp  quiet-creek-12  #acme/api  ⇄ 3 talking · 2 waiting  memory ↑ uploads in 1:40",
+      "line": "▲ barcamp  quiet-creek-12  acme/api  ⇄ 3 talking · 2 waiting  memory ↑ uploads in 1:40",
       "memory_color": "muted",
       "head_color": "brand"
     },
@@ -34,11 +44,55 @@
           "session_ticket": "PROJ-319",
           "talking": 3,
           "waiting": 2,
-          "rooms": [{"id":"r","kind":"repo","key":"acme/api","online":4}],
-          "memory": {"state":"pending","pending_turn":12,"upload_in_seconds":100}
+          "memory": {
+            "state": "pending",
+            "pending_turn": 12,
+            "upload_in_seconds": 100
+          },
+          "places": [
+            {
+              "kind": "repo",
+              "key": "acme/api",
+              "online": 4
+            }
+          ]
         }
       },
-      "line": "▲ barcamp  quiet-creek-12 · PROJ-319  #acme/api  ⇄ 3 talking · 2 waiting  memory ↑ uploads in 1:40",
+      "line": "▲ barcamp  quiet-creek-12 · PROJ-319  acme/api  ⇄ 3 talking · 2 waiting  memory ↑ uploads in 1:40",
+      "memory_color": "muted",
+      "head_color": "brand"
+    },
+    {
+      "name": "the ticket beside the handle is not named again",
+      "time_zone": "UTC",
+      "now": 0,
+      "snapshot": {
+        "reason": "ok",
+        "at": 0,
+        "status": {
+          "connected": true,
+          "session_handle": "quiet-creek-12",
+          "session_ticket": "PROJ-319",
+          "talking": 0,
+          "waiting": 0,
+          "places": [
+            {
+              "kind": "repo",
+              "key": "acme/api",
+              "online": 2
+            },
+            {
+              "kind": "ticket",
+              "key": "PROJ-319",
+              "online": 1
+            }
+          ],
+          "memory": {
+            "state": "uploading"
+          }
+        }
+      },
+      "line": "▲ barcamp  quiet-creek-12 · PROJ-319  acme/api  ⇄ 0 talking · 0 waiting  memory ↑ uploading",
       "memory_color": "muted",
       "head_color": "brand"
     },
@@ -55,11 +109,20 @@
           "talking": 2,
           "waiting": 1,
           "decisions": 1,
-          "rooms": [{"id":"r","kind":"repo","key":"acme/api","online":4},{"id":"g","kind":"general","key":"general","online":4}],
-          "memory": {"state":"ok","last_upload":"1970-01-01T14:02:00Z"}
+          "memory": {
+            "state": "ok",
+            "last_upload": "1970-01-01T14:02:00Z"
+          },
+          "places": [
+            {
+              "kind": "repo",
+              "key": "acme/api",
+              "online": 4
+            }
+          ]
         }
       },
-      "line": "▲ barcamp  deep-blanket-39  #acme/api #general  ⚑ 1 waits for you  ⇄ 2 talking  memory ✓ 14:02",
+      "line": "▲ barcamp  deep-blanket-39  acme/api  ⚑ 1 waits for you  ⇄ 2 talking  memory ✓ 14:02",
       "memory_color": "ok",
       "for_you_color": "attention",
       "head_color": "brand"
@@ -77,11 +140,19 @@
           "talking": 2,
           "waiting": 3,
           "decisions": 2,
-          "rooms": [{"id":"r","kind":"repo","key":"acme/api","online":4}],
-          "memory": {"state":"uploading"}
+          "memory": {
+            "state": "uploading"
+          },
+          "places": [
+            {
+              "kind": "repo",
+              "key": "acme/api",
+              "online": 4
+            }
+          ]
         }
       },
-      "line": "▲ barcamp  deep-blanket-39  #acme/api  ⚑ 2 wait for you  ⇄ 2 talking · 1 waiting  memory ↑ uploading",
+      "line": "▲ barcamp  deep-blanket-39  acme/api  ⚑ 2 wait for you  ⇄ 2 talking · 1 waiting  memory ↑ uploading",
       "memory_color": "muted",
       "for_you_color": "attention",
       "head_color": "brand"
@@ -95,40 +166,32 @@
         "at": 10000,
         "status": {
           "connected": true,
-          "rooms": [
-            {
-              "id": "r",
-              "kind": "repo",
-              "key": "acme/api",
-              "online": 4
-            },
-            {
-              "id": "t",
-              "kind": "task",
-              "key": "PROJ-319",
-              "online": 2
-            },
-            {
-              "id": "g",
-              "kind": "general",
-              "key": "general",
-              "online": 9
-            }
-          ],
           "online": 4,
           "memory": {
             "state": "pending",
             "pending_turn": 12,
             "upload_in_seconds": 100
-          }
+          },
+          "places": [
+            {
+              "kind": "repo",
+              "key": "acme/api",
+              "online": 4
+            },
+            {
+              "kind": "ticket",
+              "key": "PROJ-319",
+              "online": 2
+            }
+          ]
         }
       },
-      "line": "▲ barcamp  #acme/api #PROJ-319 #general  ●●●● 4 around the fire  memory ↑ uploads in 1:40",
+      "line": "▲ barcamp  acme/api PROJ-319  ●●●● 4 around the fire  memory ↑ uploads in 1:40",
       "memory_color": "muted",
       "head_color": "brand"
     },
     {
-      "name": "rooms in the order the helper gives, as configured",
+      "name": "places in the order the helper gives them",
       "time_zone": "UTC",
       "now": 0,
       "snapshot": {
@@ -136,33 +199,25 @@
         "at": 0,
         "status": {
           "connected": true,
-          "rooms": [
+          "online": 4,
+          "memory": {
+            "state": "uploading"
+          },
+          "places": [
             {
-              "id": "t",
-              "kind": "task",
+              "kind": "ticket",
               "key": "PROJ-7",
               "online": 2
             },
             {
-              "id": "c",
-              "kind": "repo",
-              "key": "acme/shared",
-              "online": 3
-            },
-            {
-              "id": "r",
               "kind": "repo",
               "key": "acme/api",
               "online": 4
             }
-          ],
-          "online": 4,
-          "memory": {
-            "state": "uploading"
-          }
+          ]
         }
       },
-      "line": "▲ barcamp  #PROJ-7 #acme/shared #acme/api  ●●●● 4 around the fire  memory ↑ uploading",
+      "line": "▲ barcamp  PROJ-7 acme/api  ●●●● 4 around the fire  memory ↑ uploading",
       "memory_color": "muted",
       "head_color": "brand"
     },
@@ -175,23 +230,22 @@
         "at": 10000,
         "status": {
           "connected": true,
-          "rooms": [
-            {
-              "id": "r",
-              "kind": "repo",
-              "key": "acme/api",
-              "online": 1
-            }
-          ],
           "online": 1,
           "memory": {
             "state": "pending",
             "pending_turn": 3,
             "upload_in_seconds": 5
-          }
+          },
+          "places": [
+            {
+              "kind": "repo",
+              "key": "acme/api",
+              "online": 1
+            }
+          ]
         }
       },
-      "line": "▲ barcamp  #acme/api  alone so far  memory ↑ uploads in 0:02",
+      "line": "▲ barcamp  acme/api  alone so far  memory ↑ uploads in 0:02",
       "memory_color": "muted",
       "head_color": "brand"
     },
@@ -204,21 +258,20 @@
         "at": 0,
         "status": {
           "connected": true,
-          "rooms": [
-            {
-              "id": "g",
-              "kind": "general",
-              "key": "general",
-              "online": 3
-            }
-          ],
           "online": 3,
           "memory": {
             "state": "uploading"
-          }
+          },
+          "places": [
+            {
+              "kind": "ticket",
+              "key": "PROJ-7",
+              "online": 3
+            }
+          ]
         }
       },
-      "line": "▲ barcamp  #general  ●●● 3 around the fire  memory ↑ uploading",
+      "line": "▲ barcamp  PROJ-7  ●●● 3 around the fire  memory ↑ uploading",
       "memory_color": "muted",
       "head_color": "brand"
     },
@@ -231,22 +284,21 @@
         "at": 0,
         "status": {
           "connected": true,
-          "rooms": [
-            {
-              "id": "r",
-              "kind": "repo",
-              "key": "acme/api",
-              "online": 4
-            }
-          ],
           "online": 4,
           "memory": {
             "state": "ok",
             "last_upload": "2026-12-10T14:02:00Z"
-          }
+          },
+          "places": [
+            {
+              "kind": "repo",
+              "key": "acme/api",
+              "online": 4
+            }
+          ]
         }
       },
-      "line": "▲ barcamp  #acme/api  ●●●● 4 around the fire  memory ✓ 14:02",
+      "line": "▲ barcamp  acme/api  ●●●● 4 around the fire  memory ✓ 14:02",
       "memory_color": "ok",
       "head_color": "brand"
     },
@@ -259,22 +311,21 @@
         "at": 0,
         "status": {
           "connected": true,
-          "rooms": [
-            {
-              "id": "r",
-              "kind": "repo",
-              "key": "acme/api",
-              "online": 4
-            }
-          ],
           "online": 4,
           "memory": {
             "state": "failed",
             "queued": 3
-          }
+          },
+          "places": [
+            {
+              "kind": "repo",
+              "key": "acme/api",
+              "online": 4
+            }
+          ]
         }
       },
-      "line": "▲ barcamp  #acme/api  ●●●● 4 around the fire  memory ⚠ 3 queued",
+      "line": "▲ barcamp  acme/api  ●●●● 4 around the fire  memory ⚠ 3 queued",
       "memory_color": "error",
       "head_color": "brand"
     },
@@ -287,14 +338,6 @@
         "at": 0,
         "status": {
           "connected": true,
-          "rooms": [
-            {
-              "id": "r",
-              "kind": "repo",
-              "key": "acme/api",
-              "online": 4
-            }
-          ],
           "online": 4,
           "memory": {
             "state": "quarantined",
@@ -302,10 +345,17 @@
               9,
               11
             ]
-          }
+          },
+          "places": [
+            {
+              "kind": "repo",
+              "key": "acme/api",
+              "online": 4
+            }
+          ]
         }
       },
-      "line": "▲ barcamp  #acme/api  ●●●● 4 around the fire  memory ⚠ review part 9",
+      "line": "▲ barcamp  acme/api  ●●●● 4 around the fire  memory ⚠ review part 9",
       "memory_color": "attention",
       "head_color": "brand"
     },
@@ -318,21 +368,20 @@
         "at": 0,
         "status": {
           "connected": true,
-          "rooms": [
+          "online": 4,
+          "memory": {
+            "state": "private"
+          },
+          "places": [
             {
-              "id": "r",
               "kind": "repo",
               "key": "acme/api",
               "online": 4
             }
-          ],
-          "online": 4,
-          "memory": {
-            "state": "private"
-          }
+          ]
         }
       },
-      "line": "▲ barcamp  #acme/api  ●●●● 4 around the fire  memory ○ private",
+      "line": "▲ barcamp  acme/api  ●●●● 4 around the fire  memory ○ private",
       "memory_color": "muted",
       "head_color": "brand"
     },
@@ -345,24 +394,23 @@
         "at": 0,
         "status": {
           "connected": true,
-          "rooms": [
+          "online": 4,
+          "memory": {
+            "state": "private"
+          },
+          "places": [
             {
-              "id": "r",
               "kind": "repo",
               "key": "acme/api",
               "online": 4
             }
-          ],
-          "online": 4,
-          "memory": {
-            "state": "private"
-          }
+          ]
         },
         "opt_out": {
           "memory_off": true
         }
       },
-      "line": "▲ barcamp  #acme/api  ●●●● 4 around the fire  memory off · always",
+      "line": "▲ barcamp  acme/api  ●●●● 4 around the fire  memory off · always",
       "memory_color": "muted",
       "head_color": "brand"
     },
@@ -375,21 +423,20 @@
         "at": 0,
         "status": {
           "connected": true,
-          "rooms": [
+          "online": 4,
+          "memory": {
+            "state": "off"
+          },
+          "places": [
             {
-              "id": "r",
               "kind": "repo",
               "key": "acme/api",
               "online": 4
             }
-          ],
-          "online": 4,
-          "memory": {
-            "state": "off"
-          }
+          ]
         }
       },
-      "line": "▲ barcamp  #acme/api  ●●●● 4 around the fire  memory off",
+      "line": "▲ barcamp  acme/api  ●●●● 4 around the fire  memory off",
       "memory_color": "muted",
       "head_color": "brand"
     },
@@ -402,21 +449,20 @@
         "at": 0,
         "status": {
           "connected": true,
-          "rooms": [
+          "online": 12,
+          "memory": {
+            "state": "uploading"
+          },
+          "places": [
             {
-              "id": "r",
               "kind": "repo",
               "key": "acme/api",
               "online": 12
             }
-          ],
-          "online": 12,
-          "memory": {
-            "state": "uploading"
-          }
+          ]
         }
       },
-      "line": "▲ barcamp  #acme/api  12 around the fire  memory ↑ uploading",
+      "line": "▲ barcamp  acme/api  12 around the fire  memory ↑ uploading",
       "memory_color": "muted",
       "head_color": "brand"
     },
@@ -429,26 +475,25 @@
         "at": 0,
         "status": {
           "connected": true,
-          "rooms": [
+          "online": 5,
+          "memory": {
+            "state": "uploading"
+          },
+          "places": [
             {
-              "id": "r",
               "kind": "repo",
               "key": "acme/api",
               "online": 5
             }
-          ],
-          "online": 5,
-          "memory": {
-            "state": "uploading"
-          }
+          ]
         }
       },
-      "line": "▲ barcamp  #acme/api  ●●●●● 5 around the fire  memory ↑ uploading",
+      "line": "▲ barcamp  acme/api  ●●●●● 5 around the fire  memory ↑ uploading",
       "memory_color": "muted",
       "head_color": "brand"
     },
     {
-      "name": "repositories show their whole path",
+      "name": "a repository shows its whole path",
       "time_zone": "UTC",
       "now": 0,
       "snapshot": {
@@ -456,33 +501,20 @@
         "at": 0,
         "status": {
           "connected": true,
-          "rooms": [
-            {
-              "id": "r",
-              "kind": "repo",
-              "key": "acme/api",
-              "online": 2
-            },
-            {
-              "id": "o",
-              "kind": "repo",
-              "key": "other/api",
-              "online": 2
-            },
-            {
-              "id": "w",
-              "kind": "repo",
-              "key": "acme/web",
-              "online": 2
-            }
-          ],
           "online": 2,
           "memory": {
             "state": "uploading"
-          }
+          },
+          "places": [
+            {
+              "kind": "repo",
+              "key": "platform-team/acme/api",
+              "online": 2
+            }
+          ]
         }
       },
-      "line": "▲ barcamp  #acme/api #other/api #acme/web  ●● 2 around the fire  memory ↑ uploading",
+      "line": "▲ barcamp  platform-team/acme/api  ●● 2 around the fire  memory ↑ uploading",
       "memory_color": "muted",
       "head_color": "brand"
     },
@@ -495,19 +527,18 @@
         "at": 0,
         "status": {
           "connected": false,
-          "rooms": [
-            {
-              "id": "r",
-              "kind": "repo",
-              "key": "acme/api",
-              "online": 4
-            }
-          ],
           "online": 0,
           "memory": {
             "state": "failed",
             "queued": 2
-          }
+          },
+          "places": [
+            {
+              "kind": "repo",
+              "key": "acme/api",
+              "online": 4
+            }
+          ]
         }
       },
       "line": "△ barcamp  disconnected, retrying  memory ⚠ 2 queued",
@@ -541,7 +572,7 @@
       "head_color": "muted"
     },
     {
-      "name": "connected with no rooms yet",
+      "name": "connected outside a repository",
       "time_zone": "UTC",
       "now": 0,
       "snapshot": {
@@ -549,14 +580,14 @@
         "at": 0,
         "status": {
           "connected": true,
-          "rooms": [],
           "online": 0,
           "memory": {
             "state": "ok"
-          }
+          },
+          "places": []
         }
       },
-      "line": "▲ barcamp  no rooms  alone so far  memory on",
+      "line": "▲ barcamp  no repository  alone so far  memory on",
       "memory_color": "muted",
       "head_color": "brand"
     },
@@ -569,14 +600,14 @@
         "at": 0,
         "status": {
           "connected": false,
-          "rooms": [],
           "online": 0,
           "memory": {
             "state": "off"
           },
           "enrolment": {
             "state": "not_enrolled"
-          }
+          },
+          "places": []
         }
       },
       "line": "△ barcamp  not signed in · /barcamp enrol",
@@ -592,7 +623,6 @@
         "at": 0,
         "status": {
           "connected": false,
-          "rooms": [],
           "online": 0,
           "memory": {
             "state": "off"
@@ -601,7 +631,8 @@
             "state": "failed",
             "server": "https://barcamp.example.org",
             "error": "sign-in refused"
-          }
+          },
+          "places": []
         }
       },
       "line": "△ barcamp  not signed in · /barcamp enrol",
@@ -617,7 +648,6 @@
         "at": 0,
         "status": {
           "connected": false,
-          "rooms": [],
           "online": 0,
           "memory": {
             "state": "off"
@@ -625,7 +655,8 @@
           "enrolment": {
             "state": "enrolling",
             "server": "https://barcamp.example.org"
-          }
+          },
+          "places": []
         }
       },
       "line": "△ barcamp  signing in",
@@ -641,71 +672,22 @@
         "at": 0,
         "status": {
           "connected": true,
-          "rooms": [
-            {
-              "id": "r",
-              "kind": "repo",
-              "key": "acme/api",
-              "online": 4
-            },
-            {
-              "id": "g",
-              "kind": "general",
-              "key": "general",
-              "online": 2
-            }
-          ],
           "online": 4,
           "for_you": 1,
           "memory": {
             "state": "ok",
             "last_upload": "2026-12-10T14:02:00Z"
-          }
-        }
-      },
-      "line": "▲ barcamp  #acme/api #general  ? 1 for you  memory ✓ 14:02",
-      "memory_color": "ok",
-      "head_color": "brand",
-      "for_you_color": "question"
-    },
-    {
-      "name": "direct rooms stay out of the line",
-      "time_zone": "UTC",
-      "now": 0,
-      "snapshot": {
-        "reason": "ok",
-        "at": 0,
-        "status": {
-          "connected": true,
-          "rooms": [
+          },
+          "places": [
             {
-              "id": "r",
               "kind": "repo",
               "key": "acme/api",
               "online": 4
-            },
-            {
-              "id": "g",
-              "kind": "general",
-              "key": "general",
-              "online": 2
-            },
-            {
-              "id": "d",
-              "kind": "direct",
-              "key": "person:dana|session:c33a1a4a-81f2-4a62-b584-fcc811e85d9f",
-              "online": 1
             }
-          ],
-          "online": 4,
-          "for_you": 1,
-          "memory": {
-            "state": "ok",
-            "last_upload": "2026-12-10T14:02:00Z"
-          }
+          ]
         }
       },
-      "line": "▲ barcamp  #acme/api #general  ? 1 for you  memory ✓ 14:02",
+      "line": "▲ barcamp  acme/api  ? 1 for you  memory ✓ 14:02",
       "memory_color": "ok",
       "head_color": "brand",
       "for_you_color": "question"
@@ -719,30 +701,23 @@
         "at": 0,
         "status": {
           "connected": true,
-          "rooms": [
-            {
-              "id": "r",
-              "kind": "repo",
-              "key": "acme/api",
-              "online": 1
-            },
-            {
-              "id": "g",
-              "kind": "general",
-              "key": "general",
-              "online": 2
-            }
-          ],
           "online": 1,
           "for_you": 3,
           "memory": {
             "state": "ok",
             "last_upload": "2026-12-10T14:02:00Z"
           },
-          "held_turns": 1
+          "held_turns": 1,
+          "places": [
+            {
+              "kind": "repo",
+              "key": "acme/api",
+              "online": 1
+            }
+          ]
         }
       },
-      "line": "▲ barcamp  #acme/api #general  ? 2 for you  ⚠ 1 to review  memory ✓ 14:02",
+      "line": "▲ barcamp  acme/api  ? 2 for you  ⚠ 1 to review  memory ✓ 14:02",
       "memory_color": "ok",
       "head_color": "brand",
       "for_you_color": "question"
@@ -756,30 +731,23 @@
         "at": 0,
         "status": {
           "connected": true,
-          "rooms": [
-            {
-              "id": "r",
-              "kind": "repo",
-              "key": "acme/api",
-              "online": 1
-            },
-            {
-              "id": "g",
-              "kind": "general",
-              "key": "general",
-              "online": 2
-            }
-          ],
           "online": 1,
           "for_you": 1,
           "memory": {
             "state": "ok",
             "last_upload": "2026-12-10T14:02:00Z"
           },
-          "held_turns": 1
+          "held_turns": 1,
+          "places": [
+            {
+              "kind": "repo",
+              "key": "acme/api",
+              "online": 1
+            }
+          ]
         }
       },
-      "line": "▲ barcamp  #acme/api #general  ⚠ 1 to review  memory ✓ 14:02",
+      "line": "▲ barcamp  acme/api  ⚠ 1 to review  memory ✓ 14:02",
       "memory_color": "ok",
       "head_color": "brand"
     },
@@ -792,29 +760,22 @@
         "at": 0,
         "status": {
           "connected": true,
-          "rooms": [
-            {
-              "id": "r",
-              "kind": "repo",
-              "key": "acme/api",
-              "online": 4
-            },
-            {
-              "id": "g",
-              "kind": "general",
-              "key": "general",
-              "online": 2
-            }
-          ],
           "online": 4,
           "for_you": 0,
           "memory": {
             "state": "ok",
             "last_upload": "2026-12-10T14:02:00Z"
-          }
+          },
+          "places": [
+            {
+              "kind": "repo",
+              "key": "acme/api",
+              "online": 4
+            }
+          ]
         }
       },
-      "line": "▲ barcamp  #acme/api #general  ●●●● 4 around the fire  memory ✓ 14:02",
+      "line": "▲ barcamp  acme/api  ●●●● 4 around the fire  memory ✓ 14:02",
       "memory_color": "ok",
       "head_color": "brand"
     },
@@ -827,26 +788,19 @@
         "at": 0,
         "status": {
           "connected": false,
-          "rooms": [
-            {
-              "id": "r",
-              "kind": "repo",
-              "key": "acme/api",
-              "online": 4
-            },
-            {
-              "id": "g",
-              "kind": "general",
-              "key": "general",
-              "online": 2
-            }
-          ],
           "online": 4,
           "for_you": 2,
           "memory": {
             "state": "ok",
             "last_upload": "2026-12-10T14:02:00Z"
-          }
+          },
+          "places": [
+            {
+              "kind": "repo",
+              "key": "acme/api",
+              "online": 4
+            }
+          ]
         }
       },
       "line": "△ barcamp  disconnected, retrying  memory ✓ 14:02",
@@ -862,26 +816,19 @@
         "at": 0,
         "status": {
           "connected": true,
-          "rooms": [
-            {
-              "id": "r",
-              "kind": "repo",
-              "key": "acme/api",
-              "online": 4
-            },
-            {
-              "id": "g",
-              "kind": "general",
-              "key": "general",
-              "online": 2
-            }
-          ],
           "online": 4,
           "for_you": 0,
           "memory": {
             "state": "ok",
             "last_upload": "2026-12-10T14:02:00Z"
-          }
+          },
+          "places": [
+            {
+              "kind": "repo",
+              "key": "acme/api",
+              "online": 4
+            }
+          ]
         },
         "opt_out": {
           "off": true
@@ -908,8 +855,8 @@
       "head_color": "muted"
     },
     {
-      "name": "a line that fits keeps the full room names",
-      "columns": 100,
+      "name": "a line that fits keeps the full names",
+      "columns": 97,
       "time_zone": "UTC",
       "now": 10000,
       "snapshot": {
@@ -917,39 +864,36 @@
         "at": 10000,
         "status": {
           "connected": true,
-          "rooms": [
+          "online": 4,
+          "memory": {
+            "state": "uploading"
+          },
+          "places": [
             {
-              "id": "r",
               "kind": "repo",
               "key": "acme/api",
               "online": 4
             },
             {
-              "id": "w",
               "kind": "repo",
               "key": "platform-team/web",
               "online": 2
             },
             {
-              "id": "t",
-              "kind": "task",
+              "kind": "ticket",
               "key": "PROJ-319",
               "online": 2
             }
-          ],
-          "online": 4,
-          "memory": {
-            "state": "uploading"
-          }
+          ]
         }
       },
-      "line": "▲ barcamp  #acme/api #platform-team/web #PROJ-319  ●●●● 4 around the fire  memory ↑ uploading",
+      "line": "▲ barcamp  acme/api platform-team/web PROJ-319  ●●●● 4 around the fire  memory ↑ uploading",
       "head_color": "brand",
       "memory_color": "muted"
     },
     {
       "name": "a line that would overflow shortens owners from the left",
-      "columns": 85,
+      "columns": 82,
       "time_zone": "UTC",
       "now": 10000,
       "snapshot": {
@@ -957,39 +901,36 @@
         "at": 10000,
         "status": {
           "connected": true,
-          "rooms": [
+          "online": 4,
+          "memory": {
+            "state": "uploading"
+          },
+          "places": [
             {
-              "id": "r",
               "kind": "repo",
               "key": "acme/api",
               "online": 4
             },
             {
-              "id": "w",
               "kind": "repo",
               "key": "platform-team/web",
               "online": 2
             },
             {
-              "id": "t",
-              "kind": "task",
+              "kind": "ticket",
               "key": "PROJ-319",
               "online": 2
             }
-          ],
-          "online": 4,
-          "memory": {
-            "state": "uploading"
-          }
+          ]
         }
       },
-      "line": "▲ barcamp  #…/api #…rm-team/web #PROJ-319  ●●●● 4 around the fire  memory ↑ uploading",
+      "line": "▲ barcamp  …/api …rm-team/web PROJ-319  ●●●● 4 around the fire  memory ↑ uploading",
       "head_color": "brand",
       "memory_color": "muted"
     },
     {
       "name": "shortening stops at the repositories own names",
-      "columns": 40,
+      "columns": 37,
       "time_zone": "UTC",
       "now": 10000,
       "snapshot": {
@@ -997,33 +938,30 @@
         "at": 10000,
         "status": {
           "connected": true,
-          "rooms": [
+          "online": 4,
+          "memory": {
+            "state": "uploading"
+          },
+          "places": [
             {
-              "id": "r",
               "kind": "repo",
               "key": "acme/api",
               "online": 4
             },
             {
-              "id": "w",
               "kind": "repo",
               "key": "platform-team/web",
               "online": 2
             },
             {
-              "id": "t",
-              "kind": "task",
+              "kind": "ticket",
               "key": "PROJ-319",
               "online": 2
             }
-          ],
-          "online": 4,
-          "memory": {
-            "state": "uploading"
-          }
+          ]
         }
       },
-      "line": "▲ barcamp  #…/api #…/web #PROJ-319  ●●●● 4 around the fire  memory ↑ uploading",
+      "line": "▲ barcamp  …/api …/web PROJ-319  ●●●● 4 around the fire  memory ↑ uploading",
       "head_color": "brand",
       "memory_color": "muted"
     }

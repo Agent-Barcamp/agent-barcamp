@@ -85,11 +85,10 @@ func TestLoadSettings(t *testing.T) {
 }
 
 func TestMergeConfigPrecedence(t *testing.T) {
-	off, on := false, true
-	// Without any configuration: branch and workstation, the repository
-	// room and general, no room rules.
+	off := false
+	// Without any configuration: branch and workstation.
 	none := mergeConfig(settings{}, api.SessionConfig{})
-	if got := specNames(none); !slices.Equal(got, []string{"branch", "workstation"}) || !none.repositoryRoom || !none.generalRoom || len(none.rules) != 0 {
+	if got := specNames(none); !slices.Equal(got, []string{"branch", "workstation"}) {
 		t.Fatalf("defaults %v %+v", got, none)
 	}
 
@@ -102,20 +101,18 @@ func TestMergeConfigPrecedence(t *testing.T) {
 		Rooms: api.RoomConfig{General: &off, Rules: []api.RoomRule{{Kind: api.RoomTask, Attribute: "ticket"}}},
 	}
 	server := mergeConfig(settings{}, org)
-	if got := specNames(server); !slices.Equal(got, []string{"branch", "ticket", "workstation"}) || server.generalRoom || !server.repositoryRoom ||
-		len(server.rules) != 1 {
+	if got := specNames(server); !slices.Equal(got, []string{"branch", "ticket", "workstation"}) {
 		t.Fatalf("server only %v %+v", got, server)
 	}
 
 	// Local configuration wins: it replaces an attribute of the same name,
-	// switches one off, adds its own, and its switches and rules win.
+	// switches one off and adds its own.
 	local := settings{
 		Attributes: []localAttribute{
 			{AttributeSpec: api.AttributeSpec{Name: "ticket", Label: "Issue"}, Source: localSource{AttributeSource: api.AttributeSource{Type: api.SourceBranchRegex, Pattern: `#(\d+)`}}},
 			{AttributeSpec: api.AttributeSpec{Name: "workstation", Disabled: true}},
 			{AttributeSpec: api.AttributeSpec{Name: "team"}, Source: localSource{AttributeSource: api.AttributeSource{Type: sourceEnv}, Var: "TEAM"}},
 		},
-		Rooms: api.RoomConfig{General: &on, Repository: &off, Rules: []api.RoomRule{}},
 	}
 	both := mergeConfig(local, org)
 	if got := specNames(both); !slices.Equal(got, []string{"branch", "ticket", "team"}) {
@@ -123,9 +120,6 @@ func TestMergeConfigPrecedence(t *testing.T) {
 	}
 	if both.attributes[1].Label != "Issue" || both.attributes[1].Source.Pattern != `#(\d+)` {
 		t.Fatalf("local ticket %+v", both.attributes[1])
-	}
-	if !both.generalRoom || both.repositoryRoom || len(both.rules) != 0 {
-		t.Fatalf("local rooms %+v", both)
 	}
 }
 
@@ -329,34 +323,6 @@ func TestChangeRequestUsesTheConfiguredForge(t *testing.T) {
 	}
 }
 
-func TestAutoJoinRooms(t *testing.T) {
-	attrs := []api.Attribute{{Name: "ticket", Value: "PROJ-7"}, {Name: "component", Value: "acme/shared"}}
-	c := sessionConfig{repositoryRoom: true, generalRoom: true, rules: []api.RoomRule{
-		{Kind: api.RoomTask, Attribute: "ticket"}, {Kind: api.RoomRepo, Attribute: "component"}, {Kind: api.RoomTask, Attribute: "missing"},
-	}}
-	got := c.autoJoin("acme/api", attrs, []string{"acme/api", "acme/docs"})
-	want := []api.RoomRef{{Kind: api.RoomRepo, Key: "acme/api"}, {Kind: api.RoomTask, Key: "PROJ-7"},
-		{Kind: api.RoomRepo, Key: "acme/shared"}, {Kind: api.RoomGeneral}, {Kind: api.RoomRepo, Key: "acme/docs"}}
-	if !slices.Equal(got, want) {
-		t.Fatalf("rooms %+v", got)
-	}
-	c.repositoryRoom, c.generalRoom = false, false
-	if got := c.autoJoin("acme/api", nil, []string{"acme/docs"}); len(got) != 0 {
-		t.Fatalf("switched off %+v", got)
-	}
-	if got := c.autoJoin("", attrs, nil); strings.Contains(roomRefs(got), "repo:acme/api") {
-		t.Fatalf("no repository %+v", got)
-	}
-}
-
-func roomRefs(refs []api.RoomRef) string {
-	var out []string
-	for _, r := range refs {
-		out = append(out, string(r.Kind)+":"+r.Key)
-	}
-	return strings.Join(out, ",")
-}
-
 // What a session works on: the person's /rename, else what the agent set,
 // else the harness's generated title, else the latest prompt, each at most
 // api.MaxWorkingOn characters and without the ticket in front.
@@ -365,7 +331,6 @@ func TestWorkingOnPrecedence(t *testing.T) {
 	ticket.Pattern = `[A-Z][A-Z0-9]+-\d+`
 	c := sessionConfig{
 		attributes: []localAttribute{spec("working_on", src(api.SourceWorkingOn)), spec("ticket", ticket)},
-		rules:      []api.RoomRule{{Kind: api.RoomTask, Attribute: "ticket"}},
 	}
 	value := func(c sessionConfig, in sourceInput) string {
 		return api.AttributeValue(evaluateAttributes(context.Background(), c, in, newSlowCache()), "working_on")

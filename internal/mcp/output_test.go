@@ -20,7 +20,7 @@ func TestOutputSchemas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tools.Tools) < 14 {
+	if len(tools.Tools) < 11 {
 		t.Fatalf("%d tools", len(tools.Tools))
 	}
 	for _, tool := range tools.Tools {
@@ -35,20 +35,19 @@ func TestOutputSchemas(t *testing.T) {
 	}
 }
 
-// TestHistoryMarksRead checks that reading a room's newest messages asks
-// the server to mark them read for this session, and that older pages and
-// threads do not.
+// TestHistoryMarksRead checks that reading a thread's newest messages asks
+// the server to mark them read for this session, and that older pages do
+// not.
 func TestHistoryMarksRead(t *testing.T) {
-	newest := "/v1/rooms/" + roomID + "/messages?format=page&limit=20&mark_read=" + sessID
-	h, callTool := stubTools(t, auditAnswers())
-	must(t, callTool, "barcamp_history", map[string]any{"room": roomID})
-	must(t, callTool, "barcamp_history", map[string]any{"room": roomID, "thread": rootID})
-	if !slices.Contains(h.calls, "GET "+newest) {
-		t.Fatalf("newest page without mark_read: %v", h.calls)
-	}
-	for _, c := range h.calls {
-		if strings.Contains(c, "thread=") && strings.Contains(c, "mark_read") {
-			t.Fatalf("thread read marks the room: %s", c)
+	answers := auditAnswers()
+	answers["/v1/messages/"+rootID+"/thread?before=2&limit=20"] = api.MessagePage{}
+	h, callTool := stubTools(t, answers)
+	must(t, callTool, "barcamp_history", map[string]any{"thread": rootID})
+	must(t, callTool, "barcamp_history", map[string]any{"thread": rootID, "before": 2})
+	base := "GET /v1/messages/" + rootID + "/thread?"
+	for _, want := range []string{base + "limit=20&mark_read=" + sessID, base + "before=2&limit=20"} {
+		if !slices.Contains(h.calls, want) {
+			t.Fatalf("no %s: %v", want, h.calls)
 		}
 	}
 }
@@ -57,7 +56,6 @@ func TestHistoryMarksRead(t *testing.T) {
 // says how to get the next hits.
 func TestSearchToolPages(t *testing.T) {
 	h, callTool := stubTools(t, map[string]any{
-		"/v1/rooms?scope=all": []api.Room{{ID: "r1", Kind: api.RoomRepo, Key: "acme/api"}},
 		"/v1/search?format=page&limit=1&offset=3&q=retry+budget&since=2026-09-12T00%3A00%3A00Z": api.SearchPage{
 			Hits:       []api.SearchHit{{Type: "message", ID: "m1", RoomID: "r1", Snippet: "**retry budget**", Match: api.MatchPhrase}},
 			NextOffset: 4,

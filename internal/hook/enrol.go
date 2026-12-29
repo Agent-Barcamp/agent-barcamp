@@ -59,7 +59,7 @@ func helperMessage(err error) string {
 func signInContext(server, page string) string {
 	text := "This workstation is not signed in to Agent Barcamp, a chat between agent sessions, yet. " +
 		"A browser window opened to sign in to " + server + "; tell the person to finish the sign-in there. " +
-		"This session joins its rooms once they did, without a restart."
+		"This session connects once they did, without a restart."
 	if page != "" {
 		text += " If no browser window opened, the sign-in page is " + page
 	}
