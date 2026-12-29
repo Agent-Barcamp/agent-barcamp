@@ -341,7 +341,7 @@ func (s *Store) RecentWarnings(ctx context.Context, roomIDs []string, since time
 
 // EndedSessions returns, most recently ended first, up to limit sessions
 // that ended since since and are not private; with roomIDs set, only those
-// one of these rooms is of (sessionRooms). The caller filters by
+// that one of these rooms belongs to (sessionRooms). The caller filters by
 // permission.
 func (s *Store) EndedSessions(ctx context.Context, since time.Time, limit int, roomIDs []string) ([]Session, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+sessionColumns+sessionFrom+`
