@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -100,7 +101,7 @@ func TestRoomsInConfigurationAreNotChecked(t *testing.T) {
 			t.Errorf("rooms %s: forge %q, err %v", rooms, s.Forge, err)
 		}
 	}
-	off := api.SessionConfig{Rooms: api.RoomConfig{Rules: []api.RoomRule{{Kind: api.RoomGeneral}}}}
+	off := api.SessionConfig{Rooms: json.RawMessage(`{"rules":[{"kind":"general"}]}`)}
 	if err := acceptServerConfig(off); err != nil {
 		t.Errorf("server configuration: %v", err)
 	}

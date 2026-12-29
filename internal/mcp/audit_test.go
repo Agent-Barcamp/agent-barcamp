@@ -192,7 +192,7 @@ func TestPostSaysWhoSeesIt(t *testing.T) {
 		t.Fatalf("answer: %q", text)
 	}
 	req, _ := h.bodies["POST /v1/messages"].(api.PostMessageRequest)
-	if req.ThreadID != rootID || req.RoomID != "" || req.Scope != nil || req.ToSessionID != "" {
+	if req.ThreadID != rootID || req.Scope != nil || req.ToSessionID != "" {
 		t.Fatalf("answer request %+v", req)
 	}
 }

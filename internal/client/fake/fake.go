@@ -920,6 +920,12 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	for {
 		s.mu.Lock()
+		if _, open := s.subs[sub]; !open {
+			// a dropped stream sends nothing any more, also not what was
+			// posted right after the drop
+			s.mu.Unlock()
+			return
+		}
 		var batch []api.Event
 		for _, ev := range s.events {
 			if ev.Seq <= cursor {

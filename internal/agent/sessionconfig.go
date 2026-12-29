@@ -48,10 +48,9 @@ var defaultAttributes = []localAttribute{
 
 // acceptServerConfig checks the configuration the server publishes. It
 // must declare built-in derivations only: the server can never make the
-// helper run a command or read an environment variable or file. Its room
-// rules, for helpers before 0.18.0, are not looked at.
+// helper run a command or read an environment variable or file.
 func acceptServerConfig(c api.SessionConfig) error {
-	return api.ValidateSessionConfig(c.Attributes, api.RoomConfig{}, nil)
+	return c.Validate()
 }
 
 // mergeConfig combines the workstation's settings with the server's

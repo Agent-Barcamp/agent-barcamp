@@ -123,8 +123,8 @@ const (
 
 // Preferences are a person's permanent opt-outs
 // (GET and PUT /api/v1/me/preferences). Memory off: the server stores no
-// turn of the person's sessions. Chat off: the person's sessions join no
-// room, appear in no presence and receive no messages. In a PUT, an empty
+// turn of the person's sessions. Chat off: the person's sessions appear in
+// no presence and receive no messages. In a PUT, an empty
 // field keeps its value.
 type Preferences struct {
 	Memory string `json:"memory"`
@@ -140,12 +140,10 @@ const JoinedWindow = 14 * 24 * time.Hour
 const MaxNoticeBody = 500
 
 // MessageLookup is the answer of GET /api/v1/messages/{id}: the message,
-// its room, and the root of its thread when it is a reply.
+// and the root of its thread when it is a reply.
 type MessageLookup struct {
 	Message
-	// Room is rooms_old: the server does not send it.
-	Room       *RoomLink `json:"room,omitempty"`
-	ThreadRoot *Message  `json:"thread_root,omitempty"`
+	ThreadRoot *Message `json:"thread_root,omitempty"`
 	// Between names the two ends of a direct message's conversation.
 	Between []Principal `json:"between,omitempty"`
 	// DecisionPending is set for a question that needs a decision and has
@@ -275,10 +273,6 @@ type RegisterSessionRequest struct {
 	Repo             string  `json:"repo,omitempty"`
 	// Attributes are the session's attributes.
 	Attributes []Attribute `json:"attributes"`
-	// AutoJoin, Branch and Ticket are rooms_old: the server ignores them.
-	AutoJoin []RoomRef `json:"auto_join,omitempty"`
-	Branch   string    `json:"branch,omitempty"`
-	Ticket   string    `json:"ticket,omitempty"`
 	// Scopes are what the attributes show of what the session works on:
 	// its branch, ticket and merge request. See UpdateSessionRequest.
 	Scopes *[]Scope `json:"scopes,omitempty"`
@@ -287,9 +281,6 @@ type RegisterSessionRequest struct {
 // RegisterSessionResponse returns the session.
 type RegisterSessionResponse struct {
 	Session Session `json:"session"`
-	// Rooms and RecentWarnings are rooms_old: the server sends neither.
-	Rooms          []Room    `json:"rooms,omitempty"`
-	RecentWarnings []Message `json:"recent_warnings,omitempty"`
 	// Preferences are the person's opt-outs, for every workstation to
 	// follow.
 	Preferences *Preferences `json:"preferences,omitempty"`
@@ -301,8 +292,6 @@ type UpdateSessionRequest struct {
 	Private *bool         `json:"private,omitempty"`
 	// Attributes, when set, replace the session's attributes.
 	Attributes *[]Attribute `json:"attributes,omitempty"`
-	// AutoJoin is rooms_old: the server ignores it.
-	AutoJoin []RoomRef `json:"auto_join,omitempty"`
 	// Repo, when set, is the repository the session works in now.
 	Repo *string `json:"repo,omitempty"`
 	// Scopes, when set, are the branch, ticket and merge request the
@@ -315,9 +304,7 @@ type UpdateSessionRequest struct {
 // PostMessageRequest posts a message: about a scope, to a session or into a
 // thread.
 type PostMessageRequest struct {
-	SessionID string `json:"session_id,omitempty"`
-	// RoomID is rooms_old: a post that names only it is refused.
-	RoomID      string      `json:"room_id,omitempty"`
+	SessionID   string      `json:"session_id,omitempty"`
 	ToSessionID string      `json:"to_session_id,omitempty"`
 	Kind        MessageKind `json:"kind"`
 	Body        string      `json:"body"`
@@ -342,9 +329,7 @@ const (
 	EventMessageCreated   EventType = "message.created"
 	EventMessageRetracted EventType = "message.retracted"
 	EventPresenceChanged  EventType = "presence.changed"
-	// EventRoomClosed comes from servers before 0.19.0.
-	EventRoomClosed      EventType = "room.closed"
-	EventTurnQuarantined EventType = "turn.quarantined"
+	EventTurnQuarantined  EventType = "turn.quarantined"
 	// EventTurnReleased tells the owner that a quarantined turn was released.
 	EventTurnReleased EventType = "turn.released"
 	// EventTurnDeleted tells the owner that a turn was deleted; without
@@ -452,9 +437,7 @@ type SearchHit struct {
 	Type      string `json:"type"` // "message", "turn" or "summary"
 	ID        string `json:"id"`
 	SessionID string `json:"session_id,omitempty"`
-	// RoomID is rooms_old: the server does not send it.
-	RoomID string `json:"room_id,omitempty"`
-	Repo   string `json:"repo,omitempty"`
+	Repo      string `json:"repo,omitempty"`
 	// Repos are the repositories a turn touched, or those of the turns a
 	// summary was made from.
 	Repos   []string  `json:"repos,omitempty"`
@@ -775,8 +758,8 @@ const (
 	ActivitySessionEnded = "session_ended"
 )
 
-// ActivityItem is one entry of the activity feed: a message in a room the
-// caller may read, or a session that ended.
+// ActivityItem is one entry of the activity feed: a message the caller may
+// read, or a session that ended.
 type ActivityItem struct {
 	Type string    `json:"type"`
 	At   time.Time `json:"at"`

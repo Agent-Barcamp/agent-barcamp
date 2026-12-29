@@ -130,11 +130,8 @@ func (s *Store) RepoLinked(ctx context.Context, ticket, repo string) (bool, erro
 	return linked, err
 }
 
-// Members returns the open sessions of a room seen since since.
-func (s *Store) Members(ctx context.Context, roomID string, since time.Time) ([]Session, error) {
-	return roomMembers(ctx, s.pool, roomID, since)
-}
-
+// roomMembers returns the open sessions taking part in a direct conversation
+// that were seen since since.
 func roomMembers(ctx context.Context, q querier, roomID string, since time.Time) ([]Session, error) {
 	rows, err := q.Query(ctx, `SELECT `+sessionColumns+sessionFrom+`
 		JOIN memberships m ON m.session_id = s.id

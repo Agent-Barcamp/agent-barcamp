@@ -127,7 +127,7 @@ func (s settings) validate() error {
 			}
 		}
 	}
-	errs = append(errs, api.ValidateSessionConfig(specs, api.RoomConfig{}, localSourceType))
+	errs = append(errs, api.ValidateSessionConfig(specs, localSourceType))
 	switch s.Forge {
 	case "", forgeGitHub, forgeGitLab:
 	default:

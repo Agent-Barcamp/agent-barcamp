@@ -158,14 +158,14 @@ func TestSessionsAndAudiences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m, _ := s.Members(ctx, direct.ID, time.Time{}); len(m) != 1 || m[0].ID != sess.ID {
+	if m, _ := roomMembers(ctx, s.pool, direct.ID, time.Time{}); len(m) != 1 || m[0].ID != sess.ID {
 		t.Fatalf("members of the direct conversation: %+v", m)
 	}
 	ended, err := s.EndSession(ctx, sess.ID)
 	if err != nil || ended.State != api.StateEnded || ended.EndedAt == nil {
 		t.Fatalf("end %+v %v", ended, err)
 	}
-	if m, _ := s.Members(ctx, direct.ID, time.Time{}); len(m) != 0 {
+	if m, _ := roomMembers(ctx, s.pool, direct.ID, time.Time{}); len(m) != 0 {
 		t.Fatalf("ended session still a member: %+v", m)
 	}
 }

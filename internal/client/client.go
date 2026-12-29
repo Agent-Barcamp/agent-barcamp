@@ -212,41 +212,6 @@ func (c *Client) InboxCount(ctx context.Context) (int, error) {
 	return out.Count, err
 }
 
-// JoinRoom joins a session to a room. It, Messages and Presence are of
-// servers before 0.19.0 and stay only while the connector and its tests use
-// them.
-func (c *Client) JoinRoom(ctx context.Context, req api.JoinRoomRequest) (api.Room, error) {
-	var out api.Room
-	err := c.Do(ctx, http.MethodPost, "/api/v1/rooms/join", req, &out, nil)
-	return out, err
-}
-
-// Messages lists a room's messages, newest first; before 0 starts at the
-// newest, limit 0 takes the server's default.
-func (c *Client) Messages(ctx context.Context, roomID string, before int64, limit int) ([]api.Message, error) {
-	q := url.Values{}
-	if before > 0 {
-		q.Set("before", strconv.FormatInt(before, 10))
-	}
-	if limit > 0 {
-		q.Set("limit", strconv.Itoa(limit))
-	}
-	path := "/api/v1/rooms/" + url.PathEscape(roomID) + "/messages"
-	if len(q) > 0 {
-		path += "?" + q.Encode()
-	}
-	var out []api.Message
-	err := c.Do(ctx, http.MethodGet, path, nil, &out, nil)
-	return out, err
-}
-
-// Presence lists who is connected in a room.
-func (c *Client) Presence(ctx context.Context, roomID string) ([]api.Presence, error) {
-	var out []api.Presence
-	err := c.Do(ctx, http.MethodGet, "/api/v1/rooms/"+url.PathEscape(roomID)+"/presence", nil, &out, nil)
-	return out, err
-}
-
 // Thread returns a page of the thread of a message, newest first, its first
 // message included; before 0 starts at the newest, limit 0 takes the
 // server's default. markRead, a session of the caller, counts the messages

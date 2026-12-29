@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -340,58 +341,25 @@ func (s AttributeSpec) validate(local func(SourceType) bool) error {
 	return nil
 }
 
-// RoomRule joins a session to the room of Kind keyed by the value of its
-// attribute Attribute, when it has one.
-type RoomRule struct {
-	Kind      RoomKind `json:"kind"`
-	Attribute string   `json:"attribute"`
-}
-
-// RoomConfig says which rooms a session joins when it starts. Unset
-// switches take the next layer's value, and true at the last.
-type RoomConfig struct {
-	// Repository joins the room of the session's repository.
-	Repository *bool `json:"repository,omitempty"`
-	// General joins the general room.
-	General *bool `json:"general,omitempty"`
-	// Rules join rooms keyed by attributes. A layer that sets rules, even
-	// an empty list, replaces the rules of the layers below it.
-	Rules []RoomRule `json:"rules,omitempty"`
-}
-
-func (c RoomConfig) validate() error {
-	for _, r := range c.Rules {
-		if r.Kind != RoomRepo && r.Kind != RoomTask {
-			return fmt.Errorf("room rule: kind %q, use repo or task", r.Kind)
-		}
-		if err := validAttributeName(r.Attribute); err != nil {
-			return fmt.Errorf("room rule: %w", err)
-		}
-	}
-	return nil
-}
-
 // SessionConfig is the organization's session configuration that the
 // server publishes to helpers at GET /api/v1/session-config. It only
-// declares attributes, switches built-in derivations and sets room rules:
-// it can never make a helper run a command or read an environment
+// declares attributes and switches built-in derivations: it can never make a helper run a command or read an environment
 // variable or file. The workstation's own configuration takes precedence.
 type SessionConfig struct {
 	Attributes []AttributeSpec `json:"attributes,omitempty"`
 	// Rooms is read from configuration files of before 0.19.0, and ignored.
-	Rooms RoomConfig `json:"rooms,omitzero"`
+	Rooms json.RawMessage `json:"rooms,omitempty"`
 }
 
 // Validate checks the configuration and refuses every source that is not
 // a built-in derivation.
 func (c SessionConfig) Validate() error {
-	return ValidateSessionConfig(c.Attributes, c.Rooms, nil)
+	return ValidateSessionConfig(c.Attributes, nil)
 }
 
-// ValidateSessionConfig checks attribute declarations and room rules;
-// local reports the further source types a workstation's configuration
+// ValidateSessionConfig checks attribute declarations; local reports the further source types a workstation's configuration
 // may use.
-func ValidateSessionConfig(attrs []AttributeSpec, rooms RoomConfig, local func(SourceType) bool) error {
+func ValidateSessionConfig(attrs []AttributeSpec, local func(SourceType) bool) error {
 	seen := map[string]bool{}
 	var errs []error
 	for _, a := range attrs {
@@ -403,9 +371,6 @@ func ValidateSessionConfig(attrs []AttributeSpec, rooms RoomConfig, local func(S
 			errs = append(errs, fmt.Errorf("attribute %q is declared twice", a.Name))
 		}
 		seen[a.Name] = true
-	}
-	if err := rooms.validate(); err != nil {
-		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }

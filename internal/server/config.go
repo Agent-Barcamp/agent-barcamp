@@ -57,10 +57,6 @@ type Config struct {
 
 	OperatorsGroup string
 	AdminsGroup    string
-	// GeneralRoom and RoomLimit are rooms_old: nothing reads them. Tests of
-	// the helper and the connector still set them.
-	GeneralRoom string
-	RoomLimit   int
 
 	// ScopeKinds names, comma-separated, the scope kinds the server takes;
 	// empty takes all. ResponsibilityMaxTerm ends every responsibility at
@@ -355,7 +351,7 @@ func (c *Config) LoadSessionConfig() (api.SessionConfig, error) {
 		return out, fmt.Errorf("%s: %w", c.SessionConfig, err)
 	}
 	// files written for rooms still load
-	out.Rooms = api.RoomConfig{}
+	out.Rooms = nil
 	if err := out.Validate(); err != nil {
 		return out, fmt.Errorf("%s: %w", c.SessionConfig, err)
 	}

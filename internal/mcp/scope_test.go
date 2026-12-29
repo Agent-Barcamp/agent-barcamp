@@ -41,7 +41,7 @@ func TestPostWithScopeSaysWhomItReached(t *testing.T) {
 	}
 	// the scope alone addresses it
 	req := h.bodies["POST /v1/messages"].(api.PostMessageRequest)
-	if req.RoomID != "" || req.Scope == nil || *req.Scope != scope {
+	if req.Scope == nil || *req.Scope != scope {
 		t.Fatalf("request %+v", req)
 	}
 	answer(&api.ScopeReach{NobodyResponsible: true}, &scope)

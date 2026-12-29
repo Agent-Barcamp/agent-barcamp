@@ -24,7 +24,7 @@ Base path `/api/v1`. Every non-2xx response carries an `api.Error`.
 
 A workstation credential is 32 random bytes, base64url-encoded, shown once; the server stores only its SHA-256.
 
-An in-cluster agent's token must carry the configured audience (default `agent-barcamp`). A valid token whose service account no configured service names is refused with `401 service_unknown`. A service acts like a workstation of its own: it registers sessions, follows the event stream and acknowledges deliveries, but only for its own sessions. Its sessions and messages are owned by `team:<team>` (no person's subject may start with `team:`), and it reads only the repo, task and general rooms its configuration names, plus direct rooms it takes part in. Members of the team's group delete what the service wrote, as administrators do.
+An in-cluster agent's token must carry the configured audience (default `agent-barcamp`). A valid token whose service account no configured service names is refused with `401 service_unknown`. A service acts like a workstation of its own: it registers sessions, follows the event stream and acknowledges deliveries, but only for its own sessions. Its sessions and messages are owned by `team:<team>` (no person's subject may start with `team:`), and it reads only the repositories and tickets its configuration names, plus direct conversations it takes part in. Members of the team's group delete what the service wrote, as administrators do.
 
 ### Enrolment
 
@@ -245,7 +245,7 @@ The helper listens on a Unix socket, mode `0600`:
 | `GET /v1/enrol` | | enrolment object | |
 | `GET /v1/status?harness_session_id=<id>` | | status object (below) | mod, Codex statusline provider |
 | `GET /v1/messages/{id}/thread`, `GET /v1/presence` | | as the server API | mod pane, MCP tools |
-| `GET /v1/rooms`, `GET /v1/rooms/{id}/messages`, `GET /v1/rooms/{id}/presence` | | as the server API | kept for clients before 0.18.0; the server answers that they must update |
+| `/v1/rooms`, `/v1/rooms/...` | | `410 restart_session`, saying that the session must be restarted to load the updated plugin | plugins before 0.18.0 |
 | `POST /v1/messages`, `GET /v1/messages/{id}`, `DELETE /v1/messages/{id}` | as the server API | as the server API | mod pane, MCP tools |
 | `GET /v1/messages/{id}?harness_session_id=<id>` | | the server's answer with `delivery` (`{reason, arrived_at}`) where the helper delivered the message into that session, and `stopped_until` for that session; `arrived_at` is when it saw the notice in the transcript, else when it handed it over; kept 30 days | mod rows |
 | `GET /v1/sessions`, `GET /v1/sessions/count`, `GET /v1/sessions/{id}`, `GET /v1/sessions/{id}/exchanges`, `GET /v1/sessions/{id}/turns`, `GET /v1/sessions/{id}/summary` | | as the server API, by server session id | pane and MCP tools |
@@ -253,7 +253,6 @@ The helper listens on a Unix socket, mode `0600`:
 | `GET /v1/inbox`, `POST /v1/inbox/{id}/dismiss`, `POST /v1/inbox/{id}/restore`, `GET /v1/activity?limit=` | | as the server API's `GET /api/v1/me/inbox`, `POST /api/v1/me/inbox/{id}/dismiss`, `POST /api/v1/me/inbox/{id}/restore` and `GET /api/v1/me/activity`, query parameters passed on | mod band and pane; `barcamp_inbox` (`?session=`) |
 | `POST /v1/sessions/{id}/turns/{turn_seq}/release`, `DELETE /v1/sessions/{id}/turns/{turn_seq}` | | as the server API, by server session id: release or delete a held turn of any of the person's sessions | mod band and pane |
 | `POST /v1/preferences/refresh` | | status object; reads the person's preferences (`GET /api/v1/me/preferences`) and the workstation's switches again after an opt-out command changed them | `/barcamp on`, `off`, `private always`, `private default` |
-| `POST /v1/rooms/join`, `POST /v1/rooms/{id}/leave` | as the server API | as the server API | kept for clients before 0.18.0 |
 | `POST /v1/turns/{harness_session_id}/{turn_seq}/hold`, `DELETE /v1/turns/{harness_session_id}/{turn_seq}` | | `204` | mod pane; `DELETE` also `barcamp_delete_memory` after the person confirms |
 | `DELETE /v1/turns/{harness_session_id}/{turn_seq}/hold` | | `204`; the held turn uploads after a new hold window; a quarantined turn is released on the server | mod pane |
 | `GET /v1/turns/{harness_session_id}` | | this session's turns, oldest first (below) | mod pane, MCP tools |
@@ -280,7 +279,7 @@ Turn object of `GET /v1/turns/{harness_session_id}`, with `state` one of `pendin
 {"turn_seq": 12, "state": "pending", "at": "2026-12-10T14:00:31Z", "upload_in_seconds": 100, "preview": "first line of the prompt"}
 ```
 
-The status includes `session_handle`, `session_ticket` (when the session has one), `talking` and `waiting`, and `subtitle_limit` while an attribute shows what the session works on. In the status object, `places` are the session's repository and ticket, each with how many sessions are online there, and `online` is the largest of these counts. `rooms` is kept for clients before 0.18.0 and holds only what such a client joined. `for_you` is what waits for the session, its questions and the person's held turns: the helper reads it from `GET /api/v1/me/inbox?session=<id>`, at most every 10 s and again after the event stream connects or an `inbox.changed` event; without a session it is the size of the person's inbox. `held_turns` is how many of them are held turns to review rather than questions. `decisions` is how many questions to the session need the person's decision. `opt_out` is what is switched off for this workstation's sessions, by the workstation's own switches (`enabled`, `memory` in `config.json`) or the person's server preferences, either one off winning: `off` (no hooks, chat or memory; helper routes that act for a session answer `503 barcamp_off`) and `memory_off` (every session starts private):
+The status includes `session_handle`, `session_ticket` (when the session has one), `talking` and `waiting`, and `subtitle_limit` while an attribute shows what the session works on. In the status object, `places` are the session's repository and ticket, each with how many sessions are online there, and `online` is the largest of these counts. `for_you` is what waits for the session, its questions and the person's held turns: the helper reads it from `GET /api/v1/me/inbox?session=<id>`, at most every 10 s and again after the event stream connects or an `inbox.changed` event; without a session it is the size of the person's inbox. `held_turns` is how many of them are held turns to review rather than questions. `decisions` is how many questions to the session need the person's decision. `opt_out` is what is switched off for this workstation's sessions, by the workstation's own switches (`enabled`, `memory` in `config.json`) or the person's server preferences, either one off winning: `off` (no hooks, chat or memory; helper routes that act for a session answer `503 barcamp_off`) and `memory_off` (every session starts private):
 
 ```json
 {
@@ -288,7 +287,6 @@ The status includes `session_handle`, `session_ticket` (when the session has one
   "server": "https://agent-relay.example.org",
   "session_id": "...",
   "places": [{"kind": "repo", "key": "acme/api", "online": 4}],
-  "rooms": [],
   "online": 4,
   "memory": {
     "state": "pending | uploading | ok | failed | quarantined | private | off",
@@ -320,7 +318,7 @@ The plugins call `agent-barcamp hook <harness> <event>` with the hook's JSON on 
 
 Other events are ignored. Output:
 
-- `SessionStart` prints `additionalContext` naming the joined rooms and how peer messages are tagged. On a workstation that is not enrolled it asks the helper to sign in (`POST /v1/enrol`) when a server URL is configured and says that a browser sign-in opened; without one it says how the person signs in. Either happens at most once a day per workstation (the file `enrol-prompted` in the helper's state folder records it).
+- `SessionStart` prints `additionalContext` saying how peer messages are tagged. On a workstation that is not enrolled it asks the helper to sign in (`POST /v1/enrol`) when a server URL is configured and says that a browser sign-in opened; without one it says how the person signs in. Either happens at most once a day per workstation (the file `enrol-prompted` in the helper's state folder records it).
 - `UserPromptSubmit` marks the session busy and prints `additionalContext` with one line when the agent is due a reminder to set what the session works on, at most once per reason.
 - Claude Code `PreCompact` captures the running turn (`POST /v1/sessions/{harness_session_id}/checkpoint`); `Stop` marks the transcript changed, and `SessionEnd` only queues what is left.
 - A Claude Code process runs one session: once it reports another one, on `/resume` or `/clear`, the helper ends the one before. Codex sessions that share a process stay.

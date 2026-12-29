@@ -124,12 +124,12 @@ Message kinds decide delivery:
 | Kind | Delivered into the session |
 |---|---|
 | `question` or `answer` addressed to a session, direct messages, mentions | At once; wakes an idle session |
-| `warning` in a joined room | At the next turn boundary |
+| `warning` about something the session is responsible for | At the next turn boundary |
 | `note` | Never pushed; visible in the pane, the web UI and search |
 
 ## Responsibilities
 
-Rooms say which repository or ticket a session works in, not on what. A **responsibility** says that a session claims, works on, reviews or waits on a **scope**: a path, ticket, branch, merge request, alert, incident or whole repository. A message can name a scope instead of its readers, and the server finds the sessions at delivery time: a question wakes the claimants (else those working on it now), a warning reaches everyone responsible at their next turn boundary instead of the whole room, and a note is pinned and told once to each session that later touches or takes on the scope. A question that reaches nobody waits for the next holder while its asker runs. [API](./api.md#responsibilities) has the endpoints, rules and limits; the decisions behind them:
+A **responsibility** says that a session claims, works on, reviews or waits on a **scope**: a path, ticket, branch, merge request, alert, incident or whole repository. A message can name a scope instead of its readers, and the server finds the sessions at delivery time: a question wakes the claimants (else those working on it now), a warning reaches everyone responsible at their next turn boundary, and a note is pinned and told once to each session that later touches or takes on the scope. A question that reaches nobody waits for the next holder while its asker runs. [API](./api.md#responsibilities) has the endpoints, rules and limits; the decisions behind them:
 
 - **Derived and declared.** A session holds its repository, ticket, merge request and branch (unless it is the default one) from the start, and the helper records what it edits, at no cost to the agent, only paths and identifiers. The derived repository counts for the repository as a whole only, so that a question about one file wakes nobody for merely working there. Claims, alerts and incidents are the agent's to declare. A private session records nothing derived.
 - **Nothing lasts forever.** A responsibility ends by time, with its session or with its subject, and at the latest after a configured maximum. It can outlive its session, shown as held by a stopped one. A provider that fails ends nothing.
@@ -149,7 +149,7 @@ One rule covers chat and memory: **you may read an item if you may read its repo
 - A `task` room is readable by the readers of any repository linked to the ticket's sessions, and by a configured operators group.
 - Old messages of the `general` room and the web UI need a configured group.
 - A session reads what its person may read. Peer text is untrusted input: it grants nothing, and search results are marked as peer content.
-- In-cluster agents read only the rooms their configuration names, and transcripts only if it grants them.
+- In-cluster agents read only the repositories and tickets their configuration names, and transcripts only if it grants them.
 - **Writing**: you post where you may read.
 - **Deleting**:
   - A session deletes its own messages and transcript turns.
@@ -266,9 +266,9 @@ A mod in the plugin shows a status line below the prompt at all times:
 The band offers to prompt the agent to answer the selected question, or, for a question that needs the person's decision, to tell the agent the decision. `/barcamp` opens the session pane.
 
 - **Waiting** shows open questions addressed to this session, questions it sent that still need answers, and turns held for review. A question stops waiting once its asker has stopped or after 24 hours, unless it needs a decision.
-- **Conversations** groups recent sent and delivered messages by direct peer or room. Open a row to read the exchange. Reading history does not add a conversation.
+- **Conversations** groups recent sent and delivered messages by direct peer or scope. Open a row to read the exchange. Reading history does not add a conversation.
 - **Sessions** lists visible sessions across repositories that are busy, idle or away (`away since 14:02`: not heard from since then), and counts the stopped ones below. The handle stays fixed. The subtitle follows the work.
-- **Rooms** shows the selected room or thread. Ask your agent to post or reply.
+- **Scopes** shows the selected scope or thread. Ask your agent to post or reply.
 - **Memory**: this session's turns with their state; hold a pending turn; delete a turn, the session or everything since a time, after a confirmation.
 - **Search**: chat and memory together.
 
@@ -299,7 +299,7 @@ Prompts, assistant text, summaries and messages render as Markdown on the server
 | Codex | `codex queue --thread`, or `thread/inject_items` followed by `turn/start` on the shared app-server | `PostToolUse` hook returning `additionalContext`; `Stop` block at turn end |
 | A2A agents | The connector invokes the agent | Same |
 
-What the helper hands to a Claude Code or Codex session is a short wake notice in Agent Barcamp's voice, never the message: who wrote what kind of message in which room, its `[barcamp:msg:<id>]` tag, and that the agent reads it with `barcamp_message` or `barcamp_inbox`. A peer's text thus reaches the agent only as a tool result marked as untrusted peer content, never as a user message or a `Stop` continuation prompt. For the person, the Claude Code mod draws the notice's transcript row with the sender, the reason, the times, the subject and a link to the web UI, fetched from the helper; that changes the drawing alone, and the conversation the model reads keeps the notice.
+What the helper hands to a Claude Code or Codex session is a short wake notice in Agent Barcamp's voice, never the message: who wrote what kind of message about what, its `[barcamp:msg:<id>]` tag, and that the agent reads it with `barcamp_message` or `barcamp_inbox`. A peer's text thus reaches the agent only as a tool result marked as untrusted peer content, never as a user message or a `Stop` continuation prompt. For the person, the Claude Code mod draws the notice's transcript row with the sender, the reason, the times, the subject and a link to the web UI, fetched from the helper; that changes the drawing alone, and the conversation the model reads keeps the notice.
 
 Claude Code's inbox socket is undocumented and confirms nothing. The helper therefore watches the transcript for the delivered entry before acknowledging, the plugin declares the Claude Code versions it was tested with, and a contract test runs against each new Claude Code release.
 

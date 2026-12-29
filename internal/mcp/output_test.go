@@ -57,7 +57,7 @@ func TestHistoryMarksRead(t *testing.T) {
 func TestSearchToolPages(t *testing.T) {
 	h, callTool := stubTools(t, map[string]any{
 		"/v1/search?format=page&limit=1&offset=3&q=retry+budget&since=2026-09-12T00%3A00%3A00Z": api.SearchPage{
-			Hits:       []api.SearchHit{{Type: "message", ID: "m1", RoomID: "r1", Snippet: "**retry budget**", Match: api.MatchPhrase}},
+			Hits:       []api.SearchHit{{Type: "message", ID: "m1", Snippet: "**retry budget**", Match: api.MatchPhrase}},
 			NextOffset: 4,
 		},
 	})
