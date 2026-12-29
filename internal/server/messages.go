@@ -110,7 +110,7 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request, id au
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	// helpers before 0.17.0 name a room_id; others name what the message is
+	// helpers before 0.18.0 name a room_id; others name what the message is
 	// about, whom it is for or the thread it answers
 	if req.RoomID != "" && req.ToSessionID != "" {
 		writeError(w, http.StatusBadRequest, "bad_request", "set exactly one of room_id and to_session_id")

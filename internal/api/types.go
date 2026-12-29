@@ -414,7 +414,7 @@ type PostMessageRequest struct {
 	// Scope addresses a question, warning or note by what it is about.
 	// A post names exactly one of Scope, ToSessionID and ThreadID, or
 	// ThreadID with ToSessionID; RoomID comes only from helpers before
-	// 0.17.0.
+	// 0.18.0.
 	Scope *Scope `json:"scope,omitempty"`
 }
 

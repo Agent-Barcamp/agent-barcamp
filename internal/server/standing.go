@@ -150,7 +150,7 @@ func (s *Server) setStanding(ctx context.Context, sessionID string, req *standin
 }
 
 // linkTicket links the session's repository to a ticket it holds, as joining
-// the ticket's room does (ticketRoom), which helpers from 0.17.0 no longer
+// the ticket's room does (ticketRoom), which helpers from 0.18.0 no longer
 // do. A linked one is left alone, but for a session that returned: that
 // reopens a room closed for idleness.
 func (s *Server) linkTicket(ctx context.Context, rd *reader, sess store.Session, key string, returned bool) error {

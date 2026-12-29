@@ -239,7 +239,7 @@ func TestPresenceShowsNothingOfAnUnreadableRepository(t *testing.T) {
 	}
 }
 
-// unjoined registers a session that joins nothing, as helpers from 0.17.0.
+// unjoined registers a session that joins nothing, as helpers from 0.18.0.
 func unjoined(t *testing.T, r *replica, token, repo string) actor {
 	t.Helper()
 	person := strings.Split(strings.TrimPrefix(token, "dev:"), ":")[0]
@@ -455,7 +455,7 @@ func TestMentionWithoutMembership(t *testing.T) {
 }
 
 // TestHelpersWithRoomsReachSessionsWithout checks that what a helper before
-// 0.17.0 posts with a room_id reaches the sessions that joined nothing: those
+// 0.18.0 posts with a room_id reaches the sessions that joined nothing: those
 // it mentions and the asker it answers.
 func TestHelpersWithRoomsReachSessionsWithout(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
