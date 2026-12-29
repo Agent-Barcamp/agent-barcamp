@@ -241,6 +241,11 @@ type Message struct {
 	MentionHandles []string `json:"mention_handles,omitempty"`
 	// Scope is what the message is about, if its author said.
 	Scope *Scope `json:"scope,omitempty"`
+	// About is Scope, or for a message in a thread the scope of the
+	// message that started it.
+	About *Scope `json:"about,omitempty"`
+	// Direct is set for a message between two sessions.
+	Direct bool `json:"direct,omitempty"`
 	// Replies counts the messages in the message's thread.
 	Replies   int       `json:"replies,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
@@ -269,7 +274,8 @@ func CheckSubject(s string) error {
 }
 
 // MessagePage is a page of a room's history
-// (GET /api/v1/rooms/{id}/messages?format=page).
+// (GET /api/v1/rooms/{id}/messages?format=page) or of a thread
+// (GET /api/v1/messages/{id}/thread).
 type MessagePage struct {
 	Messages []Message `json:"messages"`
 	// Truncated is set when older messages did not fit; NextBefore is the
@@ -403,8 +409,10 @@ type PostMessageRequest struct {
 	NeedsDecision bool     `json:"needs_decision,omitempty"`
 	ThreadID      string   `json:"thread_id,omitempty"`
 	Mentions      []string `json:"mentions,omitempty"`
-	// Scope addresses a question, warning or note of a room by what it is
-	// about.
+	// Scope addresses a question, warning or note by what it is about.
+	// A post names exactly one of Scope, ToSessionID and ThreadID, or
+	// ThreadID with ToSessionID; RoomID comes only from helpers before
+	// 0.17.0.
 	Scope *Scope `json:"scope,omitempty"`
 }
 
