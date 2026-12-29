@@ -590,6 +590,14 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 		room := s.rooms[m.RoomID]
 		out := api.MessageLookup{Message: *m, Room: &api.RoomLink{ID: room.ID, Kind: room.Kind, Key: room.Key}}
+		if room.Kind == api.RoomDirect {
+			for _, id := range strings.Split(room.Key, "|") {
+				if sess, ok := s.sessions[id]; ok {
+					out.Between = append(out.Between, api.Principal{Person: sess.Owner.Person, DisplayName: sess.Owner.DisplayName,
+						SessionID: sess.ID, SessionHandle: sess.SessionHandle, SessionName: sess.SessionName})
+				}
+			}
+		}
 		if root, ok := s.messages[m.ThreadID]; ok {
 			out.ThreadRoot = root
 		}

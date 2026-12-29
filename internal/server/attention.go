@@ -313,8 +313,7 @@ func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request, id auth.
 		}
 		v := visibleSession(id, sess)
 		items = append(items, api.ActivityItem{Type: api.ActivitySessionEnded, At: *v.EndedAt,
-			Author: api.Principal{Person: v.Owner.Person, DisplayName: v.Owner.DisplayName, SessionID: v.ID, SessionHandle: v.SessionHandle, SessionName: v.SessionName,
-				Ticket: api.Ticket(v.Attributes)},
+			Author:    principal(v),
 			SessionID: v.ID, SessionHandle: v.SessionHandle, SessionName: v.SessionName})
 	}
 	slices.SortStableFunc(items, func(a, b api.ActivityItem) int { return b.At.Compare(a.At) })

@@ -253,6 +253,12 @@ func visibleSession(id auth.Identity, sess store.Session) api.Session {
 	return out
 }
 
+// principal names a session, as visibleSession shows it, as an item's author.
+func principal(v api.Session) api.Principal {
+	return api.Principal{Person: v.Owner.Person, DisplayName: v.Owner.DisplayName, SessionID: v.ID, SessionHandle: v.SessionHandle,
+		SessionName: v.SessionName, Ticket: api.Ticket(v.Attributes)}
+}
+
 // attributeParams parses the attribute=<name>=<value> query parameters.
 // It answers the request itself when it returns false.
 func attributeParams(w http.ResponseWriter, r *http.Request) ([]api.AttributeFilter, bool) {

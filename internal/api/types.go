@@ -193,6 +193,8 @@ type MessageLookup struct {
 	Message
 	Room       *RoomLink `json:"room,omitempty"`
 	ThreadRoot *Message  `json:"thread_root,omitempty"`
+	// Between names the two ends of a direct message's conversation.
+	Between []Principal `json:"between,omitempty"`
 	// DecisionPending is set for a question that needs a decision and has
 	// no answer from an asked session yet.
 	DecisionPending bool `json:"decision_pending,omitempty"`

@@ -566,6 +566,12 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request, id aut
 			return
 		}
 	}
+	if room.Kind == api.RoomDirect {
+		if out.Between, err = s.between(ctx, id, room); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
 	if msg.ThreadID != "" {
 		root, err := s.Store.GetMessage(ctx, msg.ThreadID)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -577,6 +583,27 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request, id aut
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// between names the two ends of a direct conversation, from its key.
+func (s *Server) between(ctx context.Context, id auth.Identity, room store.Room) ([]api.Principal, error) {
+	var out []api.Principal
+	for _, end := range strings.Split(room.Key, "|") {
+		kind, name, _ := strings.Cut(end, ":")
+		if kind == "person" {
+			out = append(out, api.Principal{Person: name})
+			continue
+		}
+		sess, err := s.Store.GetSession(ctx, name)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, principal(visibleSession(id, sess)))
+	}
+	return out, nil
 }
 
 // stoppedUntil is when the session came back from the stop during which the

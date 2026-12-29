@@ -61,8 +61,8 @@ func (s *Server) withWeb(client *auth.Client) (http.Handler, error) {
 // retentionOverview lists the retention periods for the admin page.
 func (c *Config) retentionOverview() []web.Retention {
 	return []web.Retention{
-		{Item: "Messages in repo rooms and the general room", Kept: humanDuration(c.RepoRetention)},
-		{Item: "Messages in task rooms", Kept: humanDuration(c.TaskRetention) + " after the room closes; it closes after " +
+		{Item: "Messages about repositories and general messages", Kept: humanDuration(c.RepoRetention)},
+		{Item: "Messages about tickets", Kept: humanDuration(c.TaskRetention) + " after the ticket's conversation closes; it closes after " +
 			humanDuration(c.TaskIdleClose) + " without a post or when the ticket is done"},
 		{Item: "Direct messages", Kept: humanDuration(c.DirectRetention)},
 		{Item: "Tombstones of deleted items", Kept: humanDuration(c.TombstoneRetention)},

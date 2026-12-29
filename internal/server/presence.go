@@ -39,12 +39,17 @@ func (s *Server) handleThread(w http.ResponseWriter, r *http.Request, id auth.Id
 	if thread == "" {
 		thread = msg.ID
 	}
-	msgs, err := s.Store.ListThreadMessages(r.Context(), room.ID, thread, before, after, limit)
+	// one more tells whether older messages exist
+	msgs, err := s.Store.ListThreadMessages(r.Context(), room.ID, thread, before, after, limit+1)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	page := historyPage(apiMessages(msgs), maxHistoryBytes)
+	more := len(msgs) > limit
+	page := historyPage(apiMessages(msgs[:min(len(msgs), limit)]), maxHistoryBytes)
+	if more && !page.Truncated {
+		page.Truncated, page.NextBefore = true, page.Messages[len(page.Messages)-1].Seq
+	}
 	if reader.ID != "" && len(page.Messages) > 0 {
 		ids := make([]string, len(page.Messages))
 		for i, m := range page.Messages {
