@@ -39,37 +39,61 @@ const (
 	inClusterTokenFile = "/var/run/secrets/kubernetes.io/serviceaccount/token"
 )
 
-// RoomRef names a room a service may read: a repo or task room by its key,
-// or the general room (key ignored).
+// RoomRef names a repository or ticket as files before 0.19.0 do, as the
+// room of kind and key; the general room of those files names nothing.
 type RoomRef struct {
 	Kind api.RoomKind `json:"kind"`
 	Key  string       `json:"key,omitempty"`
 }
 
-// Check reports whether the reference names a room a service can read.
-func (r RoomRef) Check() error {
-	switch r.Kind {
-	case api.RoomRepo, api.RoomTask:
-		if r.Key == "" {
-			return fmt.Errorf("a %s room needs a key", r.Kind)
+// FoldRooms adds what rooms name to repositories and tickets, and drops
+// names given twice.
+func FoldRooms(rooms []RoomRef, repositories, tickets []string) ([]string, []string, error) {
+	for _, r := range rooms {
+		switch {
+		case r.Kind == api.RoomGeneral:
+		case r.Kind != api.RoomRepo && r.Kind != api.RoomTask:
+			return nil, nil, fmt.Errorf("rooms are repo, task or general, not %q", r.Kind)
+		case r.Key == "":
+			return nil, nil, fmt.Errorf("a %s room needs a key", r.Kind)
+		case r.Kind == api.RoomRepo:
+			repositories = append(repositories, r.Key)
+		default:
+			tickets = append(tickets, r.Key)
 		}
-	case api.RoomGeneral:
-	default:
-		return fmt.Errorf("rooms are repo, task or general, not %q", r.Kind)
 	}
-	return nil
+	repositories, tickets = unique(repositories), unique(tickets)
+	if slices.Contains(repositories, "") || slices.Contains(tickets, "") {
+		return nil, nil, errors.New("repositories and tickets must not be empty")
+	}
+	return repositories, tickets, nil
+}
+
+// unique drops repeated names, keeping the order of their first appearance.
+func unique(names []string) []string {
+	var out []string
+	for _, n := range names {
+		if !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // Service is an in-cluster agent's identity: the service account it runs
 // as, the service name it acts under, the team that owns what it writes, the
-// rooms it may read and whether it may read transcripts, whole or only their
-// prose.
+// repositories and tickets it may read and whether it may read transcripts,
+// whole or only their prose.
 type Service struct {
-	Namespace       string    `json:"namespace"`
-	ServiceAccount  string    `json:"serviceAccount"`
-	Name            string    `json:"name"`
-	Team            string    `json:"team"`
-	Rooms           []RoomRef `json:"rooms"`
+	Namespace      string   `json:"namespace"`
+	ServiceAccount string   `json:"serviceAccount"`
+	Name           string   `json:"name"`
+	Team           string   `json:"team"`
+	Repositories   []string `json:"repositories,omitempty"`
+	Tickets        []string `json:"tickets,omitempty"`
+	// Rooms is read from files written before 0.19.0 and folded into
+	// Repositories and Tickets on load.
+	Rooms           []RoomRef `json:"rooms,omitempty"`
 	ReadTranscripts bool      `json:"readTranscripts"`
 	// ProseOnly limits the turns the service reads and searches to what
 	// people and agents wrote, without tool calls and their output.
@@ -80,18 +104,16 @@ type Service struct {
 // and output. A nil service, a person, reads whole turns.
 func (s *Service) OnlyProse() bool { return s != nil && s.ProseOnly }
 
-// Allows reports whether the service may read the room of kind and key. A
-// nil service allows nothing.
-func (s *Service) Allows(kind api.RoomKind, key string) bool {
-	if s == nil {
-		return false
-	}
-	for _, r := range s.Rooms {
-		if r.Kind == kind && (kind == api.RoomGeneral || r.Key == key) {
-			return true
-		}
-	}
-	return false
+// ReadsRepository reports whether the service may read a repository. A nil
+// service reads none.
+func (s *Service) ReadsRepository(repo string) bool {
+	return s != nil && slices.Contains(s.Repositories, repo)
+}
+
+// ReadsTicket reports whether the service may read a ticket. A nil service
+// reads none.
+func (s *Service) ReadsTicket(key string) bool {
+	return s != nil && slices.Contains(s.Tickets, key)
 }
 
 // ServicesFile is the file that configures in-cluster agents' services.
@@ -131,11 +153,11 @@ func checkServices(services []Service) error {
 			return fmt.Errorf("service name %s is listed twice", s.Name)
 		}
 		accounts[account], names[s.Name] = true, true
-		for _, r := range s.Rooms {
-			if err := r.Check(); err != nil {
-				return fmt.Errorf("service %s: %w", s.Name, err)
-			}
+		repositories, tickets, err := FoldRooms(s.Rooms, s.Repositories, s.Tickets)
+		if err != nil {
+			return fmt.Errorf("service %s: %w", s.Name, err)
 		}
+		services[i].Repositories, services[i].Tickets, services[i].Rooms = repositories, tickets, nil
 	}
 	return nil
 }
@@ -246,6 +268,16 @@ type tokenReview struct {
 		Audiences []string `json:"audiences,omitempty"`
 		Error     string   `json:"error,omitempty"`
 	} `json:"status"`
+}
+
+// Service implements ServiceAccountReviewer.
+func (r *TokenReview) Service(name string) (Service, bool) {
+	for _, svc := range r.services {
+		if svc.Name == name {
+			return svc, true
+		}
+	}
+	return Service{}, false
 }
 
 // Review implements ServiceAccountReviewer.

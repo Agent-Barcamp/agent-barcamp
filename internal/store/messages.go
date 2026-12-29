@@ -34,7 +34,7 @@ type NewMessage struct {
 	Pin, PinTracked bool
 	// Resolve, with Scope, decides whom the scope reaches, among the
 	// responsibilities covering it as the transaction of the post sees them.
-	Resolve func(list []Responsibility, members []Session) ([]api.Delivery, error)
+	Resolve func(list []Responsibility) ([]api.Delivery, error)
 	// Also are sessions that the delivery rules consider besides the room's
 	// members, such as those it mentions that did not join.
 	Also []string
@@ -206,7 +206,7 @@ func (s *Store) PostMessage(ctx context.Context, n NewMessage, deliver DeliveryF
 			if err != nil {
 				return err
 			}
-			reached, err := n.Resolve(list, members)
+			reached, err := n.Resolve(list)
 			if err != nil {
 				return err
 			}

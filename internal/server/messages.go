@@ -304,11 +304,17 @@ const ticketDone = "the ticket is done"
 // participant refuses a session that posts into a direct conversation it
 // takes no part in, and answers the request itself when it returns false.
 func participant(w http.ResponseWriter, room store.Room, session string) bool {
-	if room.Kind == api.RoomDirect && (room.DirectPerson != "" || !slices.Contains(strings.Split(room.Key, "|"), "session:"+session)) {
+	if room.Kind == api.RoomDirect && (room.DirectPerson != "" || !inConversation(room, session)) {
 		writeError(w, http.StatusForbidden, "forbidden", "only participating sessions may post here")
 		return false
 	}
 	return true
+}
+
+// inConversation reports whether a session is a side of a direct
+// conversation.
+func inConversation(room store.Room, session string) bool {
+	return slices.Contains(strings.Split(room.Key, "|"), "session:"+session)
 }
 
 // threadAudience returns the room of the thread a post without room_id
@@ -403,11 +409,6 @@ func (s *Server) reachable(w http.ResponseWriter, r *http.Request, rd *reader, r
 		return nil, true
 	}
 	ctx := r.Context()
-	members, err := s.Store.Members(ctx, room.ID, time.Time{})
-	if err != nil {
-		s.fail(w, r, err)
-		return nil, false
-	}
 	p := s.scopeReader(rd, room, "", author, api.Scope{})
 	var out []string
 	for i, target := range sessions {
@@ -417,7 +418,7 @@ func (s *Server) reachable(w http.ResponseWriter, r *http.Request, rd *reader, r
 		sess, err := s.Store.GetSession(ctx, target)
 		ok, off := false, false
 		if err == nil {
-			ok, err = p.mayRead(sess, members)
+			ok, err = p.mayRead(sess)
 		}
 		if err == nil && ok {
 			off, err = s.chatOff(ctx, sess.Owner.Person)

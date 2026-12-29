@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/auth"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/client"
@@ -69,14 +71,15 @@ func writeFile(t *testing.T, path, data string) {
 // barcamp is the real server on a fresh database, with dev auth for people
 // and TokenReview for the connector's service account agents/connector.
 type barcamp struct {
-	url string
+	url  string
+	pool *pgxpool.Pool
 	// turns records transcript uploads when memory is on.
 	mu     sync.Mutex
 	memory bool
 	turns  []api.UploadTurnRequest
 }
 
-func startServer(t *testing.T, memory bool) *barcamp {
+func startServer(t *testing.T, memory bool, config ...func(*server.Config)) *barcamp {
 	t.Helper()
 	dbURL := testdb.URL(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -108,17 +111,21 @@ func startServer(t *testing.T, memory bool) *barcamp {
 	reviewer, err := auth.NewTokenReview(auth.TokenReviewConfig{
 		APIServer: apiURL, CAFile: caFile, TokenFile: tokenFile,
 		Services: []auth.Service{{Namespace: "agents", ServiceAccount: "connector", Name: "cluster-agents", Team: "platform",
-			Rooms: []auth.RoomRef{{Kind: api.RoomRepo, Key: "acme/api"}}}},
+			Repositories: []string{"acme/api"}, Tickets: []string{"PROJ-7"}}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := server.New(server.Config{
-		DevAuth: true, GeneralRoom: "general", RoomLimit: 10, OperatorsGroup: "ops", AdminsGroup: "admins",
+	cfg := server.Config{
+		DevAuth: true, OperatorsGroup: "ops", AdminsGroup: "admins",
 		TaskIdleClose: 14 * 24 * time.Hour, TaskRetention: 30 * 24 * time.Hour, RepoRetention: 90 * 24 * time.Hour,
 		DirectRetention: 30 * 24 * time.Hour, TombstoneRetention: 365 * 24 * time.Hour, MaintenanceInterval: time.Hour,
-	}, server.Deps{Store: st, Fanout: fan, Access: access, Tasks: tasks, ServiceAccounts: reviewer, Log: log})
-	b := &barcamp{memory: memory}
+	}
+	for _, f := range config {
+		f(&cfg)
+	}
+	srv := server.New(cfg, server.Deps{Store: st, Fanout: fan, Access: access, Tasks: tasks, ServiceAccounts: reviewer, Log: log})
+	b := &barcamp{memory: memory, pool: pool}
 	h := srv.Handler()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/turns/") && b.memory {
@@ -258,29 +265,34 @@ func (a *fakeAgent) snapshot() ([]received, []string) {
 	return slices.Clone(a.received), slices.Clone(a.canceled)
 }
 
-// world is a server, a connector with one participant "helper" in the room
-// acme/api, and alice, a person with a session in that room.
+// world is a server, a connector with one participant "helper" for the
+// repository acme/api, and alice, a person with a session in it.
 type world struct {
-	t       *testing.T
-	b       *barcamp
-	agent   *fakeAgent
-	alice   *client.Client
-	asker   api.Session
-	room    api.Room
+	t     *testing.T
+	b     *barcamp
+	agent *fakeAgent
+	cfg   Config
+	alice *client.Client
+	asker api.Session
+	// olga is an operator who reads acme/api, and so every session there.
+	olga    *client.Client
 	botID   string
 	stopped chan error
+	cancel  context.CancelFunc
 }
 
-func newWorld(t *testing.T, agent *fakeAgent, memory bool, mod func(*Participant)) *world {
+func newWorld(t *testing.T, agent *fakeAgent, memory bool, mod func(*Participant), config ...func(*server.Config)) *world {
 	t.Helper()
-	b := startServer(t, memory)
+	b := startServer(t, memory, config...)
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "server-token"), "agents.connector.agent-barcamp\n")
 	writeFile(t, filepath.Join(dir, "agent-token"), "agents.connector.kagent\n")
 	cfg := Config{
 		Server: b.url, ServerTokenFile: filepath.Join(dir, "server-token"), AgentTokenFile: filepath.Join(dir, "agent-token"),
+		HeartbeatInterval: Duration(100 * time.Millisecond),
 		Participants: []Participant{{Name: "helper", Endpoint: agent.url,
-			Rooms: []auth.RoomRef{{Kind: api.RoomRepo, Key: "acme/api"}}, PollInterval: Duration(20 * time.Millisecond)}},
+			Repositories: []string{"acme/api"}, Tickets: []string{"PROJ-7"},
+			PollInterval: Duration(20 * time.Millisecond)}},
 	}
 	if mod != nil {
 		mod(&cfg.Participants[0])
@@ -288,47 +300,81 @@ func newWorld(t *testing.T, agent *fakeAgent, memory bool, mod func(*Participant
 	if err := cfg.complete(); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	w := &world{t: t, b: b, agent: agent, stopped: make(chan error, 1)}
-	conn := New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	go func() { w.stopped <- conn.Run(ctx) }()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case err := <-w.stopped:
-			if err != nil {
-				t.Errorf("connector: %v", err)
-			}
-		case <-time.After(10 * time.Second):
-			t.Error("connector did not stop")
-		}
-	})
+	w := &world{t: t, b: b, agent: agent, cfg: cfg, olga: client.New(b.url, "dev:olga:ops,acme-devs")}
+	w.start()
+	t.Cleanup(w.stop)
 
-	enrol := client.New(b.url, "dev:alice:acme-devs")
-	ws, err := enrol.EnrolWorkstation(ctx, api.EnrolWorkstationRequest{Name: "laptop"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	w.alice = client.New(b.url, ws.Credential)
-	res, err := w.alice.RegisterSession(ctx, api.RegisterSessionRequest{Harness: api.HarnessClaudeCode, HarnessSessionID: "a1", Repo: "acme/api",
-		Attributes: []api.Attribute{}, AutoJoin: []api.RoomRef{{Kind: api.RoomRepo, Key: "acme/api"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	w.asker, w.room = res.Session, res.Rooms[0]
-	w.botID = w.eventually("the agent's session in the room", func() (string, bool) {
-		members, err := w.alice.Presence(ctx, w.room.ID)
-		if err != nil {
+	ctx := context.Background()
+	w.alice, w.asker = w.session("alice", "a1")
+	w.botID = w.eventually("the agent's session", func() (string, bool) {
+		var list []api.Session
+		if err := w.olga.Do(ctx, http.MethodGet, "/api/v1/sessions?person=team:platform", nil, &list, nil); err != nil {
 			t.Fatal(err)
 		}
-		for _, m := range members {
-			if m.Session.Harness == api.HarnessA2A && m.Session.HarnessSessionID == "helper" {
-				return m.Session.ID, true
+		for _, s := range list {
+			if s.Harness == api.HarnessA2A && s.HarnessSessionID == "helper" {
+				return s.ID, true
 			}
 		}
 		return "", false
 	})
 	return w
+}
+
+// session enrols a workstation of a person and registers a session in
+// acme/api on it.
+func (w *world) session(person, id string) (*client.Client, api.Session) {
+	w.t.Helper()
+	ctx := context.Background()
+	ws, err := client.New(w.b.url, "dev:"+person+":acme-devs").EnrolWorkstation(ctx, api.EnrolWorkstationRequest{Name: id})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	c := client.New(w.b.url, ws.Credential)
+	res, err := c.RegisterSession(ctx, api.RegisterSessionRequest{Harness: api.HarnessClaudeCode, HarnessSessionID: id,
+		Repo: "acme/api", Attributes: []api.Attribute{}})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return c, res.Session
+}
+
+// start runs a connector, and stop ends it as a restart of its pod does.
+func (w *world) start() {
+	ctx, cancel := context.WithCancel(context.Background())
+	w.cancel, w.stopped = cancel, make(chan error, 1)
+	conn, stopped := New(w.cfg, slog.New(slog.NewTextHandler(io.Discard, nil))), w.stopped
+	go func() { stopped <- conn.Run(ctx) }()
+}
+
+func (w *world) stop() {
+	if w.cancel == nil {
+		return
+	}
+	w.cancel()
+	w.cancel = nil
+	select {
+	case err := <-w.stopped:
+		if err != nil {
+			w.t.Errorf("connector: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		w.t.Error("connector did not stop")
+	}
+}
+
+// declared waits until the agent holds n responsibilities and returns them.
+func (w *world) declared(n int) []api.Responsibility {
+	w.t.Helper()
+	var list []api.Responsibility
+	w.eventually(fmt.Sprintf("%d responsibilities of the agent", n), func() (string, bool) {
+		if err := w.olga.Do(context.Background(), http.MethodGet, "/api/v1/sessions/"+w.botID+"/responsibilities",
+			nil, &list, nil); err != nil {
+			w.t.Fatal(err)
+		}
+		return "", len(list) == n
+	})
+	return list
 }
 
 func (w *world) eventually(what string, f func() (string, bool)) string {
@@ -344,12 +390,27 @@ func (w *world) eventually(what string, f func() (string, bool)) string {
 	return ""
 }
 
+var (
+	repoScope   = api.Scope{Kind: api.ScopeRepo, Repo: "acme/api"}
+	ticketScope = api.Scope{Kind: api.ScopeTicket, Key: "PROJ-7"}
+)
+
+// ask posts alice's question about the repository, or as a reply in thread.
 func (w *world) ask(body, thread string, mention bool) api.Message {
 	w.t.Helper()
-	req := api.PostMessageRequest{SessionID: w.asker.ID, RoomID: w.room.ID, Kind: api.KindQuestion, Body: body, ThreadID: thread}
+	req := api.PostMessageRequest{Body: body, ThreadID: thread}
+	if thread == "" {
+		req.Scope = &repoScope
+	}
 	if mention {
 		req.Mentions = []string{w.botID}
 	}
+	return w.post(req)
+}
+
+func (w *world) post(req api.PostMessageRequest) api.Message {
+	w.t.Helper()
+	req.SessionID, req.Kind = w.asker.ID, api.KindQuestion
 	m, err := w.alice.PostMessage(context.Background(), req, "")
 	if err != nil {
 		w.t.Fatal(err)
@@ -379,18 +440,32 @@ func (w *world) answer(to api.Message) api.Message {
 
 // answers lists the agent's messages in a thread.
 func (w *world) answers(thread string) []api.Message {
-	msgs, err := w.alice.Messages(context.Background(), w.room.ID, 0, 200)
+	w.t.Helper()
+	page, err := w.alice.Thread(context.Background(), thread, 0, 0, "")
+	if client.StatusOf(err) == http.StatusNotFound {
+		return nil // retracted
+	}
 	if err != nil {
 		w.t.Fatal(err)
 	}
 	var out []api.Message
-	for _, m := range msgs {
+	for _, m := range page.Messages {
 		if m.Author.SessionID == w.botID && m.ThreadID == thread {
 			out = append(out, m)
 		}
 	}
 	slices.Reverse(out)
 	return out
+}
+
+// quiet checks that the agent has received n messages and no more for a
+// while.
+func (w *world) quiet(n int) {
+	w.t.Helper()
+	time.Sleep(500 * time.Millisecond)
+	if got, _ := w.agent.snapshot(); len(got) != n {
+		w.t.Fatalf("the agent received %d messages, want %d: %+v", len(got), n, got)
+	}
 }
 
 func TestMentionWakesAgent(t *testing.T) {
@@ -407,7 +482,7 @@ func TestMentionWakesAgent(t *testing.T) {
 	}
 	got, _ := agent.snapshot()
 	if len(got) != 1 || got[0].Auth != "Bearer agents.connector.kagent" || got[0].ContextID != "" ||
-		!strings.Contains(got[0].Text, "who owns the api?") || !strings.Contains(got[0].Text, "repo room acme/api") {
+		!strings.Contains(got[0].Text, "who owns the api?") || !strings.Contains(got[0].Text, "about the repository acme/api") {
 		t.Fatalf("agent received %+v", got)
 	}
 
@@ -419,12 +494,11 @@ func TestMentionWakesAgent(t *testing.T) {
 		t.Fatalf("follow-up %+v", got)
 	}
 
-	// without a mention the default trigger stays quiet
+	// without a mention the default trigger stays quiet, and holds nothing
+	// that would bring it questions
 	w.ask("anyone?", "", false)
-	time.Sleep(300 * time.Millisecond)
-	if got, _ = agent.snapshot(); len(got) != 2 {
-		t.Fatalf("unmentioned question reached the agent: %+v", got)
-	}
+	w.quiet(2)
+	w.declared(0)
 
 	// each turn is recorded as a transcript turn
 	w.b.mu.Lock()
@@ -436,11 +510,114 @@ func TestMentionWakesAgent(t *testing.T) {
 	}
 }
 
+// The question trigger declares that the participant works on what it names,
+// so that questions about it reach it while nobody claims it.
 func TestQuestionTrigger(t *testing.T) {
 	agent := newFakeAgent(t, func(string) string { return "on it" })
 	w := newWorld(t, agent, false, func(p *Participant) { p.Triggers = []string{TriggerQuestion} })
-	q := w.ask("does anyone know the api owner?", "", false)
-	if a := w.answer(q); a.Body != "on it" {
+	for _, r := range w.declared(2) {
+		if r.Kind != api.WorkingOn {
+			t.Fatalf("the agent holds %+v", r)
+		}
+	}
+	for _, q := range []api.Message{
+		w.ask("does anyone know the api owner?", "", false),
+		w.post(api.PostMessageRequest{Body: "what is left of the ticket?", Scope: &ticketScope}),
+	} {
+		if a := w.answer(q); a.Body != "on it" {
+			t.Fatalf("answer %+v", a)
+		}
+	}
+	got, _ := agent.snapshot()
+	if !strings.Contains(got[1].Text, "about ticket PROJ-7") {
+		t.Errorf("agent received %q", got[1].Text)
+	}
+
+	// it claims nothing, so a claimant takes the questions
+	ctx := context.Background()
+	bob, claimant := w.session("bob", "b1")
+	var declared api.DeclareResponse
+	if err := bob.Do(ctx, http.MethodPost, "/api/v1/sessions/"+claimant.ID+"/responsibilities",
+		api.DeclareRequest{Kind: api.Claims, Scopes: []api.Scope{repoScope}}, &declared, nil); err != nil {
+		t.Fatal(err)
+	}
+	w.ask("still anyone?", "", false)
+	w.quiet(2)
+}
+
+// The declarations of the question trigger outlast the server's longest term
+// and a restart of the connector.
+func TestQuestionTriggerStays(t *testing.T) {
+	const maxTerm = time.Second
+	agent := newFakeAgent(t, func(string) string { return "still here" })
+	w := newWorld(t, agent, false, func(p *Participant) { p.Triggers = []string{TriggerQuestion} },
+		func(c *server.Config) { c.ResponsibilityMaxTerm = maxTerm })
+	first := w.declared(2)
+	time.Sleep(3 * maxTerm)
+	for _, r := range w.declared(2) {
+		if r.ExpiresAt.Before(first[0].ExpiresAt.Add(maxTerm)) {
+			t.Fatalf("not renewed: %+v", r)
+		}
+	}
+	// hours without activity
+	if _, err := w.b.pool.Exec(context.Background(), `UPDATE responsibilities SET created_at = now() - interval '5 hours'`); err != nil {
+		t.Fatal(err)
+	}
+	w.answer(w.ask("anyone after all this time?", "", false))
+
+	w.stop()
+	// what is asked meanwhile waits for it
+	waiting := w.ask("anyone while it restarts?", "", false)
+	w.start()
+	w.answer(waiting)
+	time.Sleep(2 * maxTerm)
+	w.declared(2)
+	w.answer(w.ask("anyone after the restart?", "", false))
+}
+
+// A direct message starts a turn, and the answer stays in the conversation.
+func TestDirectMessage(t *testing.T) {
+	agent := newFakeAgent(t, func(string) string { return "hello" })
+	w := newWorld(t, agent, false, nil)
+	// only the operators read the agent's session, so only they message it
+	ctx := context.Background()
+	ws, err := w.olga.EnrolWorkstation(ctx, api.EnrolWorkstationRequest{Name: "desk"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.alice = client.New(w.b.url, ws.Credential)
+	res, err := w.alice.RegisterSession(ctx, api.RegisterSessionRequest{Harness: api.HarnessClaudeCode,
+		HarnessSessionID: "o1", Attributes: []api.Attribute{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.asker = res.Session
+	q := w.post(api.PostMessageRequest{Body: "are you there?", ToSessionID: w.botID})
+	if a := w.answer(q); a.Body != "hello" || !a.Direct {
+		t.Fatalf("answer %+v", a)
+	}
+	if got, _ := agent.snapshot(); !strings.Contains(got[0].Text, "in a direct conversation") {
+		t.Errorf("agent received %q", got[0].Text)
+	}
+}
+
+// The answer is posted even when the asking session can no longer be
+// mentioned.
+func TestAnswerWithoutMention(t *testing.T) {
+	agent := newFakeAgent(t, func(string) string { return "here you are" })
+	agent.release = make(chan struct{})
+	w := newWorld(t, agent, false, nil)
+	q := w.ask("who owns the api?", "", true)
+	w.eventually("the agent's task", func() (string, bool) {
+		got, _ := agent.snapshot()
+		return "", len(got) == 1
+	})
+	if err := w.alice.Do(context.Background(), http.MethodPut, "/api/v1/me/preferences",
+		api.Preferences{Chat: api.PreferenceOff}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	close(agent.release)
+	if a := w.answer(q); a.Body != "here you are" || len(a.Mentions) != 0 {
 		t.Fatalf("answer %+v", a)
 	}
 }
@@ -449,10 +626,8 @@ func TestQuestionTrigger(t *testing.T) {
 func TestNeedsDecisionNotForwarded(t *testing.T) {
 	agent := newFakeAgent(t, func(string) string { return "yes, go" })
 	w := newWorld(t, agent, false, nil)
-	if _, err := w.alice.PostMessage(context.Background(), api.PostMessageRequest{SessionID: w.asker.ID, RoomID: w.room.ID,
-		Kind: api.KindQuestion, Body: "may I drop the table?", Mentions: []string{w.botID}, NeedsDecision: true}, ""); err != nil {
-		t.Fatal(err)
-	}
+	w.post(api.PostMessageRequest{Scope: &repoScope, Body: "may I drop the table?", Mentions: []string{w.botID},
+		NeedsDecision: true})
 	// a plain question after it is answered, so the first one was passed over
 	w.answer(w.ask("who owns the api?", "", true))
 	if got, _ := agent.snapshot(); len(got) != 1 {
@@ -549,7 +724,7 @@ func TestUnknownServiceAccountStopsConnector(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "token"), "agents.stranger.agent-barcamp")
 	cfg := Config{Server: b.url, ServerTokenFile: filepath.Join(dir, "token"), Participants: []Participant{{
-		Name: "x", Endpoint: "http://127.0.0.1:1", Rooms: []auth.RoomRef{{Kind: api.RoomRepo, Key: "acme/api"}}}}}
+		Name: "x", Endpoint: "http://127.0.0.1:1", Repositories: []string{"acme/api"}}}}
 	if err := cfg.complete(); err != nil {
 		t.Fatal(err)
 	}

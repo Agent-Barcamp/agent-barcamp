@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
-	"github.com/Agent-Barcamp/agent-barcamp/internal/auth"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/providers"
 )
 
@@ -274,8 +273,8 @@ func (a actor) rejected(status int, req api.PostMessageRequest) api.Error {
 func TestWhoReadsAMessage(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
 	r.srv.ServiceAccounts = fakeReviewer{
-		"api":  {Name: "api", Team: "platform", Rooms: []auth.RoomRef{{Kind: api.RoomRepo, Key: "acme/api"}}},
-		"proj": {Name: "proj", Team: "platform", Rooms: []auth.RoomRef{{Kind: api.RoomTask, Key: "PROJ-1"}}},
+		"api":  {Name: "api", Team: "platform", Repositories: []string{"acme/api"}},
+		"proj": {Name: "proj", Team: "platform", Tickets: []string{"PROJ-1"}},
 	}
 	alice := unjoined(t, r, "dev:alice:acme-devs", "acme/api")
 	carol := unjoined(t, r, "dev:carol", "secret/vault")
