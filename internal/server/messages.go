@@ -331,34 +331,43 @@ func (s *Server) directRoom(w http.ResponseWriter, r *http.Request, id auth.Iden
 	return room, true
 }
 
+// readableMessage loads a message the caller may read, and its room. To
+// everybody else it does not exist, which missing says. It answers the
+// request itself when it returns false.
+func (s *Server) readableMessage(w http.ResponseWriter, r *http.Request, id auth.Identity, msgID, missing string) (
+	store.Message, store.Room, bool) {
+	var room store.Room
+	msg, err := store.Message{}, store.ErrNotFound
+	if validID(msgID) {
+		msg, err = s.Store.GetMessage(r.Context(), msgID)
+	}
+	if err == nil {
+		room, err = s.Store.GetRoom(r.Context(), msg.RoomID)
+	}
+	ok := false
+	if err == nil {
+		ok, err = s.reader(r.Context(), id).room(room)
+	}
+	switch {
+	case ok && err == nil:
+		return msg, room, true
+	case err != nil && !errors.Is(err, store.ErrNotFound):
+		s.fail(w, r, err)
+	default:
+		writeError(w, http.StatusNotFound, "not_found", missing)
+	}
+	return msg, room, false
+}
+
 // handleGetMessage answers a message to whoever may read its room, and 404
 // to everybody else.
 func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request, id auth.Identity) {
-	msgID := r.PathValue("id")
-	if !validID(msgID) {
-		writeError(w, http.StatusNotFound, "not_found", "no such message")
+	msg, room, ok := s.readableMessage(w, r, id, r.PathValue("id"), "no such message")
+	if !ok {
 		return
 	}
 	ctx := r.Context()
-	msg, err := s.Store.GetMessage(ctx, msgID)
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	room, err := s.Store.GetRoom(ctx, msg.RoomID)
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	ok, err := s.reader(ctx, id).room(room)
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	if !ok {
-		writeError(w, http.StatusNotFound, "not_found", "no such message")
-		return
-	}
+	var err error
 	out := api.MessageLookup{Message: msg.Message, Room: roomLink(room)}
 	if msg.NeedsDecision {
 		if out.DecisionPending, err = s.Store.DecisionPending(ctx, msg.ID); err != nil {

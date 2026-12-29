@@ -50,3 +50,30 @@ func TestReadMessagesAreNotDelivered(t *testing.T) {
 		t.Fatal("a read message was delivered")
 	}
 }
+
+// The helper forwards reads of a thread and of who is online for a scope,
+// with their parameters.
+func TestThreadAndPresenceAreForwarded(t *testing.T) {
+	srv := fake.New(t)
+	h := startHelper(t, srv, nil)
+	reg := h.register(t, api.HelperRegisterRequest{Harness: api.HarnessClaudeCode, HarnessSessionID: "c7"})
+	bob := srv.AddSession("bob", api.HarnessClaudeCode, "acme/api")
+	room := reg.Rooms[0].ID
+	q := srv.Post(bob.Owner, api.PostMessageRequest{RoomID: room, Kind: api.KindQuestion, Body: "why?"})
+	srv.Post(bob.Owner, api.PostMessageRequest{RoomID: room, ThreadID: q.ID, Kind: api.KindNote, Body: "because"})
+
+	var page api.MessagePage
+	if err := h.local.Do(context.Background(), "GET", "/v1/messages/"+q.ID+"/thread?limit=1&harness_session_id=c7", nil, &page); err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Messages) != 1 || page.Messages[0].Body != "because" || !page.Truncated {
+		t.Fatalf("thread %+v", page)
+	}
+	var online []api.Presence
+	if err := h.local.Do(context.Background(), "GET", "/v1/presence?repo=acme/api", nil, &online); err != nil {
+		t.Fatal(err)
+	}
+	if len(online) == 0 || online[0].Session.Repo != "acme/api" {
+		t.Fatalf("presence %+v", online)
+	}
+}

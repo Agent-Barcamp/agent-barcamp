@@ -49,8 +49,9 @@ type Message struct {
 }
 
 // messageColumns select a message of the table messages, with the
-// attributes of its author's session, which name it, and the number of
-// replies in its thread.
+// attributes of its author's session, which name it, the number of replies
+// in its thread, the scope of the message that started its thread and
+// whether it is between two sessions.
 const messageColumns = `messages.id, messages.seq, messages.room_id, messages.author_person, messages.author_display,
 	messages.author_session, messages.kind, messages.body, messages.subject, messages.needs_decision, messages.thread_id, messages.mentions,
 	messages.to_session_id, messages.created_at, messages.expires_at,
@@ -60,7 +61,10 @@ const messageColumns = `messages.id, messages.seq, messages.room_id, messages.au
  JOIN session_handles h ON h.session_id=CASE WHEN mention.value ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' THEN mention.value::uuid END
  ORDER BY mention.ord),
 	(SELECT count(*) FROM messages r WHERE r.thread_id = messages.id AND r.retracted_at IS NULL),
-	messages.scope_kind, messages.scope_repo, messages.scope_key, messages.scoped_to, messages.scope_waits`
+	messages.scope_kind, messages.scope_repo, messages.scope_key, messages.scoped_to, messages.scope_waits,
+	CASE WHEN messages.thread_id IS NOT NULL THEN (SELECT ARRAY[root.scope_kind, root.scope_repo, root.scope_key]
+		FROM messages root WHERE root.id = messages.thread_id AND root.retracted_at IS NULL) END,
+	EXISTS (SELECT FROM rooms d WHERE d.id = messages.room_id AND d.kind = 'direct')`
 
 // messageRow holds the scan targets of messageColumns.
 type messageRow struct {
@@ -68,13 +72,15 @@ type messageRow struct {
 	authorSession, thread, to *string
 	attrs                     []api.Attribute
 	scope                     [3]*string
+	rootScope                 []*string
 }
 
 func (r *messageRow) fields() []any {
 	m := &r.m
 	return []any{&m.ID, &m.Seq, &m.RoomID, &m.Author.Person, &m.Author.DisplayName, &r.authorSession,
 		&m.Kind, &m.Body, &m.Subject, &m.NeedsDecision, &r.thread, &m.Mentions, &r.to, &m.CreatedAt, &m.ExpiresAt, &m.Author.SessionHandle, &r.attrs, &m.MentionHandles, &m.Replies,
-		&r.scope[0], &r.scope[1], &r.scope[2], &m.ScopedTo, &m.Waits}
+		&r.scope[0], &r.scope[1], &r.scope[2], &m.ScopedTo, &m.Waits,
+		&r.rootScope, &m.Direct}
 }
 
 // message completes the scanned message.
@@ -91,13 +97,23 @@ func (r *messageRow) message() Message {
 	if len(m.Mentions) == 0 {
 		m.Mentions = nil
 	}
-	if kind := deref(r.scope[0]); kind != "" {
-		m.Scope = &api.Scope{Kind: api.ScopeKind(kind), Repo: deref(r.scope[1]), Key: deref(r.scope[2])}
+	m.Scope = scanScope(r.scope[:])
+	if m.About = m.Scope; m.About == nil && r.rootScope != nil {
+		m.About = scanScope(r.rootScope)
 	}
 	if len(m.ScopedTo) == 0 {
 		m.ScopedTo = nil
 	}
 	return m
+}
+
+// scanScope is the scope of the three scope columns, nil for none.
+func scanScope(c []*string) *api.Scope {
+	kind := deref(c[0])
+	if kind == "" {
+		return nil
+	}
+	return &api.Scope{Kind: api.ScopeKind(kind), Repo: deref(c[1]), Key: deref(c[2])}
 }
 
 func scanMessage(row pgx.Row) (Message, error) {

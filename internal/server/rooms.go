@@ -186,14 +186,9 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request, id a
 	if !ok {
 		return
 	}
-	var after int64
-	if v := r.URL.Query().Get("after"); v != "" {
-		n, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || n < 0 {
-			writeError(w, http.StatusBadRequest, "bad_request", "after must be a message seq")
-			return
-		}
-		after = n
+	after, ok := afterSeq(w, r)
+	if !ok {
+		return
 	}
 	format := r.URL.Query().Get("format")
 	if format != "" && format != "page" {

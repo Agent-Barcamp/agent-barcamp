@@ -217,30 +217,44 @@ func (s *Store) MarkRead(ctx context.Context, person, roomID string, seq int64) 
 
 // MarkReadBySession records that a session of person read a room's
 // messages up to seq through its history: the person's read marker moves
-// forward, the session's deliveries of those messages count as
-// acknowledged, so that they are not delivered again, and a messages.read
-// event tells the person's workstations which messages that were.
+// forward and the session got them (ackRead).
 func (s *Store) MarkReadBySession(ctx context.Context, person, sessionID, roomID string, seq int64) error {
 	return s.tx(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, markReadSQL, person, roomID, seq); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `UPDATE deliveries d SET acked_at = now()
-			FROM messages m
-			WHERE d.session_id = $1 AND d.acked_at IS NULL AND m.id = d.message_id AND m.room_id = $2 AND m.seq <= $3
-			RETURNING d.message_id::text`, sessionID, roomID, seq)
-		if err != nil {
-			return err
-		}
-		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil || len(ids) == 0 {
-			return err
-		}
-		slices.Sort(ids)
-		_, err = s.insertEvent(ctx, tx, api.Event{Type: api.EventMessagesRead, SessionID: sessionID, RoomID: roomID, MessageIDs: ids},
-			eventRef{Person: person})
-		return err
+		return s.ackRead(ctx, tx, person, sessionID, roomID, `m.room_id = $2 AND m.seq <= $3`, roomID, seq)
 	})
+}
+
+// MarkDelivered records that a session of person got messages of a room by
+// reading their thread (ackRead).
+func (s *Store) MarkDelivered(ctx context.Context, person, sessionID, roomID string, ids []string) error {
+	return s.tx(ctx, func(tx pgx.Tx) error {
+		return s.ackRead(ctx, tx, person, sessionID, roomID, `m.id = ANY($2::uuid[])`, ids)
+	})
+}
+
+// ackRead acknowledges the session's deliveries of the messages m that match
+// cond, whose parameters follow the session as $2 on, so that they are not
+// delivered again, and tells the person's workstations in a messages.read
+// event which messages those were.
+func (s *Store) ackRead(ctx context.Context, tx pgx.Tx, person, sessionID, roomID, cond string, args ...any) error {
+	rows, err := tx.Query(ctx, `UPDATE deliveries d SET acked_at = now()
+		FROM messages m
+		WHERE d.session_id = $1 AND d.acked_at IS NULL AND m.id = d.message_id AND `+cond+`
+		RETURNING d.message_id::text`, append([]any{sessionID}, args...)...)
+	if err != nil {
+		return err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(ids) == 0 {
+		return err
+	}
+	slices.Sort(ids)
+	_, err = s.insertEvent(ctx, tx, api.Event{Type: api.EventMessagesRead, SessionID: sessionID, RoomID: roomID, MessageIDs: ids},
+		eventRef{Person: person})
+	return err
 }
 
 // RoomActivity is what a person has not read in a room, and when the

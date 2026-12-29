@@ -160,6 +160,8 @@ func (s *Server) Handler() http.Handler {
 
 	authed("POST /api/v1/messages", s.handlePostMessage)
 	authed("GET /api/v1/messages/{id}", s.handleGetMessage)
+	authed("GET /api/v1/messages/{id}/thread", s.handleThread)
+	authed("GET /api/v1/presence", s.handleScopePresence)
 	authed("DELETE /api/v1/messages/{id}", s.handleDeleteMessage)
 
 	authed("GET /api/v1/events", s.handleEvents)

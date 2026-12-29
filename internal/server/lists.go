@@ -48,6 +48,20 @@ func beforeSeq(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	return n, true
 }
 
+// afterSeq reads the after query parameter, a message seq or 0.
+func afterSeq(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	v := r.URL.Query().Get("after")
+	if v == "" {
+		return 0, true
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n < 0 {
+		writeError(w, http.StatusBadRequest, "bad_request", "after must be a message seq")
+		return 0, false
+	}
+	return n, true
+}
+
 // timeParam reads an RFC 3339 query parameter; missing is the zero time.
 func timeParam(w http.ResponseWriter, r *http.Request, name string) (time.Time, bool) {
 	v := r.URL.Query().Get(name)

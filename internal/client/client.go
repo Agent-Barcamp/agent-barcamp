@@ -257,6 +257,45 @@ func (c *Client) Presence(ctx context.Context, roomID string) ([]api.Presence, e
 	return out, err
 }
 
+// Thread returns a page of the thread of a message, newest first, its first
+// message included; before 0 starts at the newest, limit 0 takes the
+// server's default. markRead, a session of the caller, counts the messages
+// as delivered to it.
+func (c *Client) Thread(ctx context.Context, messageID string, before int64, limit int, markRead string) (api.MessagePage, error) {
+	q := url.Values{}
+	if before > 0 {
+		q.Set("before", strconv.FormatInt(before, 10))
+	}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	if markRead != "" {
+		q.Set("mark_read", markRead)
+	}
+	path := "/api/v1/messages/" + url.PathEscape(messageID) + "/thread"
+	if len(q) > 0 {
+		path += "?" + q.Encode()
+	}
+	var out api.MessagePage
+	err := c.Do(ctx, http.MethodGet, path, nil, &out, nil)
+	return out, err
+}
+
+// ScopePresence lists the online sessions of a repository, or of a ticket;
+// set one of repo and ticket.
+func (c *Client) ScopePresence(ctx context.Context, repo, ticket string) ([]api.Presence, error) {
+	q := url.Values{}
+	if repo != "" {
+		q.Set("repo", repo)
+	}
+	if ticket != "" {
+		q.Set("ticket", ticket)
+	}
+	var out []api.Presence
+	err := c.Do(ctx, http.MethodGet, "/api/v1/presence?"+q.Encode(), nil, &out, nil)
+	return out, err
+}
+
 // PostMessage posts a message; a non-empty idempotencyKey makes retries safe.
 func (c *Client) PostMessage(ctx context.Context, req api.PostMessageRequest, idempotencyKey string) (api.Message, error) {
 	var header http.Header

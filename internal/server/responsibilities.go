@@ -149,7 +149,7 @@ func (s *Server) mayTake(ctx context.Context, rd *reader, sess store.Session, sc
 		if err != nil || ok {
 			return nil, err
 		}
-		return &refusal{http.StatusForbidden, "forbidden", "you may not read this ticket"}, nil
+		return unreadableTicket(), nil
 	}
 	return nil, nil
 }

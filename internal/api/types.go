@@ -555,6 +555,9 @@ type SearchHit struct {
 	Partial bool `json:"partial,omitempty"`
 	// ThreadID is the thread root of a message hit that is a reply.
 	ThreadID string `json:"thread_id,omitempty"`
+	// About and Direct are a message hit's (Message).
+	About  *Scope `json:"about,omitempty"`
+	Direct bool   `json:"direct,omitempty"`
 	// SessionState is the state of the session that wrote the item.
 	SessionState SessionState `json:"session_state,omitempty"`
 	// MoreInSession counts the session's other matching turns that the
@@ -831,6 +834,9 @@ type InboxItem struct {
 	Subject       string `json:"subject,omitempty"`
 	NeedsDecision bool   `json:"needs_decision,omitempty"`
 	ToSessionID   string `json:"to_session_id,omitempty"`
+	// About and Direct are the question's (Message).
+	About  *Scope `json:"about,omitempty"`
+	Direct bool   `json:"direct,omitempty"`
 	// SessionID, TurnSeq, Rules and Findings describe a held turn.
 	SessionID string        `json:"session_id,omitempty"`
 	TurnSeq   int64         `json:"turn_seq,omitempty"`
@@ -873,6 +879,9 @@ type ActivityItem struct {
 	// Subject is the message's, where it has one.
 	Subject string `json:"subject,omitempty"`
 	Replies int    `json:"replies,omitempty"`
+	// About and Direct are the message's (Message).
+	About  *Scope `json:"about,omitempty"`
+	Direct bool   `json:"direct,omitempty"`
 	// SessionID and SessionName name the session that wrote the message
 	// or ended.
 	SessionID     string `json:"session_id,omitempty"`
