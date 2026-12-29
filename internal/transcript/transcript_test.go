@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -107,6 +108,28 @@ func TestSubagents(t *testing.T) {
 	parts := Parts(turn.Entries)
 	if parts[1].Subagent != "agent-a" || parts[2].Subagent != "agent-a" || parts[2].Kind != ToolCall || parts[3].Subagent != "agent-b" || parts[3].Text != "check the docs" || parts[6].Subagent != "" {
 		t.Fatalf("parts %+v", parts)
+	}
+}
+
+// Prose keeps what people and agents wrote, also next to a tool call in the
+// same entry, and marks a subagent's entry the same way for both forms.
+func TestProse(t *testing.T) {
+	got := Prose([]api.TranscriptEntry{
+		entry(0, "user", "review the change"),
+		entry(1, "assistant", "Thinking: look first\nTool call Bash: {\"command\":\"ls\"}\nmore arguments"),
+		entry(2, "tool", "Tool result: a.go\nb.go"),
+		entry(3, "tool", "output without a prefix"),
+		entry(4, "assistant", "[subagent agent-b] fine\nand done\nTool error: exit 1"),
+		entry(5, "assistant", "Web search: races"),
+		entry(6, "system", "context compacted"),
+	})
+	var lines []string
+	for _, e := range got {
+		lines = append(lines, e.Role+"|"+e.Subagent+"|"+e.Content)
+	}
+	want := []string{"user||review the change", "assistant||Thinking: look first", "assistant|agent-b|fine\nand done", "system||context compacted"}
+	if !slices.Equal(lines, want) {
+		t.Fatalf("Prose = %q, want %q", lines, want)
 	}
 }
 

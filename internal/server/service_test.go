@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -208,5 +209,74 @@ func TestServiceTranscripts(t *testing.T) {
 	dana.must(http.StatusOK, "GET", turnsPath(botSess.ID), nil, fresh(&turns))
 	if len(turns) != 0 {
 		t.Fatalf("turn not deleted: %+v", turns)
+	}
+}
+
+// TestServiceProseOnly checks that a service with proseOnly finds and reads
+// what people and agents wrote in a turn, and nothing of its tool calls and
+// their output, while a service without it reads whole turns.
+func TestServiceProseOnly(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	acme := []auth.RoomRef{{Kind: api.RoomRepo, Key: "acme/api"}}
+	r.srv.ServiceAccounts = fakeReviewer{
+		"prose":  {Name: "prose", Team: "search", Rooms: acme, ReadTranscripts: true, ProseOnly: true},
+		"whole":  {Name: "whole", Team: "search", Rooms: acme, ReadTranscripts: true},
+		"noread": {Name: "noread", Team: "search", Rooms: acme, ProseOnly: true},
+	}
+	alice := r.client(t, "dev:alice:acme-devs").enrol("laptop")
+	sess := alice.register("h1", "acme/api", "main").Session
+	entry := func(key, role, content string) api.TranscriptEntry {
+		e := te(key, content)
+		e.Role = role
+		return e
+	}
+	alice.must(http.StatusNoContent, "PUT", turnPath(sess.ID, 1), turnBody(1,
+		entry("a", "user", "please finish the zebra rollout"),
+		entry("b", "assistant", "Thinking: the giraffe pool is empty\nTool call Bash: {\"command\":\"kubectl get walrus\"}"),
+		entry("c", "tool", "Tool result: walrus PROJ-77 listed\nzebra penguin"),
+		entry("d", "assistant", "The zebra rollout is finished."),
+	), nil)
+	alice.must(http.StatusNoContent, "PUT", turnPath(sess.ID, 2), turnBody(2, entry("e", "tool", "Tool result: only output")), nil)
+
+	search := func(svc, q string) []api.SearchHit {
+		t.Helper()
+		var hits []api.SearchHit
+		r.client(t, "svc."+svc+".token").must(http.StatusOK, "GET", "/api/v1/search?q="+q, nil, &hits)
+		return hits
+	}
+	for q, want := range map[string]int{"zebra": 1, "giraffe": 1, "walrus": 0, "penguin": 0, "PROJ-77": 0, "Bash": 0} {
+		if hits := search("prose", q); len(hits) != want {
+			t.Errorf("prose search %s: %+v, want %d hits", q, hits, want)
+		}
+	}
+	for _, q := range []string{"zebra", "walrus", "penguin", "PROJ-77"} {
+		if hits := search("whole", q); len(hits) != 1 {
+			t.Errorf("whole search %s: %+v", q, hits)
+		}
+		if hits := search("noread", q); len(hits) != 0 {
+			t.Errorf("search without readTranscripts %s: %+v", q, hits)
+		}
+	}
+	snippet := search("prose", "zebra")[0].Snippet
+	if !strings.Contains(snippet, "finish the **zebra** rollout") || strings.Contains(snippet, "walrus") || strings.Contains(snippet, "penguin") {
+		t.Errorf("prose snippet %q", snippet)
+	}
+
+	var turns []api.Turn
+	r.client(t, "svc.prose.token").must(http.StatusOK, "GET", turnsPath(sess.ID), nil, &turns)
+	var got []string
+	for _, turn := range turns {
+		for _, e := range turn.Entries {
+			got = append(got, e.Role+": "+e.Content)
+		}
+	}
+	want := []string{"user: please finish the zebra rollout", "assistant: Thinking: the giraffe pool is empty",
+		"assistant: The zebra rollout is finished."}
+	if len(turns) != 2 || !slices.Equal(got, want) {
+		t.Errorf("prose turns %q (%d turns), want %q", got, len(turns), want)
+	}
+	r.client(t, "svc.whole.token").must(http.StatusOK, "GET", turnsPath(sess.ID), nil, fresh(&turns))
+	if len(turns) != 2 || len(turns[0].Entries) != 4 || len(turns[1].Entries) != 1 {
+		t.Errorf("whole turns %+v", turns)
 	}
 }

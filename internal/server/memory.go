@@ -14,6 +14,7 @@ import (
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/auth"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/store"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/transcript"
 )
 
 // Limits of session memory.
@@ -401,6 +402,9 @@ func (s *Server) handleListTurns(w http.ResponseWriter, r *http.Request, id auth
 		turn.ExpiresAt = pinUntil(t.CreatedAt, s.cfg.TurnRetention, pin)
 		if page.at != nil && len(out) == 0 && !turn.Covers(*page.at) {
 			continue
+		}
+		if id.Service.OnlyProse() {
+			turn.Entries = transcript.Prose(entries)
 		}
 		out = append(out, turn)
 	}

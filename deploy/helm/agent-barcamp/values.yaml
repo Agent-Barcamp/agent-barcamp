@@ -126,7 +126,8 @@ inClusterAgents:
   # Audience the agents' projected tokens must carry.
   audience: agent-barcamp
   # Services in-cluster agents act as, keyed by service account. A service
-  # reads only the rooms listed here, and transcripts only with readTranscripts.
+  # reads only the rooms listed here, and transcripts only with readTranscripts,
+  # without tool calls and their output with proseOnly.
   # The connector's own service is added from connector.service.
   services: []
   # - namespace: agents
@@ -137,6 +138,7 @@ inClusterAgents:
   #     - {kind: repo, key: acme/api}
   #     - {kind: general}
   #   readTranscripts: false
+  #   proseOnly: false
 
 # The A2A connector makes in-cluster A2A agents (such as kagent's) participants:
 # one replica with its own ServiceAccount and projected tokens.

@@ -62,7 +62,8 @@ func (r RoomRef) Check() error {
 
 // Service is an in-cluster agent's identity: the service account it runs
 // as, the service name it acts under, the team that owns what it writes, the
-// rooms it may read and whether it may read transcripts.
+// rooms it may read and whether it may read transcripts, whole or only their
+// prose.
 type Service struct {
 	Namespace       string    `json:"namespace"`
 	ServiceAccount  string    `json:"serviceAccount"`
@@ -70,7 +71,14 @@ type Service struct {
 	Team            string    `json:"team"`
 	Rooms           []RoomRef `json:"rooms"`
 	ReadTranscripts bool      `json:"readTranscripts"`
+	// ProseOnly limits the turns the service reads and searches to what
+	// people and agents wrote, without tool calls and their output.
+	ProseOnly bool `json:"proseOnly"`
 }
+
+// OnlyProse reports whether the caller reads turns without their tool calls
+// and output. A nil service, a person, reads whole turns.
+func (s *Service) OnlyProse() bool { return s != nil && s.ProseOnly }
 
 // Allows reports whether the service may read the room of kind and key. A
 // nil service allows nothing.
