@@ -334,7 +334,7 @@ func (s *server) who(ctx context.Context, _ *mcp.CallToolRequest, in WhoInput) (
 	if err != nil {
 		return nil, none, err
 	}
-	resp, sc, said, err := s.lookupScope(ctx, me, checked[0], in.New)
+	resp, sc, said, err := s.lookupScope(ctx, me, checked[0], in.New, nil)
 	if err != nil {
 		return nil, none, err
 	}

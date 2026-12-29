@@ -30,6 +30,11 @@ const (
 	recentActivity = time.Hour
 	// subjectChecks is how many subjects one maintenance run asks about.
 	subjectChecks = 100
+	// scopePage is the default of Server.scopePage.
+	scopePage = 50
+	// candidateSessions bounds the past holders one history reads before the
+	// permission rule.
+	candidateSessions = 500
 	// pinCandidates bounds the pins one touch reads before the permission
 	// rule.
 	pinCandidates = 100
@@ -518,10 +523,24 @@ func (s *Server) lookup(rd *reader, sc api.Scope) (api.ScopeLookup, []store.Resp
 	return out, list, nil
 }
 
+// linkedRepo is the repository of the caller's session of this id, "" without
+// one.
+func (s *Server) linkedRepo(ctx context.Context, id auth.Identity, sessionID string) (string, error) {
+	if !validID(sessionID) {
+		return "", nil
+	}
+	sess, err := s.Store.GetSession(ctx, sessionID)
+	if errors.Is(err, store.ErrNotFound) || err == nil && !ownsSession(id, sess) {
+		return "", nil
+	}
+	return sess.Repo, err
+}
+
 // handleLookup answers who is responsible for a scope. session names the
 // caller's session, whose repository reads task rooms; checks says that the
 // caller looked for a branch in its checkout, local that it is there: only
 // then is a branch that nothing knows refused.
+// history asks for the scope's history too, from before on.
 func (s *Server) handleLookup(w http.ResponseWriter, r *http.Request, id auth.Identity) {
 	sc, ok := s.requestedScope(w, r)
 	if !ok {
@@ -530,15 +549,10 @@ func (s *Server) handleLookup(w http.ResponseWriter, r *http.Request, id auth.Id
 	ctx, q := r.Context(), r.URL.Query()
 	rd := s.reader(ctx, id)
 	how := resolving{checks: q.Has("checks"), local: q.Has("local")}
-	if sid := q.Get("session"); validID(sid) {
-		sess, err := s.Store.GetSession(ctx, sid)
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			s.fail(w, r, err)
-			return
-		}
-		if err == nil && ownsSession(id, sess) {
-			how.linked = sess.Repo
-		}
+	var err error
+	if how.linked, err = s.linkedRepo(ctx, id, q.Get("session")); err != nil {
+		s.fail(w, r, err)
+		return
 	}
 	rctx, cancel := context.WithTimeout(ctx, resolveTimeout)
 	defer cancel()
@@ -561,6 +575,16 @@ func (s *Server) handleLookup(w http.ResponseWriter, r *http.Request, id auth.Id
 	case no != nil:
 		writeError(w, no.status, no.code, no.reason)
 	default:
+		if q.Has("history") {
+			before, ok := beforeSeq(w, r)
+			if !ok {
+				return
+			}
+			if out.History, err = s.scopeHistory(rd, sc, how.linked, before, nil); err != nil {
+				s.fail(w, r, err)
+				return
+			}
+		}
 		out.Scope, out.Unverified = &sc, unverified
 		writeJSON(w, http.StatusOK, out)
 	}
@@ -573,9 +597,9 @@ const (
 )
 
 // handleOverview answers what the web UI shows of responsibilities: with a
-// scope (kind, repo, key) the answer of handleLookup and the pins about it,
-// else a page of all the caller may see, by scope, with the pins of its
-// scopes and what it can be filtered by.
+// scope (kind, repo, key) the answer of handleLookup, the pins about it and
+// its history from before on, else a page of all the caller may see, by
+// scope, with the pins of its scopes and what it can be filtered by.
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request, id auth.Identity) {
 	q := r.URL.Query()
 	rd := s.reader(r.Context(), id)
@@ -584,6 +608,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request, id auth.
 		list     []api.Responsibility
 		sessions = map[string]store.Session{}
 		pins     store.PinScopes
+		asked    *api.Scope
 	)
 	if q.Get("kind") != "" {
 		sc, ok := s.requestedScope(w, r)
@@ -600,6 +625,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request, id auth.
 			sessions[x.Session.ID] = x.Session
 		}
 		pins = store.PinScopes{Scopes: []api.Scope{sc}, Related: true}
+		asked = &sc
 	} else {
 		offset := 0
 		if v := q.Get("offset"); v != "" {
@@ -650,6 +676,16 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request, id auth.
 	}
 	if len(pins.Scopes) > 0 {
 		if err := s.overviewPins(rd, pins, &out); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
+	if asked != nil {
+		before, ok := beforeSeq(w, r)
+		if !ok {
+			return
+		}
+		if err := s.overviewHistory(rd, *asked, q.Get("session"), before, &out); err != nil {
 			s.fail(w, r, err)
 			return
 		}
@@ -1102,6 +1138,10 @@ func (s *Server) addressScope(w http.ResponseWriter, r *http.Request, id auth.Id
 // failure ends nothing.
 func (s *Server) endResponsibilities(ctx context.Context) error {
 	if err := s.Store.PruneResponsibilities(ctx); err != nil {
+		return err
+	}
+	// history is kept as long as a responsibility may last
+	if err := s.Store.PrunePastResponsibilities(ctx, s.maxTerm()); err != nil {
 		return err
 	}
 	var kinds []string

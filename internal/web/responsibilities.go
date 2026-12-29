@@ -40,6 +40,12 @@ type responsibilitiesPage struct {
 	// with their scope's rows.
 	Pins           []pinView
 	More, MorePins bool
+	// History is that of the scope searched for, nil if it has none;
+	// Messages are a page of its messages.
+	History  *api.ScopeHistory
+	Messages []pinView
+	// Older and Newest link to the other pages of the messages.
+	Older, Newest string
 	// Next and First link to the other pages of the list.
 	Next, First string
 	Filtered    bool
@@ -59,7 +65,7 @@ type responsibilityRow struct {
 // Ref names the row's scope with its repository, as the search box reads it.
 func (r responsibilityRow) Ref() string { return r.Scope.Ref("") }
 
-// pinView is a pinned message under its scope.
+// pinView is a message under its scope, pinned or of its history.
 type pinView struct{ api.ScopeNotice }
 
 // Link opens the message in its thread, beside its room's conversation.
@@ -91,7 +97,12 @@ func (w *Web) handleResponsibilities(rw http.ResponseWriter, r *http.Request, v 
 			return
 		}
 		p.Asked = sc.Ref("")
-		setNonEmpty(aq, "kind", string(sc.Kind), "repo", sc.Repo, "key", sc.Key)
+		setNonEmpty(aq, "kind", string(sc.Kind), "repo", sc.Repo, "key", sc.Key, "before", q.Get("before"))
+		if q.Has("before") {
+			newest := r.URL.Query()
+			newest.Del("before")
+			p.Newest = pageLink("/responsibilities", newest)
+		}
 	} else {
 		holds := p.Kind
 		if p.Claims {
@@ -118,6 +129,17 @@ func (w *Web) handleResponsibilities(rw http.ResponseWriter, r *http.Request, v 
 		return
 	}
 	p.More, p.MorePins, p.Repos, p.Holders = res.More, res.MorePins, res.Repos, res.Holders
+	if h := res.History; h != nil {
+		p.History = h
+		for _, m := range h.Messages {
+			p.Messages = append(p.Messages, pinView{m})
+		}
+		if h.NextBefore > 0 {
+			older := r.URL.Query()
+			older.Set("before", strconv.FormatInt(h.NextBefore, 10))
+			p.Older = pageLink("/responsibilities", older)
+		}
+	}
 	if res.NextOffset > 0 {
 		next := r.URL.Query()
 		next.Set("offset", strconv.Itoa(res.NextOffset))

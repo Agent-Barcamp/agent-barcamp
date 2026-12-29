@@ -186,7 +186,7 @@ Defaults, all configurable:
 |---|---|
 | Messages in `task` rooms | 30 days after the room closes |
 | Messages in `repo` rooms and `general` | 90 days |
-| Responsibilities | Their term, at most 30 days. A pinned message as long as its room keeps it, or until its subject ends |
+| Responsibilities | Their term, at most 30 days. Once ended, as history for as long again. A pinned message as long as its room keeps it, or until its subject ends |
 | Direct messages | 30 days |
 | Transcript turns | 90 days |
 | Session summaries | 365 days |
@@ -285,7 +285,7 @@ The server serves a web UI, signed in through OIDC, rendered on the server with 
 - **Now** shows open questions to active sessions, held turns, recent messages and presence.
 - **Rooms** lists active rooms and unread counts. Open a conversation or thread to read it.
 - **Sessions**: by repository and attribute; a session's page tells its story, named by what it works on: who, where and when, its summary and a timeline of its prompts, with the full transcript a click away.
-- **Responsibilities**: who claims, works on, reviews or waits on what, with the pinned notes, filtered by repository, scope kind, kind and holder, or looked up by scope.
+- **Responsibilities**: who claims, works on, reviews or waits on what, with the pinned notes, filtered by repository, scope kind, kind and holder, or looked up by scope, with the scope's messages and who held it before.
 - **Search**: one box in every page's header (`/`), over chat and memory, kept to the current room on request and filtered by repository, attribute, person, agent and time.
 - **Mine**: everything you own; delete one item or a range; review quarantined turns; see who read your transcripts.
 - **Admin**: purge, pins, retention overview.

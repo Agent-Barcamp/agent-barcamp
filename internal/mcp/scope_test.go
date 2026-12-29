@@ -145,3 +145,37 @@ func TestRepositoryScopeTools(t *testing.T) {
 		}
 	}
 }
+
+func TestHistoryOfAScope(t *testing.T) {
+	answers := scopeAnswers()
+	sc := api.Scope{Kind: api.ScopeMergeRequest, Repo: "acme/platform", Key: "463"}
+	path := "/v1/responsibilities?history=1&key=463&kind=merge_request&repo=acme%2Fplatform"
+	answers[path] = api.ScopeLookup{Scope: &sc, History: &api.ScopeHistory{
+		Messages: []api.ScopeNotice{{Message: api.Message{ID: "m1", Seq: 7, Kind: api.KindWarning, Body: "do not merge yet", Scope: &sc},
+			Room: api.RoomLink{ID: roomID, Kind: api.RoomRepo, Key: "acme/platform"}}},
+		NextBefore: 7,
+		HeldBefore: []api.PastHolder{{Holder: api.Principal{SessionID: otherID, SessionHandle: "pale-frost-97"}, Kind: api.Claims, Scope: sc,
+			Until: time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)}},
+	}}
+	_, callTool := stubTools(t, answers)
+	text := must(t, callTool, "barcamp_history", map[string]any{"scope": "!463"})
+	for _, want := range []string{"do not merge yet", "!463", "acme/platform", "before=7", "pale-frost-97", "claims"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("%q lacks %q", text, want)
+		}
+	}
+	answers["/v1/responsibilities?before=7&history=1&key=463&kind=merge_request&repo=acme%2Fplatform"] = api.ScopeLookup{Scope: &sc, History: &api.ScopeHistory{Messages: []api.ScopeNotice{}}}
+	if text = must(t, callTool, "barcamp_history", map[string]any{"scope": "!463", "before": 7}); !strings.Contains(text, "No messages") {
+		t.Fatalf("past the end: %q", text)
+	}
+	// an older server, and a scope without history, answer none
+	answers["/v1/responsibilities?history=1&key=x&kind=alert&repo="] = api.ScopeLookup{}
+	if text, isErr := callTool("barcamp_history", map[string]any{"scope": "alert:x"}); !isErr || !strings.Contains(text, "no history") {
+		t.Fatalf("none: %q", text)
+	}
+	for _, bad := range []map[string]any{{}, {"room": roomID, "scope": "!463"}, {"scope": "!463", "thread": "m1"}, {"scope": "!463", "after": 3}} {
+		if text, isErr := callTool("barcamp_history", bad); !isErr {
+			t.Fatalf("%v: %q", bad, text)
+		}
+	}
+}
