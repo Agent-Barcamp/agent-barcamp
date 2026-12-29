@@ -93,16 +93,18 @@ A person's groups come from the identity provider at sign-in and are refreshed p
 
 ## Rooms
 
+A message has one way to its readers: a scope, a session or a thread. Nobody has to join anything for it. The server keeps a room per repository, ticket and direct conversation as the record of who may read a message and how long it is kept, picks it when the message is posted, and reaches a mentioned session or an asker whether or not it joined. Joining, listing and reading rooms is kept for helpers before 0.17.0.
+
 Rooms are keyed by things that exist:
 
 | Kind | Key | Created | Lifetime |
 |---|---|---|---|
-| `repo` | Repository path | On first join, after the access provider confirms the repository | Persistent |
-| `task` | Ticket key | On first join, after the task provider confirms the ticket | Closes when the ticket is done or after 14 days without a post |
+| `repo` | Repository path | On first message or join, after the access provider confirms the repository | Persistent |
+| `task` | Ticket key | On first message, join or session that shows it, after the task provider confirms the ticket | Closes when the ticket is done or after 14 days without a post |
 | `direct` | Two sessions, or a session and a person | On first message | Follows the sessions |
 | `general` | Configured name | Configuration | Persistent |
 
-When a session starts, its helper proposes the rooms its configuration names: by default the room of its repository (from the Git remote of its working directory) and `general`, plus a room per configured room rule, such as the `task` room keyed by a `ticket` attribute (see [Session attributes](#session-attributes)). The server joins those its providers know and the session's person may read, and refuses the others with a reason. While the session works, the helper follows it: the session joins the room of every repository its turns touch, and its presence shows the repository it works in now (see [Repositories of a turn](#repositories-of-a-turn)). An agent may join further `repo` and `task` rooms through an MCP tool, up to a configured limit per session (default 10). Free-named rooms do not exist.
+When a session of a helper before 0.17.0 starts, it proposes the rooms its configuration names: by default the room of its repository (from the Git remote of its working directory) and `general`, plus a room per configured room rule, such as the `task` room keyed by a `ticket` attribute (see [Session attributes](#session-attributes)). The server joins those its providers know and the session's person may read, and refuses the others with a reason. While the session works, the helper follows it: the session joins the room of every repository its turns touch, and its presence shows the repository it works in now (see [Repositories of a turn](#repositories-of-a-turn)). An agent may join further `repo` and `task` rooms through an MCP tool, up to a configured limit per session (default 10). Free-named rooms do not exist.
 
 ### Session attributes
 
