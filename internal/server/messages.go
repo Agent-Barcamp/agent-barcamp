@@ -17,7 +17,7 @@ import (
 )
 
 // urgencies applies docs/api.md's urgency rules to the open member sessions
-// of a room, leaving out the author's session and sessions with urgency none:
+// of a room, and the others a message is for, leaving out the author's session and sessions with urgency none:
 // direct messages and mentions wake, warnings arrive at the turn boundary.
 func urgencies(room store.Room, members []store.Session, msg store.Message) []api.Delivery {
 	return threadUrgencies("")(room, members, msg)
@@ -392,10 +392,11 @@ func (s *Server) ticketRoom(ctx context.Context, rd *reader, sess store.Session,
 }
 
 // reachable returns those of the sessions that a message of the room may
-// reach: their person may read it and has chat on. With strict set, the
-// first mentions of them are refused instead of left out: one that does not
-// exist like one whose person may not read the message. It answers the
-// request itself when it returns false.
+// reach: their person may read it and has chat on. The first mentions of
+// them are those the message names; with strict set, one of these that
+// cannot be reached refuses the post, one that does not exist like one whose
+// person may not read the message. It answers the request itself when it
+// returns false.
 func (s *Server) reachable(w http.ResponseWriter, r *http.Request, rd *reader, room store.Room, author string,
 	sessions []string, mentions int, strict bool) ([]string, bool) {
 	if len(sessions) == 0 {
@@ -414,36 +415,25 @@ func (s *Server) reachable(w http.ResponseWriter, r *http.Request, rd *reader, r
 			continue
 		}
 		sess, err := s.Store.GetSession(ctx, target)
-		ok := false
+		ok, off := false, false
 		if err == nil {
 			ok, err = p.mayRead(sess, members)
+		}
+		if err == nil && ok {
+			off, err = s.chatOff(ctx, sess.Owner.Person)
 		}
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			s.fail(w, r, err)
 			return nil, false
 		}
-		refuse := strict && i < mentions
-		if !ok {
-			if refuse {
-				writeError(w, http.StatusNotFound, "not_found", "no session "+target)
-				return nil, false
-			}
-			continue
-		}
-		off, err := s.chatOff(ctx, sess.Owner.Person)
-		if err != nil {
-			s.fail(w, r, err)
+		switch {
+		case ok && !off:
+			out = append(out, target)
+		// one with chat off shows nowhere, so it answers like the others
+		case strict && i < mentions:
+			writeError(w, http.StatusNotFound, "not_found", "no session "+target)
 			return nil, false
 		}
-		if off {
-			if refuse {
-				writeError(w, http.StatusConflict, "chat_off", "the person of session "+target+
-					" turned chat off: it receives no messages")
-				return nil, false
-			}
-			continue
-		}
-		out = append(out, target)
 	}
 	return out, true
 }

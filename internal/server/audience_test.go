@@ -291,6 +291,16 @@ func TestWhoReadsAMessage(t *testing.T) {
 	path := pathScope("secret/vault", "cmd")
 	repo, incident := pathScope("acme/api", "cmd"), api.Scope{Kind: api.ScopeIncident, Key: "INC-1"}
 	general := generalRoomNote(t, r)
+	// in-cluster agents see who is online only where their service reads
+	for query, may := range map[string]string{"repo=acme/api": "api", "ticket=PROJ-1": "proj"} {
+		for _, who := range []string{"api", "proj"} {
+			status := http.StatusForbidden
+			if who == may {
+				status = http.StatusOK
+			}
+			readers[who].must(status, "GET", "/api/v1/presence?"+query, nil, nil)
+		}
+	}
 
 	for name, tc := range map[string]struct {
 		id    string
@@ -461,6 +471,9 @@ func TestHelpersWithRoomsReachSessionsWithout(t *testing.T) {
 		Mentions: []string{alice.id, carol.id}})
 	want(t, "mentioned", delivered(t, r, n.ID, alice.id), "wake mention")
 	want(t, "unreadable", delivered(t, r, n.ID, carol.id))
+	old.post(api.PostMessageRequest{SessionID: old.id, RoomID: q.RoomID, Kind: api.KindQuestion, Body: "you?",
+		Mentions: []string{carol.id}})
+	want(t, "unreadable inbox", carol.asked(r))
 }
 
 func TestDirectConversationThreads(t *testing.T) {
@@ -546,5 +559,18 @@ func TestStandingTicketLinksTheRepository(t *testing.T) {
 	var n int
 	if err := r.pool.QueryRow(context.Background(), `SELECT count(*) FROM rooms WHERE key = 'PROJ-9'`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("rooms %d %v", n, err)
+	}
+}
+
+func TestMentionOfAPersonWithChatOff(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	alice := unjoined(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := unjoined(t, r, "dev:bob:acme-devs", "acme/api")
+	bob.must(http.StatusOK, "PUT", "/api/v1/me/preferences", api.Preferences{Chat: api.PreferenceOff}, nil)
+	repo := repoScope("acme/api")
+	e := alice.rejected(http.StatusNotFound, api.PostMessageRequest{Kind: api.KindQuestion, Body: "?", Scope: &repo,
+		Mentions: []string{bob.id}})
+	if e.Message != "no session "+bob.id {
+		t.Errorf("refusal %+v", e)
 	}
 }

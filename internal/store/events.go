@@ -53,7 +53,7 @@ func (s *Store) insertEvent(ctx context.Context, tx pgx.Tx, ev api.Event, ref ev
 
 // EventsFor returns up to limit events in (after, upTo] that concern the sessions
 // of a workstation: events of rooms its open sessions joined, of messages
-// that reached one of them through their scope, presence of
+// delivered to one of them, joined or not, presence of
 // sessions sharing a room with them, events of its own sessions, and events
 // addressed to its person. Deliveries are filtered to the workstation's
 // sessions.
