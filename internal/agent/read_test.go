@@ -19,7 +19,8 @@ func TestReadMessagesAreNotDelivered(t *testing.T) {
 	inbox := newFakeInbox(t, h.dir, transcript)
 	reg := h.register(t, api.HelperRegisterRequest{Harness: api.HarnessClaudeCode, HarnessSessionID: "c5", TranscriptPath: transcript, InboxSocket: inbox.path})
 	other := h.register(t, api.HelperRegisterRequest{Harness: api.HarnessClaudeCode, HarnessSessionID: "c6", TranscriptPath: transcript, InboxSocket: inbox.path})
-	room := reg.Rooms[0].ID
+	room := h.joinRoom(t, reg.Session.ID, api.RoomRepo, "acme/web")
+	h.joinRoom(t, other.Session.ID, api.RoomRepo, "acme/web")
 	bob := srv.AddSession("bob", api.HarnessClaudeCode, "")
 	eventually(t, "the event stream", func() bool { return srv.Connects() > 0 })
 
@@ -58,7 +59,7 @@ func TestThreadAndPresenceAreForwarded(t *testing.T) {
 	h := startHelper(t, srv, nil)
 	reg := h.register(t, api.HelperRegisterRequest{Harness: api.HarnessClaudeCode, HarnessSessionID: "c7"})
 	bob := srv.AddSession("bob", api.HarnessClaudeCode, "acme/api")
-	room := reg.Rooms[0].ID
+	room := h.joinRoom(t, reg.Session.ID, api.RoomRepo, "acme/web")
 	q := srv.Post(bob.Owner, api.PostMessageRequest{RoomID: room, Kind: api.KindQuestion, Body: "why?"})
 	srv.Post(bob.Owner, api.PostMessageRequest{RoomID: room, ThreadID: q.ID, Kind: api.KindNote, Body: "because"})
 

@@ -6,9 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -192,6 +197,17 @@ type testHelper struct {
 	done   chan error
 }
 
+// joinRoom joins a session to a room as a client before 0.18.0 does, and
+// returns the room's id: what tests that post into a room need.
+func (h *testHelper) joinRoom(t *testing.T, sessionID string, kind api.RoomKind, key string) string {
+	t.Helper()
+	var room api.Room
+	if err := h.local.Do(context.Background(), "POST", "/v1/rooms/join", api.JoinRoomRequest{SessionID: sessionID, Kind: kind, Key: key}, &room); err != nil {
+		t.Fatal(err)
+	}
+	return room.ID
+}
+
 func startHelper(t *testing.T, srv *fake.Server, mod func(*Config)) *testHelper {
 	t.Helper()
 	// a short directory keeps the socket path under the OS limit
@@ -365,7 +381,7 @@ func TestBoundaryWarningsAndRetractedBeforeDelivery(t *testing.T) {
 	transcript := filepath.Join(h.dir, "c2.jsonl")
 	inbox := newFakeInbox(t, h.dir, transcript)
 	reg := h.register(t, api.HelperRegisterRequest{Harness: api.HarnessClaudeCode, HarnessSessionID: "c2", TranscriptPath: transcript, InboxSocket: inbox.path})
-	room := reg.Rooms[0].ID
+	room := h.joinRoom(t, reg.Session.ID, api.RoomRepo, "acme/web")
 	bob := srv.AddSession("bob", api.HarnessClaudeCode, "")
 	eventually(t, "the event stream", func() bool { return srv.Connects() > 0 })
 
@@ -501,7 +517,7 @@ func TestStatusAndResolve(t *testing.T) {
 	if err := h.local.Do(context.Background(), "GET", "/v1/status?harness_session_id=s1", nil, &st); err != nil {
 		t.Fatal(err)
 	}
-	if st.SessionID != reg.Session.ID || st.Server != srv.URL || len(st.Rooms) != 1 || st.Rooms[0].Kind != api.RoomGeneral || st.Memory.State != api.MemoryOK {
+	if st.SessionID != reg.Session.ID || st.Server != srv.URL || len(st.Rooms) != 0 || st.Memory.State != api.MemoryOK {
 		t.Fatalf("status = %+v", st)
 	}
 	eventually(t, "connected", func() bool {
@@ -533,13 +549,14 @@ func TestStatusAndResolve(t *testing.T) {
 		t.Fatalf("hold = %v", err)
 	}
 
-	// pass-through: join, post, history, leave
+	// pass-through of the room routes of clients before 0.18.0: join, post,
+	// history, leave
 	var room api.Room
 	if err := h.local.Do(context.Background(), "POST", "/v1/rooms/join", api.JoinRoomRequest{SessionID: reg.Session.ID, Kind: api.RoomRepo, Key: "acme/web"}, &room); err != nil {
 		t.Fatal(err)
 	}
 	_ = h.local.Do(context.Background(), "GET", "/v1/status?harness_session_id=s1", nil, &st)
-	if len(st.Rooms) != 2 || st.Rooms[1].Key != "acme/web" {
+	if len(st.Rooms) != 1 || st.Rooms[0].Key != "acme/web" {
 		t.Fatalf("rooms after join = %+v", st.Rooms)
 	}
 	var m api.Message
@@ -554,7 +571,7 @@ func TestStatusAndResolve(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = h.local.Do(context.Background(), "GET", "/v1/status?harness_session_id=s1", nil, &st)
-	if len(st.Rooms) != 1 {
+	if len(st.Rooms) != 0 {
 		t.Fatalf("rooms after leave = %+v", st.Rooms)
 	}
 	if err := h.local.Do(context.Background(), "POST", "/v1/rooms/join", api.JoinRoomRequest{SessionID: reg.Session.ID, Kind: api.RoomRepo, Key: "forbidden/x"}, &room); !errors.As(err, &le) || le.Status != 403 {
@@ -655,5 +672,94 @@ func TestRestartKeepsSessionsAndJournal(t *testing.T) {
 	eventually(t, "acknowledged after restart", func() bool { return acked(srv, m.ID, reg.Session.ID) == 1 })
 	if n := inbox.count(MessageMarker(m.ID)); n != 1 {
 		t.Fatalf("delivered %d times across a restart", n)
+	}
+}
+
+// A session joins nothing: its status names its repository and ticket with
+// how many sessions are online there.
+func TestStatusNamesThePlacesAndWhoIsThere(t *testing.T) {
+	srv := fake.New(t)
+	h := startHelper(t, srv, func(c *Config) { c.HeartbeatInterval = 20 * time.Millisecond })
+	srv.AddSession("bob", api.HarnessCodex, "acme/api")
+	srv.AddSession("carol", api.HarnessCodex, "acme/api")
+	repo := gitRepo(t, "git@git.example.org:acme/api.git", "main")
+	reg := h.register(t, api.HelperRegisterRequest{Harness: api.HarnessClaudeCode, HarnessSessionID: "p1", Cwd: repo, PID: os.Getpid()})
+	if len(reg.Rooms) != 0 {
+		t.Fatalf("registered in rooms %+v", reg.Rooms)
+	}
+	var st api.Status
+	eventually(t, "who is online in the repository", func() bool {
+		if err := h.local.Do(context.Background(), "GET", "/v1/status?harness_session_id=p1", nil, &st); err != nil {
+			t.Fatal(err)
+		}
+		return st.Online == 3
+	})
+	if want := []api.StatusPlace{{Kind: api.ScopeRepo, Key: "acme/api", Online: 3}}; !slices.Equal(st.Places, want) || len(st.Rooms) != 0 {
+		t.Fatalf("places %+v, rooms %+v", st.Places, st.Rooms)
+	}
+}
+
+// Presence events reach only members of a room, so the helper polls who is
+// online with its heartbeat: one request per repository however many
+// sessions work there, naming one of them, and none for a status line.
+func TestPresenceIsPolledOncePerPlace(t *testing.T) {
+	srv := fake.New(t)
+	target, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var asked []url.Values
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.FlushInterval = -1
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/presence" {
+			mu.Lock()
+			asked = append(asked, r.URL.Query())
+			mu.Unlock()
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(front.Close)
+	polls := func() []url.Values {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(asked)
+	}
+	dir, err := os.MkdirTemp("", "bcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	paths := Paths{Socket: filepath.Join(dir, "agent.sock"), State: filepath.Join(dir, "state"), Config: filepath.Join(dir, "config")}
+	if _, err := SaveCredential(paths.Config, Credential{Server: front.URL, Name: "laptop", Credential: srv.Enrol("alice", "laptop")}); err != nil {
+		t.Fatal(err)
+	}
+	// no heartbeat ticks: a registration reads who is online by itself
+	h := startHelperAt(t, srv, paths, func(c *Config) { c.HeartbeatInterval = time.Hour })
+	repo := gitRepo(t, "git@git.example.org:acme/api.git", "main")
+	var ids []string
+	for _, id := range []string{"q1", "q2"} {
+		reg := h.register(t, api.HelperRegisterRequest{Harness: api.HarnessClaudeCode, HarnessSessionID: id, Cwd: repo})
+		ids = append(ids, reg.Session.ID)
+	}
+	eventually(t, "two sessions online in the repository", func() bool {
+		return h.status(t, "q1").Online == 2 && h.status(t, "q2").Online == 2
+	})
+	time.Sleep(200 * time.Millisecond)
+	before := len(polls())
+	for range 5 {
+		h.status(t, "q1")
+		h.status(t, "q2")
+	}
+	time.Sleep(100 * time.Millisecond)
+	got := polls()
+	if len(got) != before {
+		t.Fatalf("the status line made the helper ask: %d requests, then %d", before, len(got))
+	}
+	for _, q := range got {
+		if q.Get("repo") != "acme/api" || q.Get("session") != ids[0] {
+			t.Fatalf("presence asked with %v", q)
+		}
 	}
 }

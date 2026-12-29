@@ -14,8 +14,7 @@ import (
 // TestTurnsCarryTheRepositoriesTheyTouched checks that each uploaded turn
 // names the repositories its records worked in and read from, not the one
 // the session started in, that a turn outside any repository names none,
-// and that the session follows the repository it works in now into that
-// repository's room.
+// and that the session and its status follow the repository it works in now.
 func TestTurnsCarryTheRepositoriesTheyTouched(t *testing.T) {
 	apiDir := gitRepo(t, "git@example.com:acme/api.git", "main")
 	vaultDir := gitRepo(t, "https://example.com/secret/vault.git", "main")
@@ -87,16 +86,15 @@ func TestTurnsCarryTheRepositoriesTheyTouched(t *testing.T) {
 	if got := turnRepos(3); !slices.Equal(got, []string{"secret/vault"}) {
 		t.Errorf("turn 3 repos %v", got)
 	}
-	eventually(t, "the session in secret/vault and its room", func() bool {
+	eventually(t, "the session in secret/vault", func() bool {
 		s, _ := srv.Session(reg.Session.ID)
-		return s.Repo == "secret/vault" &&
-			slices.Contains(srv.SessionRooms(reg.Session.ID), api.RoomRef{Kind: api.RoomRepo, Key: "secret/vault"})
+		return s.Repo == "secret/vault"
 	})
-	eventually(t, "the status line showing the room", func() bool {
+	eventually(t, "the status line showing the repository", func() bool {
 		var st api.Status
 		if err := h.local.Do(t.Context(), "GET", "/v1/status?harness_session_id=r1", nil, &st); err != nil {
 			t.Fatal(err)
 		}
-		return slices.ContainsFunc(st.Rooms, func(r api.StatusRoom) bool { return r.Kind == api.RoomRepo && r.Key == "secret/vault" })
+		return len(st.Places) == 1 && st.Places[0].Kind == api.ScopeRepo && st.Places[0].Key == "secret/vault"
 	})
 }

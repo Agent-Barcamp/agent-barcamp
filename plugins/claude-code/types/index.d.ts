@@ -1,7 +1,5 @@
 // The mod's state contract and the helper API shapes it reads (docs/api.md).
 
-export type RoomKind = 'repo' | 'task' | 'direct' | 'general'
-
 export type MessageKind = 'question' | 'answer' | 'warning' | 'note'
 
 export type MemoryState =
@@ -13,7 +11,8 @@ export type MemoryState =
   | 'private'
   | 'off'
 
-export type StatusRoom = { id: string; kind: RoomKind; key: string; online: number }
+/** The session's repository or ticket, with how many sessions are online there; 0 while unknown. */
+export type StatusPlace = { kind: 'repo' | 'ticket'; key: string; online: number }
 
 export type StatusMemory = {
   state: MemoryState
@@ -48,7 +47,8 @@ export type HelperStatus = {
   connected: boolean
   server?: string
   session_id?: string
-  rooms?: StatusRoom[]
+  /** Absent from helpers before 0.18.0. */
+  places?: StatusPlace[]
   online?: number
   memory?: StatusMemory
   /** Absent from helpers older than `POST /v1/enrol`. */
@@ -95,12 +95,18 @@ export type Principal = {
   ticket?: string
 }
 
-export type Exchange = Message & { room: InboxRoom; peer_id?: string; peer_handle?: string; waiting?: boolean }
+export type Exchange = Message & { peer_id?: string; peer_handle?: string; waiting?: boolean }
 
-export type Message = {
+/**
+ * What a message is about, in place of where it was posted: `about` its scope
+ * or its thread's, `direct` between two sessions. Servers before 0.18.0 send
+ * neither, but the `room`, which tells whether it is direct.
+ */
+export type Addressed = { about?: Scope; scope?: Scope; direct?: boolean; room?: { kind: string } }
+
+export type Message = Addressed & {
   id: string
   seq: number
-  room_id: string
   mention_handles?: string[]
   author: Principal
   kind: MessageKind
@@ -111,31 +117,14 @@ export type Message = {
   needs_decision?: boolean
   mentions?: string[]
   thread_id?: string
-  /** What the message is about, if its author said. */
-  scope?: Scope
   created_at: string
 }
 
-/** `GET /v1/rooms`: what the pane reads of a listed room. */
-export type Room = { id: string; unread?: number; last_message_at?: string }
-
 /**
- * `GET /v1/rooms/{id}/messages?format=page`, newest first; `truncated` when
- * older ones did not fit, `next_before` then the oldest seq that did.
+ * `GET /v1/messages/{id}/thread`, newest first; `truncated` when older ones
+ * did not fit.
  */
-export type MessagePage = { messages: Message[]; truncated?: boolean; next_before?: number }
-
-/** A joined room's newest messages as last read. */
-export type RoomFeed = {
-  messages: Message[]
-  /** Below this seq older messages did not fit the answer; 0 when all did. */
-  floor: number
-  unread: number
-  /** The room's `last_message_at` when they were read. */
-  last?: string
-  /** When they were read, in `$.clock.now()` milliseconds. */
-  at: number
-}
+export type MessagePage = { messages: Message[]; truncated?: boolean }
 
 /** What a responsibility or a message is about (api.Scope). */
 export type Scope = { kind: string; repo?: string; key: string }
@@ -144,11 +133,10 @@ export type Scope = { kind: string; repo?: string; key: string }
 export type Responsibility = { kind: 'claims' | 'working_on' | 'reviewing' | 'waiting_on'; scope: Scope }
 
 /**
- * `GET /v1/messages/{id}`: a message with its room and, for a reply, the
- * message its thread answers.
+ * `GET /v1/messages/{id}`: a message and, for a reply, the message its
+ * thread answers.
  */
 export type MessageLookup = Message & {
-  room?: InboxRoom
   thread_root?: Message
   /** For a question that needs a decision: no asked session answered yet. */
   decision_pending?: boolean
@@ -207,8 +195,6 @@ export type SearchHit = {
   at: string
 }
 
-export type InboxRoom = { id: string; kind: RoomKind; key: string }
-
 /**
  * Why an inbox item waits for the person: a question asks them (`asked_you`),
  * asked one of their sessions and found no answer in ten minutes
@@ -223,12 +209,11 @@ export type InboxReason = 'asked_you' | 'unanswered' | 'asked_session' | 'held'
  * question can be dismissed and restored; a held turn leaves once released
  * or deleted. A held turn's `author` is its session.
  */
-export type InboxItem = {
+export type InboxItem = Addressed & {
   id: string
   type: 'question' | 'held_turn'
   reason?: InboxReason
   created_at: string
-  room?: InboxRoom
   thread_id?: string
   author?: Principal
   body?: string
@@ -244,12 +229,11 @@ export type InboxItem = {
 
 export type Inbox = { items: InboxItem[]; count: number }
 
-/** One entry of `GET /v1/activity`: a message in one of the person's rooms, or a session that ended. */
-export type ActivityItem = {
+/** One entry of `GET /v1/activity`: a message, or a session that ended. */
+export type ActivityItem = Addressed & {
   type: 'message' | 'session_ended'
   at?: string
   created_at?: string
-  room?: InboxRoom
   author?: Principal
   kind?: MessageKind
   excerpt?: string
@@ -260,10 +244,29 @@ export type ActivityItem = {
 }
 
 /** A section of the pane, which `/barcamp <section>` scrolls to. */
-export type Section = 'for-you' | 'fire' | 'activity' | 'rooms' | 'memory' | 'search'
+export type Section = 'for-you' | 'fire' | 'activity' | 'scopes' | 'memory' | 'search'
 
-/** The thread the pane shows in place of the rooms' messages. */
-export type ThreadView = { id: string; room: InboxRoom }
+/** The thread the pane shows in place of the messages about a scope. */
+export type ThreadView = Addressed & { id: string }
+
+/** A scope of the pane: the session's repository or ticket, or one it holds. */
+export type ScopeRow = {
+  scope: Scope
+  /** How the session holds it, none for a place it holds nothing of. */
+  holds: Responsibility['kind'][]
+  /** The sessions online there, for the repository and the ticket. */
+  online?: number
+}
+
+/** The messages about a scope as last read. */
+export type ScopeFeed = {
+  /** The scope, as `scopeRef` writes it. */
+  ref: string
+  /** Newest first; absent for a scope that keeps none. */
+  messages?: Message[]
+  /** When they were read, in `$.clock.now()` milliseconds. */
+  at: number
+}
 
 /** What waits for the person, as the band and the pane last read it. */
 export type InboxState = {
@@ -277,15 +280,16 @@ export type InboxState = {
 /** A question the person dismissed, and until when the band offers to undo it. */
 export type DismissedItem = { item: InboxItem; until: number }
 
-/** One session around the fire and the joined rooms it sits in, by name. */
-export type Seat = { session: Session; rooms: string[]; holds?: Responsibility[] }
+/** One session around the fire. */
+export type Seat = { session: Session; holds?: Responsibility[] }
 
 /** What the pane shows; the poller fills it while the pane is open. */
 export type PaneData = {
   /** The open thread's messages, oldest first. */
   messages: Message[]
-  /** The joined rooms' newest messages, by room id. */
-  rooms: Record<string, RoomFeed>
+  scopes: ScopeRow[]
+  /** The messages about the selected scope. */
+  feed: ScopeFeed | null
   seats: Seat[]
   /** How many sessions are stopped and so not among the seats. */
   stopped: number
@@ -305,8 +309,9 @@ declare module 'claude-code' {
   interface PluginState {
     'agent-barcamp': {
       snapshot: Shaped<Snapshot>
-      room: string
-      /** The thread an `o` opened, or null for the room's conversation. */
+      /** The scope selected in the pane, as `scopeRef` writes it; '' is the first. */
+      scope: string
+      /** The thread an `o` opened, or null for the selected scope's messages. */
       thread: Shaped<ThreadView | null>
       inbox: Shaped<InboxState>
       /** The inbox item the band's answer field is open for, '' for none. */

@@ -26,69 +26,91 @@ const (
 	otherID = "55555555-5555-5555-5555-555555555555"
 )
 
-// auditAnswers is a helper with a session of its own (me), a repository
-// room, a direct room and a thread.
+// auditAnswers is a helper with a session of its own (me) and a thread about
+// a path of a repository.
 func auditAnswers() map[string]any {
 	at := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	about := &api.Scope{Kind: api.ScopePath, Repo: "acme/platform", Key: "gateway/refill"}
 	root := api.Message{ID: rootID, Seq: 1, RoomID: roomID, Kind: api.KindQuestion, Body: "who owns refill?", Replies: 1,
-		Author: api.Principal{Person: "dave", SessionID: otherID, SessionName: "Refill"}, CreatedAt: at}
+		Author: api.Principal{Person: "dave", SessionID: otherID, SessionName: "Refill"}, CreatedAt: at, Scope: about, About: about}
 	reply := api.Message{ID: msgID, Seq: 2, RoomID: roomID, Kind: api.KindAnswer, Body: "carol does", ThreadID: rootID,
-		Author: api.Principal{Person: "erin", DisplayName: "Erin"}, CreatedAt: at.Add(time.Minute)}
+		Author: api.Principal{Person: "erin", DisplayName: "Erin"}, CreatedAt: at.Add(time.Minute), About: about}
+	thread := api.MessagePage{Messages: []api.Message{reply, root}}
 	return map[string]any{
-		"/v1/status":                 api.Status{Server: site},
-		"/v1/sessions/resolve?pids=": api.HelperSession{SessionID: sessID, HarnessSessionID: "h-me"},
-		"/v1/rooms?scope=all": []api.Room{
-			{ID: roomID, Kind: api.RoomRepo, Key: "acme/platform"},
-			{ID: "r-api", Kind: api.RoomRepo, Key: "acme/api"},
-			{ID: "r-gen", Kind: api.RoomGeneral, Key: "general"},
-			{ID: "r-dm", Kind: api.RoomDirect, Key: "session:a|session:b"},
-		},
-		"/v1/messages/" + msgID:  api.MessageLookup{Message: reply, Room: &api.RoomLink{ID: roomID, Kind: api.RoomRepo, Key: "acme/platform"}, ThreadRoot: &root},
-		"/v1/messages/" + rootID: api.MessageLookup{Message: root, Room: &api.RoomLink{ID: roomID, Kind: api.RoomRepo, Key: "acme/platform"}},
-		"/v1/rooms/" + roomID + "/messages?format=page&limit=20&thread=" + rootID:    api.MessagePage{Messages: []api.Message{reply, root}},
-		"/v1/rooms/" + roomID + "/messages?format=page&limit=20&mark_read=" + sessID: api.MessagePage{Messages: []api.Message{reply, root}},
-		"/v1/rooms/r-gen/messages?format=page&limit=20&mark_read=" + sessID:          api.MessagePage{Messages: []api.Message{}},
+		"/v1/status":                                  api.Status{Server: site},
+		"/v1/sessions/resolve?pids=":                  api.HelperSession{SessionID: sessID, HarnessSessionID: "h-me"},
+		"/v1/messages/" + msgID:                       api.MessageLookup{Message: reply, ThreadRoot: &root},
+		"/v1/messages/" + rootID:                      api.MessageLookup{Message: root},
+		"/v1/messages/" + rootID + "/thread?limit=20": thread,
+		"/v1/messages/" + rootID + "/thread?limit=20&mark_read=" + sessID: thread,
+		"/v1/messages/" + msgID + "/thread?limit=20&mark_read=" + sessID:  thread,
 		"/v1/sessions/" + otherID: api.Session{ID: otherID, State: api.StateEnded},
 		"POST /v1/messages":       api.Message{ID: "new", RoomID: roomID, Kind: api.KindQuestion},
 	}
 }
 
 // TestRefsAndLinks checks that the tools take the references an agent
-// sees elsewhere: message tags, web UI links with query parameters, and
-// rooms as the status line names them.
+// sees elsewhere: message tags and web UI links, those of servers before
+// 0.18.0 included.
 func TestRefsAndLinks(t *testing.T) {
 	_, callTool := stubTools(t, auditAnswers())
-	for _, ref := range []string{msgID, "[barcamp:msg:" + msgID + "]", site + "/rooms/" + roomID + "#m-" + msgID} {
+	refs := []string{msgID, "[barcamp:msg:" + msgID + "]", site + "/messages/" + msgID, site + "/messages/" + rootID + "#m-" + msgID,
+		site + "/rooms/" + roomID + "#m-" + msgID}
+	for _, ref := range refs {
 		text := must(t, callTool, "barcamp_message", map[string]any{"message": ref})
 		var got messageResult
 		untrustedJSON(t, text, &got)
-		if got.Msg.ID != msgID || got.Msg.Body != "carol does" || got.Room != "repo:acme/platform" || got.Answers == nil || got.Answers.ID != rootID {
+		if got.Msg.ID != msgID || got.Msg.Body != "carol does" || got.Msg.About != "path:acme/platform:gateway/refill" ||
+			got.Answers == nil || got.Answers.ID != rootID {
 			t.Fatalf("%s: %+v", ref, got)
 		}
 	}
-	// a thread link opens its root with the thread
+	// a thread link of an older server opens its root with the thread
 	var got messageResult
 	untrustedJSON(t, must(t, callTool, "barcamp_message", map[string]any{"message": site + "/rooms/" + roomID + "?thread=" + rootID}), &got)
 	if got.Msg.ID != rootID || len(got.Thread) != 1 || got.Thread[0].ID != msgID {
 		t.Fatalf("thread link %+v", got)
 	}
-	if text := must(t, callTool, "barcamp_history", map[string]any{"room": site + "/rooms/" + roomID + "?thread=" + rootID}); !strings.Contains(text, "thread "+rootID) {
-		t.Fatalf("history of a thread link %q", text)
+	// a thread is named by any of its messages
+	for _, ref := range append(refs, rootID, site+"/rooms/"+roomID+"?thread="+rootID) {
+		text := must(t, callTool, "barcamp_history", map[string]any{"thread": ref})
+		if !strings.Contains(text, "carol does") || !strings.Contains(text, "History of thread "+rootID) {
+			t.Fatalf("thread %q: %q", ref, text)
+		}
 	}
 	// a page that is no one thing says which tool reads it
 	if text, isErr := callTool("barcamp_message", map[string]any{"message": site + "/responsibilities?scope=repo:acme/api"}); !isErr || !strings.Contains(text, "barcamp_who") {
 		t.Fatalf("responsibilities page: %q", text)
 	}
-	for _, room := range []string{"#platform", "platform", "#acme/platform", "repo:acme/platform", roomID} {
-		if text := must(t, callTool, "barcamp_history", map[string]any{"room": room}); !strings.Contains(text, "carol does") {
-			t.Fatalf("room %q: %q", room, text)
+	if text, isErr := callTool("barcamp_history", map[string]any{"thread": "nope"}); !isErr || !strings.Contains(text, "no message nope") {
+		t.Fatalf("unknown message: %q", text)
+	}
+}
+
+// A server before 0.18.0 has neither threads nor presence by scope: the
+// tools say that it must be updated.
+func TestOlderServerIsNamed(t *testing.T) {
+	answers := scopeAnswers()
+	noRoute := &agent.LocalError{Status: 404}
+	answers["/v1/messages/"+rootID+"/thread?limit=20&mark_read="+sessID] = noRoute
+	answers["/v1/messages/"+rootID+"/thread?limit=20"] = noRoute
+	answers["/v1/presence?repo=acme%2Fplatform&session="+sessID] = noRoute
+	answers["POST /v1/messages"] = &agent.LocalError{Status: 400,
+		Body: api.Error{Code: "bad_request", Message: "set exactly one of room_id and to_session_id"}}
+	_, callTool := stubTools(t, answers)
+	for tool, args := range map[string]map[string]any{
+		"barcamp_history":  {"thread": rootID},
+		"barcamp_presence": {},
+		"barcamp_post":     {"subject": "gist", "kind": "answer", "thread": rootID, "body": "x"},
+	} {
+		if text, isErr := callTool(tool, args); !isErr || !strings.Contains(text, "server must be updated") {
+			t.Errorf("%s: %q", tool, text)
 		}
 	}
-	if text := must(t, callTool, "barcamp_history", map[string]any{"room": "#general"}); !strings.Contains(text, "History of general") {
-		t.Fatalf("general: %q", text)
-	}
-	if text, isErr := callTool("barcamp_history", map[string]any{"room": "#nowhere"}); !isErr || !strings.Contains(text, "barcamp_join") {
-		t.Fatalf("unknown room: %q", text)
+	// the message itself still shows
+	text := must(t, callTool, "barcamp_message", map[string]any{"message": rootID})
+	if !strings.Contains(text, "who owns refill?") || !strings.Contains(text, "server must be updated") {
+		t.Errorf("message: %q", text)
 	}
 }
 
@@ -148,9 +170,9 @@ func mustURL(t *testing.T, s string) *url.URL {
 // TestPostSaysWhoSeesIt checks the delivery facts of a post.
 func TestPostSaysWhoSeesIt(t *testing.T) {
 	h, callTool := stubTools(t, auditAnswers())
-	text := must(t, callTool, "barcamp_post", map[string]any{"subject": "gist", "kind": "question", "room": "#platform", "thread": rootID, "body": "anyone?"})
+	text := must(t, callTool, "barcamp_post", map[string]any{"subject": "gist", "kind": "question", "thread": rootID, "body": "anyone?"})
 	if !strings.Contains(text, "Nobody is woken") {
-		t.Fatalf("room question without mentions: %q", text)
+		t.Fatalf("thread question without mentions: %q", text)
 	}
 	text = must(t, callTool, "barcamp_post", map[string]any{"subject": "gist", "kind": "question", "session": otherID, "body": "there?"})
 	if !strings.Contains(text, "is stopped") || !strings.Contains(text, "is not delivered to it") {
@@ -163,30 +185,39 @@ func TestPostSaysWhoSeesIt(t *testing.T) {
 	if !strings.Contains(text, "is away") || !strings.Contains(text, "heard from again") {
 		t.Fatalf("question to a silent session: %q", text)
 	}
-	text = must(t, callTool, "barcamp_post", map[string]any{"subject": "gist", "kind": "answer", "room": "platform", "thread": "[barcamp:msg:" + rootID + "]",
-		"body": "yes", "mentions": []string{otherID}})
-	if !strings.Contains(text, "wakes the session that asked") || !strings.Contains(text, otherID) {
+	// the thread alone answers
+	text = must(t, callTool, "barcamp_post", map[string]any{"subject": "gist", "kind": "answer", "thread": "[barcamp:msg:" + rootID + "]",
+		"body": "yes"})
+	if !strings.Contains(text, "wakes the session that asked") {
 		t.Fatalf("answer: %q", text)
 	}
 	req, _ := h.bodies["POST /v1/messages"].(api.PostMessageRequest)
-	if req.ThreadID != rootID || req.RoomID != roomID {
+	if req.ThreadID != rootID || req.RoomID != "" || req.Scope != nil || req.ToSessionID != "" {
 		t.Fatalf("answer request %+v", req)
 	}
 }
 
 // TestInboxTool checks the agent's inbox and its ready answer calls.
 func TestInboxTool(t *testing.T) {
+	const thirdID = "66666666-6666-6666-6666-666666666666"
 	answers := auditAnswers()
 	answers["/v1/inbox?session="+sessID] = api.Inbox{Items: []api.InboxItem{
-		{ID: rootID, Type: api.InboxQuestion, Reason: api.ReasonAskedSession, Room: &api.RoomLink{ID: roomID, Kind: api.RoomRepo, Key: "acme/platform"},
-			ThreadID: rootID, Author: api.Principal{Person: "dave", SessionID: otherID}, Body: "who owns refill?"},
+		{ID: rootID, Type: api.InboxQuestion, Reason: api.ReasonAskedSession, ThreadID: rootID,
+			About:  &api.Scope{Kind: api.ScopeTicket, Key: "ACME-7"},
+			Author: api.Principal{Person: "dave", SessionID: otherID}, Body: "who owns refill?"},
+		{ID: msgID, Type: api.InboxQuestion, Reason: api.ReasonAskedSession, ThreadID: thirdID, Direct: true,
+			Author: api.Principal{Person: "dave", SessionID: otherID}, Body: "and now?"},
 		{ID: "turn:x:3", Type: api.InboxHeldTurn, Reason: api.ReasonHeld, SessionID: "x", TurnSeq: 3, Rules: []string{"aws"}},
 	}}
 	_, callTool := stubTools(t, answers)
 	text := must(t, callTool, "barcamp_inbox", map[string]any{})
-	want := `barcamp_post kind=answer, room=\"repo:acme/platform\", thread=\"` + rootID + `\", mentions=[\"` + otherID + `\"]`
-	if !strings.Contains(text, want) || !strings.Contains(text, `"turn":3`) {
-		t.Fatalf("inbox %s", text)
+	for _, want := range []string{
+		`barcamp_post kind answer, thread \"` + rootID + `\"`, `"about":"ticket:ACME-7"`,
+		`barcamp_post kind answer, thread \"` + thirdID + `\"`, `"about":"direct"`, `"turn":3`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("inbox lacks %s: %s", want, text)
+		}
 	}
 }
 
@@ -196,11 +227,11 @@ func TestHistoryCap(t *testing.T) {
 	answers := auditAnswers()
 	var msgs []api.Message
 	for i := range 30 {
-		msgs = append(msgs, api.Message{ID: "m", Seq: int64(100 - i), RoomID: roomID, Kind: api.KindNote, Body: strings.Repeat("x", 3000)})
+		msgs = append(msgs, api.Message{ID: "m", Seq: int64(100 - i), RoomID: roomID, Kind: api.KindNote, Body: strings.Repeat("x", 3000), ThreadID: rootID})
 	}
-	answers["/v1/rooms/"+roomID+"/messages?format=page&limit=20&mark_read="+sessID] = api.MessagePage{Messages: msgs[:20], Truncated: true, NextBefore: 81}
+	answers["/v1/messages/"+rootID+"/thread?limit=20&mark_read="+sessID] = api.MessagePage{Messages: msgs[:20], Truncated: true, NextBefore: 81}
 	_, callTool := stubTools(t, answers)
-	text := must(t, callTool, "barcamp_history", map[string]any{"room": "platform"})
+	text := must(t, callTool, "barcamp_history", map[string]any{"thread": rootID})
 	if len(text) > maxResultBytes || !strings.Contains(text, "cut_bytes") || !strings.Contains(text, "barcamp_message") ||
 		!strings.Contains(text, "before=") {
 		t.Fatalf("history of %d bytes: %.400s", len(text), text)
@@ -272,7 +303,7 @@ func TestToolSchemas(t *testing.T) {
 	if !strings.Contains(string(schema), `"enum":["question","answer","warning","note"]`) {
 		t.Fatalf("post schema %s", schema)
 	}
-	for _, name := range []string{"barcamp_search", "barcamp_history", "barcamp_session", "barcamp_inbox", "barcamp_message", "barcamp_rooms"} {
+	for _, name := range []string{"barcamp_search", "barcamp_history", "barcamp_session", "barcamp_inbox", "barcamp_message", "barcamp_presence"} {
 		if a := byName[name].Annotations; a == nil || !a.ReadOnlyHint {
 			t.Errorf("%s is not read-only", name)
 		}
@@ -359,7 +390,7 @@ func TestBarcampOff(t *testing.T) {
 	answers := auditAnswers()
 	answers["/v1/sessions/resolve?pids="] = &agent.LocalError{Status: 503, Body: api.Error{Code: "barcamp_off", Message: "off"}}
 	_, callTool := stubTools(t, answers)
-	if text, isErr := callTool("barcamp_post", map[string]any{"subject": "gist", "kind": "note", "room": "platform", "mentions": []string{otherID}, "body": "x"}); !isErr ||
+	if text, isErr := callTool("barcamp_post", map[string]any{"subject": "gist", "kind": "note", "session": otherID, "body": "x"}); !isErr ||
 		!strings.Contains(text, "/barcamp on") {
 		t.Fatalf("post while off: %q", text)
 	}
@@ -371,7 +402,7 @@ func TestAmbiguousSessionIsNamed(t *testing.T) {
 	answers := auditAnswers()
 	answers["/v1/sessions/resolve?pids="] = api.HelperSession{SessionID: sessID, HarnessSessionID: "h-me", Ambiguous: true}
 	_, callTool := stubTools(t, answers)
-	if text := must(t, callTool, "barcamp_post", map[string]any{"subject": "gist", "kind": "note", "room": "platform", "mentions": []string{otherID}, "body": "x"}); !strings.Contains(text, "acted as session "+sessID) {
+	if text := must(t, callTool, "barcamp_post", map[string]any{"subject": "gist", "kind": "note", "session": otherID, "body": "x"}); !strings.Contains(text, "acted as session "+sessID) {
 		t.Fatalf("post %q", text)
 	}
 }

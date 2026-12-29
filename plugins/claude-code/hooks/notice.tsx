@@ -8,9 +8,9 @@
 
 import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
 
-import type { HelperStatus, MessageLookup, Presence, Principal, Session } from '../types'
+import type { Exchange, HelperStatus, MessageLookup, Principal, Session } from '../types'
 import type { Segment } from './format'
-import { displayLine, displayLines, headLines, HOLDS, noticeTag, noticeText, personName, THEME } from './format'
+import { displayLine, displayLines, headLines, HOLDS, isDirect, noticeTag, noticeText, personName, THEME } from './format'
 import { enc } from './helper'
 import { segmentsText } from './pane'
 import { incomingRow, markColor, outgoingRow, principalOf, subjectOf, threadURL } from './rows'
@@ -218,17 +218,18 @@ async function fetchMessage($: EngineInterface, id: string): Promise<Found> {
   return { kind: 'failed', at: await $.clock.now() }
 }
 
-/** The sessions the session `mine` posted `message` for; none for another's message, or a room's. */
+/** The sessions the session `mine` posted `message` for; none for another's message, or a scope's. */
 async function peersOf($: EngineInterface, message: MessageLookup, mine: string | undefined): Promise<Principal[]> {
   if (mine === undefined || message.author.session_id !== mine) return []
   const { helper } = await bind($)
   const root = message.kind === 'answer' ? message.thread_root?.author : undefined
   let ids = message.mentions ?? []
   if (ids.length === 0 && root?.session_id && root.session_id !== mine) ids = [root.session_id]
-  // a direct message mentions nobody: its room's sessions are asked
-  if (ids.length === 0 && message.room?.kind === 'direct') {
-    const present = await helper.call<Presence[]>('GET', `/v1/rooms/${enc(message.room_id)}/presence`)
-    if (present.kind === 'ok') return present.data.filter(one => one.session.id !== mine).map(one => principalOf(one.session))
+  // a direct message mentions nobody: the session's exchanges name its peer
+  if (ids.length === 0 && isDirect(message)) {
+    const exchanges = await helper.call<{ items?: Exchange[] }>('GET', `/v1/sessions/${enc(mine)}/exchanges`)
+    const peer = exchanges.kind === 'ok' ? exchanges.data.items?.find(one => one.id === message.id)?.peer_id : undefined
+    if (peer) ids = [peer]
   }
   const sessions = await Promise.all(ids.slice(0, MAX_PEERS).map(id => helper.call<Session>('GET', `/v1/sessions/${enc(id)}`)))
   return sessions.flatMap(one => (one.kind === 'ok' && one.data?.owner ? [principalOf(one.data)] : []))
@@ -244,7 +245,7 @@ function readLine(tool: string, input: unknown): string | undefined {
   const args = (input ?? {}) as Record<string, unknown>
   const said = (value: unknown, max: number) => (typeof value === 'string' ? displayLine(value, max) : '')
   if (tool === 'message') return 'read a message'
-  if (tool === 'history') return `read the history of ${said(args.room, 60) || 'a room'}`
+  if (tool === 'history') return args.scope ? `read the history of ${said(args.scope, 60)}` : 'read a thread'
   if (tool === 'search') return `searched ${said(args.query, 60)}`.trim()
   if (tool === 'who') return `asked who is responsible for ${said(args.scope, 80)}`
   if (tool === 'responsibility' && Array.isArray(args.scopes)) {
@@ -290,7 +291,7 @@ async function drawCall(
   // until the message is read, what the call said
   const input = (p.input ?? {}) as Record<string, unknown>
   if (typeof input.body !== 'string') return undefined
-  const to = displayLine(String(input.session ?? input.room ?? input.scope ?? ''), 80)
+  const to = displayLine(String(input.session ?? input.scope ?? (input.thread ? 'a thread' : '')), 80)
   const subject = subjectOf({ subject: typeof input.subject === 'string' ? input.subject : '', body: input.body })
   return drawRow($, e, {
     mark: '▲',

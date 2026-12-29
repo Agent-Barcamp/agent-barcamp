@@ -13,12 +13,12 @@ const answer: MessageLookup = {
   id: ID,
   seq: 2,
   room_id: ID,
+  about: { kind: 'repo', repo: 'acme/gateway', key: '' },
   kind: 'answer',
   body: 'details',
   subject: '3 retries, 200 ms backoff',
   created_at: '2026-12-10T14:20:00Z',
   author: { person: 'p', display_name: 'Dana', session_handle: 'brisk-falcon', session_name: 'gateway retries' },
-  room: { id: 'r', kind: 'repo', key: 'acme/gateway' },
   thread_root: { id: 'm', seq: 1, room_id: 'r', kind: 'question', body: 'Which retry budget?\nmore', author: { person: 'q' }, created_at: '' },
   delivery: { reason: 'answer', arrived_at: '2026-12-10T14:20:20Z' },
 }
@@ -29,7 +29,7 @@ test('an answer names the question it answers', () => {
   assert.deepEqual(text(incomingRow(answer, AT)), [
     'From|brisk-falcon · Dana',
     '|gateway retries',
-    "Why|answer to your agent's question · #acme/gateway",
+    "Why|answer to your agent's question · repo:acme/gateway",
     'When|sent 14:20 · arrived 14:20',
     'Re|Which retry budget?',
     'Subject|3 retries, 200 ms backoff',
@@ -39,13 +39,13 @@ test('an answer names the question it answers', () => {
 
 test('a warning, a direct message and a reason this mod does not know', () => {
   const warning = incomingRow({ ...answer, kind: 'warning', delivery: { reason: 'warning', arrived_at: answer.created_at } }, AT)
-  assert.ok(text(warning).includes('Why|! warning to everyone in #acme/gateway'))
+  assert.ok(text(warning).includes('Why|! warning about repo:acme/gateway'))
   assert.ok(text(warning).includes('Next|your agent takes it into account'))
-  const direct = incomingRow({ ...answer, kind: 'note', room: { id: 'r', kind: 'direct', key: 'a|b' }, delivery: { reason: 'direct', arrived_at: '' } }, AT)
+  const direct = incomingRow({ ...answer, kind: 'note', direct: true, delivery: { reason: 'direct', arrived_at: '' } }, AT)
   assert.ok(text(direct).includes('Why|direct message'))
   assert.ok(text(direct).includes('When|sent 14:20'))
   const scoped = incomingRow({ ...answer, delivery: { reason: 'later' as never, arrived_at: answer.created_at } }, AT)
-  assert.ok(text(scoped).includes('Why|answer · #acme/gateway'))
+  assert.ok(text(scoped).includes('Why|answer · repo:acme/gateway'))
 })
 
 test('the mark points the way a message went, in its own colour; a decision to take is flagged', () => {
@@ -58,11 +58,11 @@ test('the mark points the way a message went, in its own colour; a decision to t
   assert.deepEqual(title(outgoingRow(decision, [], AT)), ['▲', 'sent', 'suggestion'])
 })
 
-test('an own post to a room without mentions is to the room', () => {
+test('an own reply without mentions is to what the thread is about', () => {
   const row = outgoingRow({ ...answer, kind: 'note', thread_root: undefined }, [], AT)
   assert.deepEqual(text(row), [
-    'To|#acme/gateway',
-    'Why|your agent noted · #acme/gateway',
+    'To|repo:acme/gateway',
+    'Why|your agent noted · repo:acme/gateway',
     'When|sent 14:20',
     'Subject|3 retries, 200 ms backoff',
     'Next|for information',
@@ -86,14 +86,14 @@ test('a subject falls back to the first line, and peer text cannot leave its lin
 })
 
 test('links are made of the trusted server and ids only', () => {
-  const message = { id: ID, room_id: ID }
-  assert.equal(threadURL('https://barcamp.example/', message), `https://barcamp.example/rooms/${ID}?thread=${ID}#m-${ID}`)
-  assert.equal(threadURL('http://localhost:8080', message), `http://localhost:8080/rooms/${ID}?thread=${ID}#m-${ID}`)
+  const message = { id: ID }
+  assert.equal(threadURL('https://barcamp.example/', message), `https://barcamp.example/messages/${ID}`)
+  assert.equal(threadURL('http://localhost:8080', message), `http://localhost:8080/messages/${ID}`)
   for (const server of [undefined, '', 'javascript:alert(1)', 'https://user@evil.example', 'https://a.example/?x=', 'https://a.example\u0007']) {
     assert.equal(threadURL(server, message), undefined, String(server))
   }
-  assert.equal(threadURL('https://barcamp.example', { id: '../x', room_id: ID }), undefined)
-  assert.equal(threadURL('https://barcamp.example', { ...message, thread_id: 'a&b' }), undefined)
+  assert.equal(threadURL('https://barcamp.example', { id: '../x' }), undefined)
+  assert.equal(threadURL('https://barcamp.example', { id: 'a&b' }), undefined)
 })
 
 test('the ticket is a field of the sender, the subtitle stands on the next line', () => {
@@ -117,17 +117,18 @@ test('a delivery by scope says whom the message is for', () => {
     ...answer,
     kind: 'question',
     thread_root: undefined,
+    about: undefined,
     scope: { kind: 'path', repo: 'acme/gateway', key: 'ci/pipeline' },
     delivery: { reason: 'claim', arrived_at: answer.created_at },
   }
   const why = (message: MessageLookup) => text(incomingRow(message, AT)).find(line => line.startsWith('Why|'))
-  assert.equal(why(question), 'Why|question to whoever claims ci/pipeline · #acme/gateway')
+  assert.equal(why(question), 'Why|question to whoever claims path:acme/gateway:ci/pipeline')
   const delivered = (reason: 'claim' | 'scope') => ({ reason, arrived_at: answer.created_at })
-  assert.equal(why({ ...question, delivery: delivered('scope') }), 'Why|question to whoever works on ci/pipeline · #acme/gateway')
+  assert.equal(why({ ...question, delivery: delivered('scope') }), 'Why|question to whoever works on path:acme/gateway:ci/pipeline')
   const warning: MessageLookup = { ...question, kind: 'warning', scope: { kind: 'merge_request', repo: 'acme/web', key: '7' } }
-  assert.equal(why({ ...warning, delivery: delivered('scope') }), 'Why|! warning to whoever is responsible for merge_request:acme/web:7 · #acme/gateway')
-  assert.equal(text(outgoingRow(question, [], AT))[0], 'To|whoever is responsible for ci/pipeline')
-  // a whole repository is named with it, its own room or not
+  assert.equal(why({ ...warning, delivery: delivered('scope') }), 'Why|! warning to whoever is responsible for merge_request:acme/web:7')
+  assert.equal(text(outgoingRow(question, [], AT))[0], 'To|whoever is responsible for path:acme/gateway:ci/pipeline')
+  // a whole repository is named with it
   const whole: MessageLookup = { ...question, scope: { kind: 'repo', repo: 'acme/gateway', key: '' } }
   assert.equal(text(outgoingRow(whole, [], AT))[0], 'To|whoever is responsible for repo:acme/gateway')
   // a kind of a newer server is shown as it comes

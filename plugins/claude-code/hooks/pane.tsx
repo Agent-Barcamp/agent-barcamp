@@ -1,4 +1,4 @@
-// The pane follows this session’s questions, exchanges, rooms and memory.
+// The pane follows this session’s questions, exchanges, scopes and memory.
 
 import type { EngineInterface, RenderInput } from 'claude-code'
 
@@ -8,13 +8,12 @@ import type {
   Message,
   MessageKind,
   PaneData,
-  RoomFeed,
+  ScopeRow,
   SearchHit,
+  Snapshot,
   Seat,
   Section,
   Session,
-  Snapshot,
-  StatusRoom,
   ThreadView,
   Turn,
 } from '../types'
@@ -31,33 +30,35 @@ import {
   holdTurn,
   letAgentAnswer,
   openThread,
-  pickRoom,
+  pickScope,
   releaseHeld,
   releaseTurn,
   scrollTo,
   search,
-  selectedRoom,
+  selectedScope,
   MESSAGES_SHOWN,
   stepQuestion,
   waiting,
 } from './actions'
 import type { Color, Segment } from './format'
 import {
+  aboutText,
   age,
   agentMayAnswer,
   countdown,
   displayLine,
   displayLines,
+  HOLDS,
   holdsText,
-  namedRooms,
+  isDirect,
   paneHeader,
   personName,
   PHRASES,
   plain,
   questionAt,
   questionSegments,
-  roomLabel,
   ruleNames,
+  scopeRef,
   seatState,
   stamp,
   sessionFields,
@@ -75,7 +76,7 @@ const JUMPS: readonly { section: Section; label: string; hotkey: string }[] = [
   { section: 'for-you', label: PHRASES.forYou, hotkey: 'w' },
   {section: 'activity', label: 'Conversations', hotkey: 'c'},
   {section: 'fire', label: 'Sessions', hotkey: 's'},
-  { section: 'rooms', label: 'Rooms', hotkey: 'r' },
+  { section: 'scopes', label: 'Scopes', hotkey: 'r' },
   { section: 'memory', label: 'Memory', hotkey: 'm' },
   { section: 'search', label: 'Search', hotkey: '/' },
 ]
@@ -120,7 +121,7 @@ export async function drawPane($: EngineInterface, e: RenderInput) {
   return (
     <Box flexDirection="column" gap={1}>
       <Box flexDirection="column">
-        {segmentsText($, e, paneHeader(current, await selectedRoom($, current.status)))}
+        {segmentsText($, e, paneHeader(current))}
         {subtitle && <Text dimColor>{subtitle}</Text>}
         <Box flexDirection="row" gap={1}>
           {JUMPS.map(one => (
@@ -138,7 +139,7 @@ export async function drawPane($: EngineInterface, e: RenderInput) {
           {forYou($, e, inbox, first?.id ?? '', selected.count, now, mine, data.exchanges.filter(m => m.waiting && m.author.session_id === mine))}
           {conversations($, e, data.exchanges, data.conversation, now)}
           {aroundTheFire($, e, data.seats, data.stopped, mine, data.exchanges, now)}
-          {await rooms($, e, current, data, now)}
+          {await scopes($, e, data, now)}
           {memory($, e, current, data, now, inbox)}
           {searchSection($, e, data.query, data.hits)}
         </Box>
@@ -195,7 +196,7 @@ function forYou(
         {questions > 1 && <Button key="next" label="next question" hotkey="n" onPress={() => stepQuestion($, 1)} />}
         {questions > 1 && <Button key="previous" label="previous" hotkey="p" onPress={() => stepQuestion($, -1)} />}
       </Box>
-      {outgoing.map(m => <Button plain key={'sent-' + m.id} label={`→ you asked ${m.peer_handle ?? roomLabel(m.room)} · ${age(m.created_at,now)} · no answer yet  ${m.body}`} onPress={() => openThread($, {...m, type:'question'})} />)}
+      {outgoing.map(m => <Button plain key={'sent-' + m.id} label={`→ you asked ${m.peer_handle ?? aboutText(m)} · ${age(m.created_at,now)} · no answer yet  ${m.body}`} onPress={() => openThread($, m)} />)}
       {count === 0 && <Text dimColor>{PHRASES.nothingForYou}</Text>}
       {items.map(item => {
         if (item.type === 'held_turn') {
@@ -288,7 +289,9 @@ function conversations($: EngineInterface, e: RenderInput, messages: Exchange[],
   const { Box, Text, Button } = $.ui.resolve(e)
   const groups = new Map<string, Exchange[]>()
   for (const message of messages) {
-    const key = message.room.kind === 'direct' ? message.peer_id ?? message.room_id : message.room_id
+    const key = isDirect(message)
+      ? message.peer_id ?? message.id
+      : aboutText(message) || (message.thread_id ?? message.id)
     const list = groups.get(key) ?? []
     list.push(message)
     groups.set(key, list)
@@ -304,7 +307,7 @@ function conversations($: EngineInterface, e: RenderInput, messages: Exchange[],
         </Box>
       ) : [...groups].sort((a,b) => b[1].at(-1)!.seq - a[1].at(-1)!.seq).map(([key, list]) => {
         const last = list.at(-1)!
-        const name = last.room.kind === 'direct' ? last.peer_handle ?? 'Direct' : roomLabel(last.room)
+        const name = isDirect(last) ? last.peer_handle ?? 'Direct' : aboutText(last) || subjectOf(list[0]!)
         return <Button key={'exchange-' + key} plain label={`${name} ⇄ ${list.length} · ${age(last.created_at,now)}`} onPress={() => updatePane($, {conversation: key})} />
       })}
     </Box>
@@ -317,58 +320,49 @@ function author(who: Message['author'] | undefined): string {
   return sessionFields(who, personName(who)).join(' · ')
 }
 
-/**
- * The newest messages of the rooms `ids` as one list, newest first, ending
- * where a cut answer of one of them would leave a gap.
- */
-function newestMessages(feeds: Record<string, RoomFeed>, ids: readonly string[]): Message[] {
-  const floor = Math.max(0, ...ids.map(id => feeds[id]?.floor ?? 0))
-  return ids
-    .flatMap(id => feeds[id]?.messages ?? [])
-    .filter(message => message.seq >= floor)
-    .sort((a, b) => b.seq - a.seq)
-    .slice(0, MESSAGES_SHOWN)
+/** `claims · 3 here`: how the session holds a scope and who is online there. */
+function scopeFacts({ holds, online }: ScopeRow): string {
+  const verbs = Object.entries(HOLDS).flatMap(([kind, verb]) => (holds.includes(kind as keyof typeof HOLDS) ? [verb] : []))
+  return [...verbs, ...(online ? [`${online} here`] : [])].join(' · ')
 }
 
-/** `3 here · 2 unread`; the server counts unread messages up to 100. */
-function roomCounts(online: number, unread: number): string {
-  if (unread === 0) return `${online} here`
-  return `${online} here · ${unread >= 100 ? '100+' : unread} unread`
-}
-
-async function rooms($: EngineInterface, e: RenderInput, current: Snapshot, data: PaneData, now: number) {
+async function scopes($: EngineInterface, e: RenderInput, data: PaneData, now: number) {
   const { Box, Text, Button } = $.ui.resolve(e)
-  const joined = namedRooms(current.status)
   const thread = await getThread($)
-  if (joined.length === 0 && thread === null) {
+  const rows = data.scopes
+  if (rows.length === 0 && thread === null) {
     return (
       <Box flexDirection="column">
-        {heading($, e, 'rooms', 'Rooms')}
-        <Text dimColor>This session has joined no room yet.</Text>
+        {heading($, e, 'scopes', 'Scopes')}
+        <Text dimColor>This session holds no scope yet.</Text>
       </Box>
     )
   }
-  const selected = await selectedRoom($, current.status)
-  const width = Math.max(0, ...joined.map(one => one.key.length))
-  const listed = newestMessages(data.rooms, selected ? [selected] : joined.map(one => one.id))
+  const selected = await selectedScope($, rows)
+  // the scopes of the session's repository read as people write them
+  const own = rows.find(row => row.scope.kind === 'repo' && row.online !== undefined)?.scope.repo ?? ''
+  const width = Math.max(0, ...rows.map(row => scopeRef(row.scope, own).length))
+  const feed = selected && data.feed?.ref === scopeRef(selected.scope) ? data.feed : undefined
   return (
     <Box flexDirection="column">
-      {heading($, e, 'rooms', 'Rooms')}
-      {joined.map(one => (
+      {heading($, e, 'scopes', 'Scopes')}
+      {rows.map(row => (
         <Button
-          key={`room-${one.id}`}
+          key={`scope-${scopeRef(row.scope)}`}
           plain
-          variant={thread === null && one.id === selected ? 'primary' : 'secondary'}
-          onPress={() => pickRoom($, one.id)}
+          variant={thread === null && row === selected ? 'primary' : 'secondary'}
+          onPress={() => pickScope($, row)}
         >
-          {`#${one.key.padEnd(width)}  `}
-          <Text color={THEME.muted}>{roomCounts(one.online, data.rooms[one.id]?.unread ?? 0)}</Text>
+          {`${scopeRef(row.scope, own).padEnd(width)}  `}
+          <Text color={THEME.muted}>{scopeFacts(row)}</Text>
         </Button>
       ))}
-      {thread !== null && threadHead($, e, thread, selected)}
-      {(thread === null ? listed : data.messages).length === 0 && <Text dimColor>No messages yet.</Text>}
+      {thread !== null && threadHead($, e, thread)}
+      {thread === null && feed && !feed.messages && <Text dimColor>No messages are kept about it.</Text>}
+      {thread === null && feed?.messages?.length === 0 && <Text dimColor>No messages yet.</Text>}
+      {thread !== null && data.messages.length === 0 && <Text dimColor>No messages yet.</Text>}
       {thread === null
-        ? listed.map(message => messageRow($, e, message, joined.find(one => one.id === message.room_id)!, width, now))
+        ? feed?.messages?.slice(0, MESSAGES_SHOWN).map(message => messageRow($, e, message, now))
         : data.messages.slice(-MESSAGES_SHOWN).map(message => (
             <Text>
               <Text color={THEME[KIND_MARK[message.kind]?.color ?? 'muted']}>{KIND_MARK[message.kind]?.mark ?? '·'}</Text>
@@ -382,15 +376,8 @@ async function rooms($: EngineInterface, e: RenderInput, current: Snapshot, data
   )
 }
 
-/** A message on one line: when, where, who and its subject; opening it shows it whole, with its thread. */
-function messageRow(
-  $: EngineInterface,
-  e: RenderInput,
-  message: Message,
-  room: StatusRoom,
-  width: number,
-  now: number,
-) {
+/** A message on one line: when, who and its subject; opening it shows it whole, with its thread. */
+function messageRow($: EngineInterface, e: RenderInput, message: Message, now: number) {
   const { Box, Text, Button } = $.ui.resolve(e)
   const who = displayLine(message.author.session_handle || personName(message.author), 40)
   return (
@@ -398,28 +385,23 @@ function messageRow(
       <Box flexShrink={1}>
         <Text wrap="truncate-end">
           <Text color={THEME.muted}>{`${stamp(message.created_at, { now })} `}</Text>
-          {`#${displayLine(room.key, width).padEnd(width)} `}
           <Text color={THEME[KIND_MARK[message.kind]?.color ?? 'muted']}>{KIND_MARK[message.kind]?.mark ?? '·'}</Text>
           <Text weight="bold">{` ${who}`}</Text>
           {` · ${subjectOf(message) || '(no text)'}`}
         </Text>
       </Box>
-      <Button
-        key={`read-${message.id}`}
-        plain
-        label="open ↗"
-        onPress={() => openThread($, { ...message, room: { id: room.id, kind: room.kind, key: room.key } })}
-      />
+      <Button key={`read-${message.id}`} plain label="open ↗" onPress={() => openThread($, message)} />
     </Box>
   )
 }
 
-function threadHead($: EngineInterface, e: RenderInput, thread: ThreadView, selected: string) {
+function threadHead($: EngineInterface, e: RenderInput, thread: ThreadView) {
   const { Box, Text, Button } = $.ui.resolve(e)
+  const about = aboutText(thread)
   return (
     <Box flexDirection="row" gap={1}>
-      <Text color={THEME.muted}>{`Thread in ${roomLabel(thread.room)}`}</Text>
-      <Button key="thread-back" label={selected ? 'back to the room' : 'back to all rooms'} onPress={() => closeThread($)} />
+      <Text color={THEME.muted}>{isDirect(thread) ? 'Direct thread' : about ? `Thread about ${about}` : 'Thread'}</Text>
+      <Button key="thread-back" label="back to the scope" onPress={() => closeThread($)} />
     </Box>
   )
 }

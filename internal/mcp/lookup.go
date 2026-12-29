@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -53,25 +54,6 @@ func optionalRead(err error) (bool, error) {
 	return err == nil, err
 }
 
-// roomNames maps the ids of the rooms the caller may read to kind:key.
-func (s *server) roomNames(ctx context.Context) map[string]string {
-	var rooms []api.Room
-	names := map[string]string{}
-	if s.o.Helper.Do(ctx, http.MethodGet, "/v1/rooms?scope=all", nil, &rooms) == nil {
-		for _, r := range rooms {
-			names[r.ID] = roomName(r)
-		}
-	}
-	return names
-}
-
-func nameOr(names map[string]string, id string) string {
-	if n, ok := names[id]; ok {
-		return n
-	}
-	return id
-}
-
 // fitting marshals as many of rows as fit into maxResultBytes after prefix
 // and reports how many did.
 func fitting[T any](prefix string, rows []T) (string, int, error) {
@@ -110,10 +92,11 @@ type SearchOutput struct {
 }
 
 type searchRow struct {
-	Type    string    `json:"type"`
-	ID      string    `json:"id"`
-	Session string    `json:"session,omitempty"`
-	Room    string    `json:"room,omitempty"`
+	Type    string `json:"type"`
+	ID      string `json:"id"`
+	Session string `json:"session,omitempty"`
+	// About is what a message hit is about, or "direct".
+	About   string    `json:"about,omitempty"`
 	TurnSeq int64     `json:"turn_seq,omitempty"`
 	Chunk   string    `json:"chunk,omitempty"`
 	At      time.Time `json:"at"`
@@ -201,18 +184,12 @@ func (s *server) search(ctx context.Context, _ *mcp.CallToolRequest, in SearchIn
 		return nil, SearchOutput{}, err
 	}
 	hits := page.Hits
-	names := map[string]string{}
-	if len(hits) > 0 {
-		names = s.roomNames(ctx)
-	}
 	rows := make([]searchRow, 0, len(hits))
 	for _, h := range hits {
 		row := searchRow{Type: h.Type, ID: h.ID, Session: h.SessionID, TurnSeq: h.TurnSeq, Chunk: h.Chunk, At: h.At,
 			Author: authorName(h.Owner), Person: h.Owner.Person, State: h.SessionState, Thread: h.ThreadID, Repo: h.Repo,
-			Snippet: snippet(h.Snippet), Match: h.Match, Partial: h.Partial, More: h.MoreInSession}
-		if h.RoomID != "" {
-			row.Room = nameOr(names, h.RoomID)
-		}
+			Snippet: snippet(h.Snippet), Match: h.Match, Partial: h.Partial, More: h.MoreInSession,
+			About: about(h.About, h.Direct)}
 		rows = append(rows, row)
 	}
 	if len(rows) == 0 && (in.Person != "" || len(in.Attributes) > 0 || in.Repo != "") {
@@ -306,8 +283,9 @@ func (in *SessionInput) args() string {
 }
 
 type messageRef struct {
-	ID        string    `json:"id"`
-	Room      string    `json:"room"`
+	ID string `json:"id"`
+	// About is what the message is about, or "direct".
+	About     string    `json:"about,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	// Turn is the session's turn the message was posted in, when one of
 	// the uploaded turns covers its time.
@@ -492,7 +470,7 @@ func (in *SessionInput) openChunk() error {
 	return nil
 }
 
-// lookupMessage finds a message's room, author session and the turn it was
+// lookupMessage finds what a message is about, its author session and the turn it was
 // posted in.
 func (s *server) lookupMessage(ctx context.Context, id string) (*messageRef, string, error) {
 	var m api.Message
@@ -502,7 +480,7 @@ func (s *server) lookupMessage(ctx context.Context, id string) (*messageRef, str
 	if m.Author.SessionID == "" {
 		return nil, "", fmt.Errorf("message %s was not written by an agent session but by %s as a person: read it with barcamp_message", id, m.Author.Person)
 	}
-	ref := &messageRef{ID: m.ID, Room: nameOr(s.roomNames(ctx), m.RoomID), CreatedAt: m.CreatedAt}
+	ref := &messageRef{ID: m.ID, About: about(cmp.Or(m.About, m.Scope), m.Direct), CreatedAt: m.CreatedAt}
 	var turns []api.Turn
 	q := url.Values{"at": {m.CreatedAt.Format(time.RFC3339Nano)}, "limit": {"1"}}
 	ok, err := optionalRead(s.o.Helper.Do(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(m.Author.SessionID)+"/turns?"+q.Encode(), nil, &turns))

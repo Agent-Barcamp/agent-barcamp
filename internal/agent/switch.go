@@ -73,7 +73,7 @@ func Switch(ctx context.Context, which string, o SwitchOptions) error {
 	}
 	local := Dial(o.Paths.Socket)
 	if which == SwitchOn && o.Exe != "" {
-		// the session this was typed in joins its rooms through the helper
+		// the session this was typed in registers again through the helper
 		if l, err := EnsureRunning(ctx, o.Paths, o.Exe, 2*time.Second); err == nil {
 			local = l
 		}
@@ -88,10 +88,10 @@ func Switch(ctx context.Context, which string, o SwitchOptions) error {
 func switchMessage(which, account string) string {
 	switch which {
 	case SwitchOff:
-		return "Agent Barcamp is off on this workstation" + account + ": sessions join no rooms, get no messages and keep no memory. " +
+		return "Agent Barcamp is off on this workstation" + account + ": sessions get no messages and keep no memory. " +
 			"/barcamp on (agent-barcamp on) turns it back on."
 	case SwitchOn:
-		return "Agent Barcamp is on again on this workstation" + account + ". Sessions join their rooms; an open one joins in a moment."
+		return "Agent Barcamp is on again on this workstation" + account + ". An open session connects again in a moment."
 	case SwitchMemoryAlways:
 		return "Session memory is off for every new session on this workstation" + account + ". " +
 			"/barcamp private off resumes it for one session; /barcamp private default turns it back on."

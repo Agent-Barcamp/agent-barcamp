@@ -421,7 +421,7 @@ func (a *Agent) capture(hsid string, mode captureMode) error {
 	ms.LastCapture = now
 	a.persistMemLocked(ms)
 	a.kickMem()
-	a.noteWorkLocked(hsid, lastDir, repos)
+	a.noteWorkLocked(hsid, lastDir)
 	return nil
 }
 
@@ -454,28 +454,14 @@ func (a *Agent) segmentRepos(segments []capture.Segment, dir string) ([][]string
 	return out, workDir
 }
 
-// noteWorkLocked records where a session works now and which
-// repositories its turns touched; the next heartbeat, which it brings
-// forward, tells the server and joins their rooms.
-func (a *Agent) noteWorkLocked(hsid, workDir string, repos [][]string) {
+// noteWorkLocked records where a session works now; the next heartbeat,
+// which it brings forward, tells the server.
+func (a *Agent) noteWorkLocked(hsid, workDir string) {
 	s, ok := a.st.Sessions[hsid]
-	if !ok {
+	if !ok || workDir == "" || workDir == s.WorkDir {
 		return
 	}
-	changed := false
-	if workDir != "" && workDir != s.WorkDir {
-		s.WorkDir, changed = workDir, true
-	}
-	for _, rs := range repos {
-		for _, r := range rs {
-			if !slices.Contains(s.Touched, r) {
-				s.Touched, changed = append(s.Touched, r), true
-			}
-		}
-	}
-	if !changed {
-		return
-	}
+	s.WorkDir = workDir
 	a.persistLocked()
 	select {
 	case a.beatNow <- struct{}{}:

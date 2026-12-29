@@ -60,7 +60,6 @@ func (s *server) scopeHistory(ctx context.Context, in HistoryInput) (*mcp.CallTo
 	cut := false
 	for _, m := range h.Messages[:min(len(h.Messages), in.limit())] {
 		r := rowOf(m.Message, maxHistoryBody)
-		r.Room = roomName(api.Room{ID: m.Room.ID, Kind: m.Room.Kind, Key: m.Room.Key})
 		cut = cut || r.CutBytes != 0
 		out.Messages = append(out.Messages, r)
 	}

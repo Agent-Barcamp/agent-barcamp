@@ -6,7 +6,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Section } from '../types'
-import { enrol, flip, HELPER_DOWN, SWITCHED_OFF, join, openPane, PANE_ID, poll, refreshPane, setPrivate, statusText, waiting } from './actions'
+import { enrol, flip, HELPER_DOWN, SWITCHED_OFF, openPane, PANE_ID, poll, refreshPane, setPrivate, statusText, waiting } from './actions'
 import { drawBand } from './band'
 import { drawNotice, drawTool, drawToolGroup, drawToolResult, fetchWanted } from './notice'
 import { cleanName, plain, statusSegments } from './format'
@@ -21,7 +21,9 @@ const SECTIONS: Record<string, Section> = {
   happened: 'activity',
   fire: 'fire',
   online: 'fire',
-  rooms: 'rooms',
+  scopes: 'scopes',
+  // what the section was called before 0.18.0
+  rooms: 'scopes',
   memory: 'memory',
   search: 'search',
 }
@@ -30,19 +32,21 @@ const SECTIONS: Record<string, Section> = {
 const PANE_REFRESH_TICKS = 3
 
 const USAGE = [
-  '/barcamp [waiting|conversations|sessions|rooms|memory|search]  open the pane (at that section)',
+  '/barcamp [waiting|conversations|sessions|scopes|memory|search]  open the pane (at that section)',
   '/barcamp status                        print the status line',
   '/barcamp private on|off                stop or resume this session\'s memory',
   '/barcamp private always|default        every new session starts private, or keeps memory again',
   '/barcamp off|on                        switch Agent Barcamp off or on, here and for your account',
-  '/barcamp join repo|task <key>          join another room',
   '/barcamp enrol [<server URL>] [replace]  sign this workstation in (the configured server without a URL)',
   '/barcamp help                          this list',
   'In the band above the prompt and in the pane: ctrl+x tab, then a key (g let the agent answer, o open, x dismiss).',
 ].join('\n')
 
+const NOTHING_TO_JOIN =
+  'Nothing to join or leave: what this session works on is recorded by itself, and barcamp_post reaches others by scope, session or thread.'
+
 /** The keys of the pane, said when it opens with the keyboard. */
-const PANE_KEYS = 'Agent Barcamp pane opened. Keys: f for you, r rooms, m memory, s search; Esc returns to the prompt.'
+const PANE_KEYS = 'Agent Barcamp pane opened. Keys: f for you, r scopes, m memory, s search; Esc returns to the prompt.'
 
 export const register: Register = on => {
   // Where the terminal draws, the StatusLine hook below draws the line in
@@ -52,8 +56,8 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'barcamp',
-      description: 'Agent Barcamp: what waits for you, who is around the fire, rooms, session memory',
-      argumentHint: '[waiting|conversations|sessions|rooms|memory|search|status|private|join|enrol|off|on|help]',
+      description: 'Agent Barcamp: what waits for you, who is around the fire, scopes, session memory',
+      argumentHint: '[waiting|conversations|sessions|scopes|memory|search|status|private|enrol|off|on|help]',
       immediate: true,
     })
     if (e.isInteractive) {
@@ -107,7 +111,8 @@ export const register: Register = on => {
       return said(await setPrivate($, word === 'on'))
     }
     if (verb === 'off' || verb === 'on') return said(await flip($, [verb]))
-    if (verb === 'join') return said(await join($, rest[0] ?? '', rest.slice(1).join(' ')))
+    // commands of 0.16.0 that people may still type
+    if (verb === 'join' || verb === 'leave') return said(NOTHING_TO_JOIN)
     if (verb === 'enrol' || verb === 'enroll') {
       const replace = rest.includes('replace')
       const server = rest.find(word => word !== 'replace') ?? ''

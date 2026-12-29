@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,7 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -124,17 +124,14 @@ type Session struct {
 	// WorkDir is the working directory the transcript recorded last; the
 	// session works in its repository now. Empty until a capture saw one.
 	WorkDir string `json:"work_dir,omitempty"`
-	// Touched are the repositories the session's turns touched, in the
-	// order they were first touched; the session joins their rooms.
-	Touched []string `json:"touched,omitempty"`
 	// Attributes are the attributes last sent to the server.
-	Attributes []api.Attribute `json:"attributes,omitempty"`
-	// AutoJoin are the rooms last proposed, in configured order.
-	AutoJoin  []api.RoomRef    `json:"auto_join,omitempty"`
-	State     api.SessionState `json:"state"`
-	Private   bool             `json:"private"`
-	Rooms     []api.Room       `json:"rooms,omitempty"`
-	StartedAt time.Time        `json:"started_at"`
+	Attributes []api.Attribute  `json:"attributes,omitempty"`
+	State      api.SessionState `json:"state"`
+	Private    bool             `json:"private"`
+	// Rooms are those the server says the session is in, which the status
+	// lists for clients before 0.18.0.
+	Rooms     []api.Room `json:"rooms,omitempty"`
+	StartedAt time.Time  `json:"started_at"`
 	// LastHook is when a hook of the session last reached the helper.
 	LastHook time.Time `json:"last_hook"`
 	// WorkingOn is what the session's agent says it works on, and
@@ -226,7 +223,10 @@ type Agent struct {
 	inbox      inboxSize   // the person's inbox, for a status without a session
 	prefs      Preferences // the person's switches on the server, as read last
 	st         state
-	rooms      map[string]api.Room    // room id -> room
+	rooms      map[string]api.Room // room id -> room
+	// online counts the sessions online at the sessions' repositories and
+	// tickets, as the server last said.
+	online     map[api.StatusPlace]int
 	authors    map[string]api.Session // server session id -> session
 	lastActive time.Time
 	// ended is when sessions ended, by harness session id.
@@ -569,15 +569,15 @@ func (a *Agent) RegisterSession(ctx context.Context, req api.HelperRegisterReque
 
 func (a *Agent) registerWithServer(ctx context.Context, hsid, cwd string) (api.RegisterSessionResponse, error) {
 	c := a.serverClient()
-	repo, attrs, rooms, standing := a.describe(ctx, c, hsid, cwd)
+	repo, attrs, standing := a.describe(ctx, c, hsid, cwd)
 	a.mu.Lock()
 	s, ok := a.st.Sessions[hsid]
 	if !ok {
 		a.mu.Unlock()
 		return api.RegisterSessionResponse{}, errors.New("the session ended")
 	}
-	s.Repo, s.Attributes, s.AutoJoin = repo, attrs, rooms
-	req := api.RegisterSessionRequest{Harness: s.Harness, HarnessSessionID: hsid, Repo: repo, Attributes: attrs, AutoJoin: rooms, Scopes: &standing}
+	s.Repo, s.Attributes = repo, attrs
+	req := api.RegisterSessionRequest{Harness: s.Harness, HarnessSessionID: hsid, Repo: repo, Attributes: attrs, Scopes: &standing}
 	private := s.Private
 	a.mu.Unlock()
 	if c == nil {
@@ -604,9 +604,6 @@ func (a *Agent) registerWithServer(ctx context.Context, hsid, cwd string) (api.R
 			return registerResponseLocked(s), errNotRegistered
 		}
 		return api.RegisterSessionResponse{}, errNotRegistered
-	}
-	for _, r := range resp.Refused {
-		a.log.Printf("session %s: the server did not join %s %q: %s", hsid, r.Kind, r.Key, r.Reason)
 	}
 	if private {
 		p := true
@@ -636,8 +633,10 @@ func (a *Agent) registerWithServer(ctx context.Context, hsid, cwd string) (api.R
 	a.persistLocked()
 	a.syncMemLocked(s)
 	a.kick()
+	// who is online where it works, before the next heartbeat
+	go a.refreshPresence(context.Background(), c)
 	out := registerResponseLocked(s)
-	// for the session start: what the rooms were warned about lately
+	// for the session start: what was warned about lately
 	out.RecentWarnings, out.Preferences = resp.RecentWarnings, resp.Preferences
 	return out, nil
 }
@@ -946,14 +945,13 @@ func (a *Agent) heartbeat(ctx context.Context) {
 	type beat struct {
 		hsid, serverID, cwd, repo string
 		attrs                     []api.Attribute
-		rooms                     []api.RoomRef
 		state                     api.SessionState
 	}
 	var beats []beat
 	var dead []string
 	a.mu.Lock()
 	if a.optOutLocked().Off {
-		// switched off: the sessions leave their rooms
+		// switched off: the sessions end
 		for hsid := range a.st.Sessions {
 			dead = append(dead, hsid)
 		}
@@ -986,7 +984,7 @@ func (a *Agent) heartbeat(ctx context.Context) {
 				}
 			}
 		}
-		beats = append(beats, beat{hsid, s.ServerID, s.workDir(), s.Repo, s.Attributes, s.AutoJoin, s.State})
+		beats = append(beats, beat{hsid, s.ServerID, s.workDir(), s.Repo, s.Attributes, s.State})
 	}
 	a.mu.Unlock()
 	for _, hsid := range dead {
@@ -1003,14 +1001,14 @@ func (a *Agent) heartbeat(ctx context.Context) {
 			_, _ = a.registerWithServer(ctx, b.hsid, b.cwd)
 			continue
 		}
-		repo, attrs, rooms, standing := a.describe(ctx, c, b.hsid, b.cwd)
+		repo, attrs, standing := a.describe(ctx, c, b.hsid, b.cwd)
 		st := b.state
 		// the standing scopes each time: the server records them in the
 		// background, where a provider may fail
 		req := api.UpdateSessionRequest{State: &st, Scopes: &standing}
-		changed := repo != b.repo || !slices.Equal(attrs, b.attrs) || !slices.Equal(rooms, b.rooms)
+		changed := repo != b.repo || !slices.Equal(attrs, b.attrs)
 		if changed {
-			req.Repo, req.Attributes, req.AutoJoin = &repo, &attrs, rooms
+			req.Repo, req.Attributes = &repo, &attrs
 		}
 		rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		updated, err := c.UpdateSession(rctx, b.serverID, req)
@@ -1030,47 +1028,73 @@ func (a *Agent) heartbeat(ctx context.Context) {
 		a.mu.Lock()
 		if s, ok := a.st.Sessions[b.hsid]; ok && s.ServerID == b.serverID && (changed || s.SessionHandle != updated.SessionHandle) {
 			s.SessionHandle = updated.SessionHandle
-			s.Repo, s.Attributes, s.AutoJoin = repo, attrs, rooms
+			s.Repo, s.Attributes = repo, attrs
 			a.persistLocked()
 		}
 		a.mu.Unlock()
-		if changed {
-			a.learnRepoRooms(ctx, c, b.hsid, b.serverID, rooms)
-		}
 	}
 	a.refreshRooms(ctx, c)
+	a.refreshPresence(ctx, c)
 }
 
-// learnRepoRooms adds the repo rooms of refs that the session's room list
-// lacks, which a heartbeat proposed for the repository it moved to or its
-// turns touched: joining again answers with the room. Refusals, such as
-// the room limit, are logged.
-func (a *Agent) learnRepoRooms(ctx context.Context, c *client.Client, hsid, serverID string, refs []api.RoomRef) {
+// refreshPresence counts who is online at the sessions' repositories and
+// tickets, one request for each, whoever works there. Presence events reach
+// only members of a room, so the counts are polled. A place the server does
+// not answer for keeps its count, unless the server, one before 0.18.0, has
+// none to give.
+func (a *Agent) refreshPresence(ctx context.Context, c *client.Client) {
+	// the session that asks: its repository may read a ticket, so one with a
+	// repository, and the same one each time
 	a.mu.Lock()
-	have := map[string]bool{}
-	if s, ok := a.st.Sessions[hsid]; ok {
-		for _, r := range s.Rooms {
-			have[string(r.Kind)+" "+r.Key] = true
+	sessions := slices.SortedFunc(maps.Values(a.st.Sessions), func(x, y *Session) int {
+		return cmp.Or(cmp.Compare(y.Repo, x.Repo), cmp.Compare(x.ServerID, y.ServerID))
+	})
+	asker := map[api.StatusPlace]string{}
+	for _, s := range sessions {
+		for _, p := range s.places() {
+			if s.ServerID != "" && asker[p] == "" {
+				asker[p] = s.ServerID
+			}
 		}
 	}
 	a.mu.Unlock()
-	for _, ref := range refs {
-		if ref.Kind != api.RoomRepo || have[string(ref.Kind)+" "+ref.Key] {
-			continue
+	online := map[api.StatusPlace]int{}
+	for p, id := range asker {
+		q := url.Values{"session": {id}}
+		if p.Kind == api.ScopeTicket {
+			q.Set("ticket", p.Key)
+		} else {
+			q.Set("repo", p.Key)
 		}
+		var present []api.Presence
 		rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		room, err := c.JoinRoom(rctx, api.JoinRoomRequest{SessionID: serverID, Kind: ref.Kind, Key: ref.Key})
+		err := c.Do(rctx, http.MethodGet, "/api/v1/presence?"+q.Encode(), nil, &present, nil)
 		cancel()
-		if err != nil {
-			a.log.Printf("session %s: the server did not join repo %q: %v", hsid, ref.Key, err)
-			continue
+		switch {
+		case err == nil:
+			online[p] = len(present)
+		case client.StatusOf(err) != http.StatusNotFound:
+			a.mu.Lock()
+			online[p] = a.online[p]
+			a.mu.Unlock()
 		}
-		a.noteJoined(serverID, room)
 	}
+	a.mu.Lock()
+	a.online = online
+	a.mu.Unlock()
 }
 
-// refreshRooms updates the rooms' online counts.
+// refreshRooms updates the online counts of the sessions' rooms.
 func (a *Agent) refreshRooms(ctx context.Context, c *client.Client) {
+	a.mu.Lock()
+	any := false
+	for _, s := range a.st.Sessions {
+		any = any || len(s.Rooms) > 0
+	}
+	a.mu.Unlock()
+	if !any {
+		return
+	}
 	rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	rooms, err := c.Rooms(rctx)
@@ -1204,47 +1228,37 @@ func (a *Agent) resync(ctx context.Context, c *client.Client) {
 	a.persistLocked()
 	a.mu.Unlock()
 	a.refreshRooms(ctx, c)
+	a.refreshPresence(ctx, c)
 }
 
-// source looks up the room and the author's harness for the notice, outside
-// the lock.
+// source looks up the author's harness for the notice, outside the lock.
 func (a *Agent) source(ctx context.Context, c *client.Client, m *api.Message) Source {
-	src := Source{Person: m.Author.DisplayName}
+	src := Source{Person: m.Author.DisplayName, Direct: m.Direct}
 	if src.Person == "" {
 		src.Person = m.Author.Person
 	}
+	if about := cmp.Or(m.About, m.Scope); about != nil {
+		src.About = plain(about.Ref(""), 200)
+	}
+	if m.Author.SessionID == "" {
+		return src
+	}
 	a.mu.Lock()
-	room, haveRoom := a.rooms[m.RoomID]
 	author, haveAuthor := a.authors[m.Author.SessionID]
 	a.mu.Unlock()
 	lctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	if !haveRoom {
-		if rooms, err := c.Rooms(lctx); err == nil {
+	if !haveAuthor {
+		if s, err := c.GetSession(lctx, m.Author.SessionID); err == nil {
+			author, haveAuthor = s, true
 			a.mu.Lock()
-			for _, r := range rooms {
-				a.rooms[r.ID] = r
-			}
-			room, haveRoom = a.rooms[m.RoomID]
+			a.authors[s.ID] = s
 			a.mu.Unlock()
 		}
 	}
-	if haveRoom {
-		src.RoomKey, src.RoomKind = room.Key, room.Kind
-	}
-	if m.Author.SessionID != "" {
-		if !haveAuthor {
-			if s, err := c.GetSession(lctx, m.Author.SessionID); err == nil {
-				author, haveAuthor = s, true
-				a.mu.Lock()
-				a.authors[s.ID] = s
-				a.mu.Unlock()
-			}
-		}
-		src.Harness = "agent"
-		if haveAuthor {
-			src.Harness = author.Harness
-		}
+	src.Harness = "agent"
+	if haveAuthor {
+		src.Harness = author.Harness
 	}
 	return src
 }
@@ -1331,7 +1345,7 @@ func (a *Agent) queuedLocked(key string) bool {
 }
 
 // dropReadLocked drops the queued deliveries of messages that a session
-// read through its room's history: the server counts them as delivered.
+// read through a history: the server counts them as delivered.
 // Without a session id the read counts for every session.
 func (a *Agent) dropReadLocked(sessionID string, messageIDs []string) {
 	read := map[string]bool{}
@@ -1622,27 +1636,29 @@ func (a *Agent) status(hsid string) api.Status {
 		s.checkedAt = time.Now()
 		go a.refreshCounts(hsid, s.ServerID, s.checkedAt)
 	}
-	rooms := append([]api.Room(nil), s.Rooms...)
-	order := func(r api.Room) int { return roomOrder(s.AutoJoin, r) }
-	sort.SliceStable(rooms, func(i, j int) bool { return order(rooms[i]) < order(rooms[j]) })
-	for _, r := range rooms {
+	for _, r := range s.Rooms {
 		st.Rooms = append(st.Rooms, api.StatusRoom{ID: r.ID, Kind: r.Kind, Key: r.Key, Online: r.Online})
-		st.Online = max(st.Online, r.Online)
+	}
+	for _, p := range s.places() {
+		p.Online = a.online[p]
+		st.Places = append(st.Places, p)
+		st.Online = max(st.Online, p.Online)
 	}
 	st.Memory = a.memoryStatusLocked(s)
 	return st
 }
 
-// roomOrder places a room in the status line: the rooms proposed at
-// start in their configured order, then the others in the order they
-// were joined.
-func roomOrder(proposed []api.RoomRef, r api.Room) int {
-	for i, p := range proposed {
-		if p.Kind == r.Kind && (p.Key == r.Key || r.Kind == api.RoomGeneral) {
-			return i
-		}
+// places are the repository and the ticket the session works in, without
+// their online counts.
+func (s *Session) places() []api.StatusPlace {
+	var out []api.StatusPlace
+	if s.Repo != "" {
+		out = append(out, api.StatusPlace{Kind: api.ScopeRepo, Key: s.Repo})
 	}
-	return len(proposed)
+	if t := api.Ticket(s.Attributes); t != "" {
+		out = append(out, api.StatusPlace{Kind: api.ScopeTicket, Key: t})
+	}
+	return out
 }
 
 // Resolve finds the session of a caller by harness session id, one of its

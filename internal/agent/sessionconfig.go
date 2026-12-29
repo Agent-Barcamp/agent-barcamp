@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -34,12 +33,9 @@ const slowRefresh = 5 * time.Minute
 // sessionConfig is the effective configuration of a workstation's
 // sessions: the server's, overridden by the workstation's own.
 type sessionConfig struct {
-	attributes     []localAttribute
-	repositoryRoom bool
-	generalRoom    bool
-	rules          []api.RoomRule
-	repository     repositorySettings
-	forge          string
+	attributes []localAttribute
+	repository repositorySettings
+	forge      string
 }
 
 // defaultAttributes apply when neither the workstation nor the server
@@ -61,9 +57,8 @@ func acceptServerConfig(c api.SessionConfig) error {
 // configuration. Attributes: the server's in its order, where the
 // workstation's declaration of the same name replaces it in place, then
 // the workstation's others in its order; disabled ones are dropped. When
-// neither declares attributes, defaultAttributes apply. Room switches: the
-// workstation's, else the server's, else on. Room rules: the workstation's
-// when it sets any (even none), else the server's.
+// neither declares attributes, defaultAttributes apply. The rooms of either
+// are ignored: organizations' plugins and older servers still write them.
 func mergeConfig(local settings, server api.SessionConfig) sessionConfig {
 	c := sessionConfig{repository: local.Repository, forge: local.Forge}
 	switch {
@@ -89,47 +84,7 @@ func mergeConfig(local settings, server api.SessionConfig) sessionConfig {
 			}
 		}
 	}
-	pick := func(local, server *bool) bool {
-		switch {
-		case local != nil:
-			return *local
-		case server != nil:
-			return *server
-		}
-		return true
-	}
-	c.repositoryRoom = pick(local.Rooms.Repository, server.Rooms.Repository)
-	c.generalRoom = pick(local.Rooms.General, server.Rooms.General)
-	c.rules = server.Rooms.Rules
-	if local.Rooms.Rules != nil {
-		c.rules = local.Rooms.Rules
-	}
 	return c
-}
-
-// autoJoin proposes the rooms a session joins: the room of the repository
-// it works in, those of the room rules whose attribute has a value,
-// general, and the rooms of the other repositories its turns touched. The
-// server decides which it joins; the room limit refuses the last first.
-func (c sessionConfig) autoJoin(repo string, attrs []api.Attribute, touched []string) []api.RoomRef {
-	var out []api.RoomRef
-	if c.repositoryRoom && repo != "" {
-		out = append(out, api.RoomRef{Kind: api.RoomRepo, Key: repo})
-	}
-	for _, r := range c.rules {
-		if v := api.AttributeValue(attrs, r.Attribute); v != "" {
-			out = append(out, api.RoomRef{Kind: r.Kind, Key: v})
-		}
-	}
-	if c.generalRoom {
-		out = append(out, api.RoomRef{Kind: api.RoomGeneral})
-	}
-	for _, t := range touched {
-		if c.repositoryRoom && t != repo {
-			out = append(out, api.RoomRef{Kind: api.RoomRepo, Key: t})
-		}
-	}
-	return out
 }
 
 // sourceInput is what the sources of one session read.
@@ -553,9 +508,9 @@ func (a *Agent) serverConfig(ctx context.Context, c *client.Client) api.SessionC
 }
 
 // describe computes what the helper tells the server about a session: its
-// repository, its attributes, the rooms it proposes to join and what the
-// attributes show it works on (standingScopes), nothing for a private one.
-func (a *Agent) describe(ctx context.Context, c *client.Client, hsid, cwd string) (string, []api.Attribute, []api.RoomRef, []api.Scope) {
+// repository, its attributes and what the attributes show it works on
+// (standingScopes), nothing for a private one.
+func (a *Agent) describe(ctx context.Context, c *client.Client, hsid, cwd string) (string, []api.Attribute, []api.Scope) {
 	cfg := a.effectiveConfig(ctx, c)
 	work := resolveWork(ctx, cwd, cfg.repository)
 	in := sourceInput{Cwd: cwd, Branch: work.Branch, Workstation: hostname(), Getenv: os.Getenv}
@@ -563,10 +518,8 @@ func (a *Agent) describe(ctx context.Context, c *client.Client, hsid, cwd string
 	if a.cred != nil && a.cred.Name != "" {
 		in.Workstation = a.cred.Name
 	}
-	var touched []string
 	if s, ok := a.st.Sessions[hsid]; ok {
 		in.Private = s.Private
-		touched = slices.Clone(s.Touched)
 		if !s.Private {
 			in.Titles.Agent = s.WorkingOn
 		}
@@ -612,5 +565,5 @@ func (a *Agent) describe(ctx context.Context, c *client.Client, hsid, cwd string
 			attrs[i].Value = redacted[i]
 		}
 	}
-	return work.Repo, attrs, cfg.autoJoin(work.Repo, attrs, touched), standing
+	return work.Repo, attrs, standing
 }

@@ -109,7 +109,7 @@ func TestTools(t *testing.T) {
 	for _, tool := range tools.Tools {
 		names[tool.Name] = tool
 	}
-	for _, want := range []string{"barcamp_post", "barcamp_join", "barcamp_leave", "barcamp_rooms", "barcamp_history", "barcamp_presence", "barcamp_delete_message", "barcamp_private", "barcamp_statusline", "barcamp_search", "barcamp_session"} {
+	for _, want := range []string{"barcamp_post", "barcamp_message", "barcamp_history", "barcamp_presence", "barcamp_delete_message", "barcamp_private", "barcamp_statusline", "barcamp_search", "barcamp_session"} {
 		if names[want] == nil {
 			t.Errorf("tool %s missing", want)
 		}
@@ -119,23 +119,34 @@ func TestTools(t *testing.T) {
 		t.Errorf("statusline entrypoint meta = %s", meta)
 	}
 
-	if text, isErr := call(t, cs, "barcamp_join", map[string]any{"kind": "repo", "key": "acme/api"}); isErr || !strings.Contains(text, "Joined repo acme/api") {
-		t.Fatalf("join = %q", text)
+	for _, gone := range []string{"barcamp_join", "barcamp_leave", "barcamp_rooms"} {
+		if names[gone] != nil {
+			t.Errorf("tool %s still offered", gone)
+		}
 	}
-	if text, isErr := call(t, cs, "barcamp_post", map[string]any{"subject": "gist", "kind": "warning", "room": "repo:acme/api", "mentions": []string{reg.Session.ID}, "body": "renaming the users table"}); isErr || !strings.Contains(text, "Posted warning") {
+
+	bob := srv.AddSession("bob", api.HarnessCodex, "acme/api")
+	if text, isErr := call(t, cs, "barcamp_post", map[string]any{"subject": "gist", "kind": "warning", "session": bob.ID, "body": "renaming the users table"}); isErr || !strings.Contains(text, "Posted warning") {
 		t.Fatalf("post = %q", text)
 	}
-	text, isErr := call(t, cs, "barcamp_history", map[string]any{"room": "acme/api"})
-	if isErr || !strings.Contains(text, untrusted) || !strings.Contains(text, "renaming the users table") {
+	var posted PostOutput
+	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "barcamp_post",
+		Arguments: map[string]any{"subject": "gist", "kind": "question", "session": bob.ID, "body": "seen the users table?"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(res.StructuredContent)
+	if err := json.Unmarshal(data, &posted); err != nil || posted.MessageID == "" || posted.About != "direct" {
+		t.Fatalf("direct post = %s", data)
+	}
+	text, isErr := call(t, cs, "barcamp_history", map[string]any{"thread": posted.MessageID})
+	if isErr || !strings.Contains(text, untrusted) || !strings.Contains(text, "seen the users table?") {
 		t.Fatalf("history = %q", text)
 	}
-	if text, isErr := call(t, cs, "barcamp_presence", map[string]any{"room": "repo:acme/api"}); isErr || !strings.HasPrefix(text, "Untrusted peer content") || !strings.Contains(text, reg.Session.ID) {
+	if text, isErr := call(t, cs, "barcamp_presence", map[string]any{"repo": "acme/api"}); isErr || !strings.HasPrefix(text, "Untrusted peer content") || !strings.Contains(text, bob.ID) {
 		t.Fatalf("presence = %q", text)
 	}
-	if text, _ := call(t, cs, "barcamp_rooms", map[string]any{}); !strings.Contains(text, `"this_session_joined":true`) {
-		t.Fatalf("rooms = %q", text)
-	}
-	if text, isErr := call(t, cs, "barcamp_post", map[string]any{"subject": "gist", "kind": "shout", "room": "general", "body": "x"}); !isErr || !strings.Contains(text, "question answer warning note") {
+	if text, isErr := call(t, cs, "barcamp_post", map[string]any{"subject": "gist", "kind": "shout", "session": "s2", "body": "x"}); !isErr || !strings.Contains(text, "question answer warning note") {
 		t.Fatalf("bad kind = %q %v", text, isErr)
 	}
 	if text, isErr := call(t, cs, "barcamp_private", map[string]any{"private": true}); isErr || !strings.Contains(text, "private") {
@@ -143,9 +154,6 @@ func TestTools(t *testing.T) {
 	}
 	if s, _ := srv.Session(reg.Session.ID); !s.Private {
 		t.Fatal("private did not reach the server")
-	}
-	if text, isErr := call(t, cs, "barcamp_leave", map[string]any{"room": "repo:acme/api"}); isErr || !strings.Contains(text, "Left") {
-		t.Fatalf("leave = %q", text)
 	}
 	if text, _ := call(t, cs, "barcamp_statusline", map[string]any{}); !strings.Contains(text, "barcamp") || !strings.Contains(text, "memory ○ private") {
 		t.Fatalf("status = %q", text)
@@ -157,7 +165,7 @@ func TestTools(t *testing.T) {
 func TestPostSubject(t *testing.T) {
 	srv := fake.New(t)
 	cs := connect(t, Options{Helper: startHelper(t, srv)})
-	post := map[string]any{"kind": "note", "room": "general", "mentions": []string{"s2"}, "body": "the details"}
+	post := map[string]any{"kind": "note", "session": "s2", "body": "the details"}
 	for _, bad := range []any{nil, "  ", strings.Repeat("x", api.MaxSubject+1), "two\nlines"} {
 		if bad != nil {
 			post["subject"] = bad
@@ -201,7 +209,7 @@ func TestToolsWithoutSession(t *testing.T) {
 	srv := fake.New(t)
 	local := startHelper(t, srv)
 	cs := connect(t, Options{Helper: local, Getenv: func(string) string { return "" }, Ancestors: func() []int { return nil }})
-	text, isErr := call(t, cs, "barcamp_post", map[string]any{"subject": "gist", "kind": "note", "room": "general", "body": "x"})
+	text, isErr := call(t, cs, "barcamp_post", map[string]any{"subject": "gist", "kind": "note", "session": "s2", "body": "x"})
 	if !isErr || !strings.Contains(text, "cannot tell which session") {
 		t.Fatalf("post without session = %q %v", text, isErr)
 	}
@@ -228,7 +236,7 @@ func TestStatuslineResource(t *testing.T) {
 		t.Fatalf("contents = %+v", res.Contents)
 	}
 	text := res.Contents[0].Text
-	for _, want := range []string{`"type":"row"`, `"general"`, `memory `, `"on"`, `gpt-x · api`, `"preserveWhitespace":true`} {
+	for _, want := range []string{`"type":"row"`, `no repository`, `memory `, `"on"`, `gpt-x · api`, `"preserveWhitespace":true`} {
 		if !strings.Contains(text, want) {
 			t.Errorf("tree lacks %s: %s", want, text)
 		}
@@ -238,7 +246,7 @@ func TestStatuslineResource(t *testing.T) {
 // The tree's text is the plain line every renderer prints.
 func TestStatuslineTreeText(t *testing.T) {
 	segs := statusline.Segments(statusline.Snapshot{Reason: statusline.ReasonOK, At: time.Now(), Status: &api.Status{
-		Connected: true, Online: 4, Rooms: []api.StatusRoom{{Kind: api.RoomRepo, Key: "acme/api"}, {Kind: api.RoomGeneral, Key: "general"}},
+		Connected: true, Online: 4, Places: []api.StatusPlace{{Kind: api.ScopeRepo, Key: "acme/api"}, {Kind: api.ScopeTicket, Key: "ACME-7"}},
 		Memory: api.MemoryStatus{State: api.MemoryFailed, Queued: 2},
 	}}, time.Now(), statusline.Options{Location: time.UTC})
 	data, _ := json.Marshal(StatuslineTree(segs, "", ""))
@@ -258,7 +266,7 @@ func TestStatuslineTreeText(t *testing.T) {
 		}
 		return ""
 	}
-	if got, want := text(tree), "▲ barcamp  #acme/api #general  ●●●● 4 around the fire  memory ⚠ 2 queued"; got != want {
+	if got, want := text(tree), "▲ barcamp  acme/api ACME-7  ●●●● 4 around the fire  memory ⚠ 2 queued"; got != want {
 		t.Fatalf("tree text = %q, want %q", got, want)
 	}
 	if !strings.Contains(string(data), `"color":"red"`) {
@@ -272,7 +280,7 @@ func TestStatuslineTreeText(t *testing.T) {
 // What waits for the person shows in the question colour in Codex too.
 func TestStatuslineTreeForYou(t *testing.T) {
 	segs := statusline.Segments(statusline.Snapshot{Reason: statusline.ReasonOK, At: time.Now(), Status: &api.Status{
-		Connected: true, Online: 4, ForYou: 2, Rooms: []api.StatusRoom{{Kind: api.RoomRepo, Key: "acme/api"}},
+		Connected: true, Online: 4, ForYou: 2, Places: []api.StatusPlace{{Kind: api.ScopeRepo, Key: "acme/api"}},
 		Memory: api.MemoryStatus{State: api.MemoryOff},
 	}}, time.Now(), statusline.Options{})
 	data, _ := json.Marshal(StatuslineTree(segs, "", ""))
