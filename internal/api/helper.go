@@ -219,8 +219,6 @@ type Status struct {
 	Connected     bool   `json:"connected"`
 	Server        string `json:"server"`
 	SessionID     string `json:"session_id"`
-	// Rooms are the session's rooms, kept for clients before 0.18.0.
-	Rooms []StatusRoom `json:"rooms"`
 	// Places are the repository and the ticket the session works in, with
 	// who is online there.
 	Places []StatusPlace `json:"places,omitempty"`
@@ -252,15 +250,6 @@ type StatusPlace struct {
 	// Online counts the sessions online there; 0 while the helper does not
 	// know.
 	Online int `json:"online"`
-}
-
-// StatusRoom is one joined room in the status object, kept for clients
-// before 0.18.0.
-type StatusRoom struct {
-	ID     string   `json:"id"`
-	Kind   RoomKind `json:"kind"`
-	Key    string   `json:"key"`
-	Online int      `json:"online"`
 }
 
 // MemoryState is the session memory state in the status object.

@@ -128,10 +128,7 @@ type Session struct {
 	Attributes []api.Attribute  `json:"attributes,omitempty"`
 	State      api.SessionState `json:"state"`
 	Private    bool             `json:"private"`
-	// Rooms are those the server says the session is in, which the status
-	// lists for clients before 0.18.0.
-	Rooms     []api.Room `json:"rooms,omitempty"`
-	StartedAt time.Time  `json:"started_at"`
+	StartedAt  time.Time        `json:"started_at"`
 	// LastHook is when a hook of the session last reached the helper.
 	LastHook time.Time `json:"last_hook"`
 	// WorkingOn is what the session's agent says it works on, and
@@ -223,7 +220,6 @@ type Agent struct {
 	inbox      inboxSize   // the person's inbox, for a status without a session
 	prefs      Preferences // the person's switches on the server, as read last
 	st         state
-	rooms      map[string]api.Room // room id -> room
 	// online counts the sessions online at the sessions' repositories and
 	// tickets, as the server last said.
 	online     map[api.StatusPlace]int
@@ -303,7 +299,6 @@ func New(cfg Config) (*Agent, error) {
 		ended:      map[string]time.Time{},
 		st: state{Sessions: map[string]*Session{}, Journal: map[string]*journalEntry{},
 			Arrivals: map[string]*api.SessionDelivery{}},
-		rooms:    map[string]api.Room{},
 		authors:  map[string]api.Session{},
 		ctx:      context.Background(),
 		wake:     make(chan struct{}, 1),
@@ -367,11 +362,6 @@ func (a *Agent) loadState() {
 		it.Text = noticeOfLegacyFrame(it.Text, it.MessageID)
 	}
 	a.st = st
-	for _, s := range st.Sessions {
-		for _, r := range s.Rooms {
-			a.rooms[r.ID] = r
-		}
-	}
 }
 
 // persistLocked writes the state; the caller holds a.mu.
@@ -500,7 +490,6 @@ func registerResponseLocked(s *Session) api.RegisterSessionResponse {
 			ID: s.ServerID, SessionHandle: s.SessionHandle, SessionName: api.SessionName(s.Attributes, s.ServerID), Harness: s.Harness, HarnessSessionID: s.HarnessSessionID,
 			Repo: s.Repo, Attributes: append([]api.Attribute{}, s.Attributes...), State: s.State, Private: s.Private, StartedAt: s.StartedAt,
 		},
-		Rooms: append([]api.Room(nil), s.Rooms...),
 	}
 }
 
@@ -623,10 +612,6 @@ func (a *Agent) registerWithServer(ctx context.Context, hsid, cwd string) (api.R
 	}
 	s.ServerID = resp.Session.ID
 	s.SessionHandle = resp.Session.SessionHandle
-	s.Rooms = resp.Rooms
-	for _, r := range resp.Rooms {
-		a.rooms[r.ID] = r
-	}
 	if resp.Preferences != nil {
 		a.prefs = *resp.Preferences
 	}
@@ -636,8 +621,7 @@ func (a *Agent) registerWithServer(ctx context.Context, hsid, cwd string) (api.R
 	// who is online where it works, before the next heartbeat
 	go a.refreshPresence(context.Background(), c)
 	out := registerResponseLocked(s)
-	// for the session start: what was warned about lately
-	out.RecentWarnings, out.Preferences = resp.RecentWarnings, resp.Preferences
+	out.Preferences = resp.Preferences
 	return out, nil
 }
 
@@ -1033,15 +1017,14 @@ func (a *Agent) heartbeat(ctx context.Context) {
 		}
 		a.mu.Unlock()
 	}
-	a.refreshRooms(ctx, c)
 	a.refreshPresence(ctx, c)
 }
 
 // refreshPresence counts who is online at the sessions' repositories and
-// tickets, one request for each, whoever works there. Presence events reach
-// only members of a room, so the counts are polled. A place the server does
-// not answer for keeps its count, unless the server, one before 0.18.0, has
-// none to give.
+// tickets, one request for each, whoever works there. No presence events of
+// others reach a workstation, so the counts are polled. A place the server
+// does not answer for keeps its count, unless the server, one before 0.18.0,
+// has none to give.
 func (a *Agent) refreshPresence(ctx context.Context, c *client.Client) {
 	// the session that asks: its repository may read a ticket, so one with a
 	// repository, and the same one each time
@@ -1082,37 +1065,6 @@ func (a *Agent) refreshPresence(ctx context.Context, c *client.Client) {
 	a.mu.Lock()
 	a.online = online
 	a.mu.Unlock()
-}
-
-// refreshRooms updates the online counts of the sessions' rooms.
-func (a *Agent) refreshRooms(ctx context.Context, c *client.Client) {
-	a.mu.Lock()
-	any := false
-	for _, s := range a.st.Sessions {
-		any = any || len(s.Rooms) > 0
-	}
-	a.mu.Unlock()
-	if !any {
-		return
-	}
-	rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	rooms, err := c.Rooms(rctx)
-	if err != nil {
-		return
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for _, r := range rooms {
-		a.rooms[r.ID] = r
-	}
-	for _, s := range a.st.Sessions {
-		for i, r := range s.Rooms {
-			if fresh, ok := a.rooms[r.ID]; ok {
-				s.Rooms[i] = fresh
-			}
-		}
-	}
 }
 
 // --- events ------------------------------------------------------------------
@@ -1220,14 +1172,13 @@ func (a *Agent) recountLocked() {
 }
 
 // resync runs after the cursor expired: events were lost, so the cursor
-// restarts and room online counts are read again. Unacknowledged wake
+// restarts and online counts are read again. Unacknowledged wake
 // deliveries come again on the new stream.
 func (a *Agent) resync(ctx context.Context, c *client.Client) {
 	a.mu.Lock()
 	a.st.Cursor = 0
 	a.persistLocked()
 	a.mu.Unlock()
-	a.refreshRooms(ctx, c)
 	a.refreshPresence(ctx, c)
 }
 
@@ -1306,11 +1257,6 @@ func (a *Agent) handleEvent(ctx context.Context, c *client.Client, ev api.Event)
 		a.retractLocked(ev.MessageID)
 	case api.EventMessagesRead:
 		a.dropReadLocked(ev.SessionID, ev.MessageIDs)
-	case api.EventRoomClosed:
-		for _, s := range a.st.Sessions {
-			s.Rooms = filterRooms(s.Rooms, ev.RoomID)
-		}
-		delete(a.rooms, ev.RoomID)
 	case api.EventTurnQuarantined, api.EventTurnReleased, api.EventTurnDeleted:
 		a.turnEventLocked(ev)
 	case api.EventInboxChanged:
@@ -1323,16 +1269,6 @@ func (a *Agent) handleEvent(ctx context.Context, c *client.Client, ev api.Event)
 		go a.refreshInbox(ctx, c)
 	}
 	a.persistLocked()
-}
-
-func filterRooms(rooms []api.Room, drop string) []api.Room {
-	out := rooms[:0:0]
-	for _, r := range rooms {
-		if r.ID != drop {
-			out = append(out, r)
-		}
-	}
-	return out
 }
 
 func (a *Agent) queuedLocked(key string) bool {
@@ -1614,7 +1550,6 @@ func (a *Agent) status(hsid string) api.Status {
 	defer a.mu.Unlock()
 	st := api.Status{
 		Connected: a.connected,
-		Rooms:     []api.StatusRoom{},
 		Memory:    api.MemoryStatus{State: api.MemoryOff, QuarantinedTurns: []int64{}},
 		Enrolment: a.enrolStatusLocked(),
 		ForYou:    a.inbox.forYou,
@@ -1635,9 +1570,6 @@ func (a *Agent) status(hsid string) api.Status {
 	if st.Connected && s.ServerID != "" && time.Since(s.checkedAt) > 10*time.Second {
 		s.checkedAt = time.Now()
 		go a.refreshCounts(hsid, s.ServerID, s.checkedAt)
-	}
-	for _, r := range s.Rooms {
-		st.Rooms = append(st.Rooms, api.StatusRoom{ID: r.ID, Kind: r.Kind, Key: r.Key, Online: r.Online})
 	}
 	for _, p := range s.places() {
 		p.Online = a.online[p]
@@ -1749,27 +1681,6 @@ func (s *Session) helper(ambiguous bool) api.HelperSession {
 		Harness: s.Harness, HarnessSessionID: s.HarnessSessionID, SessionID: s.ServerID, SessionHandle: s.SessionHandle,
 		Repo: s.Repo, Attributes: append([]api.Attribute{}, s.Attributes...), State: s.State, Private: s.Private,
 		Ambiguous: ambiguous,
-	}
-}
-
-// noteJoined and noteLeft keep a session's room list current after the MCP
-// tools join or leave rooms.
-func (a *Agent) noteJoined(serverID string, room api.Room) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.rooms[room.ID] = room
-	if s := a.sessionByServerIDLocked(serverID); s != nil {
-		s.Rooms = append(filterRooms(s.Rooms, room.ID), room)
-		a.persistLocked()
-	}
-}
-
-func (a *Agent) noteLeft(serverID, roomID string) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if s := a.sessionByServerIDLocked(serverID); s != nil {
-		s.Rooms = filterRooms(s.Rooms, roomID)
-		a.persistLocked()
 	}
 }
 

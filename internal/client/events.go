@@ -24,7 +24,7 @@ type StreamOptions struct {
 	// it returns nil; an error drops the connection and resumes before it.
 	OnEvent func(api.Event) error
 	// OnResync runs after the server answered 410 cursor_expired; the stream
-	// then starts over without a cursor. The caller resyncs room histories.
+	// then starts over without a cursor. The caller reads again what it follows.
 	OnResync func()
 	// OnConnected reports connection changes: true once a stream is open,
 	// false when it dropped.

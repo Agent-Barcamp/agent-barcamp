@@ -59,7 +59,7 @@ func realServer(t *testing.T, deps ...func(*server.Deps)) *httptest.Server {
 		t.Fatal(err)
 	}
 	srv := server.New(server.Config{
-		DevAuth: true, GeneralRoom: "general", RoomLimit: 10, OperatorsGroup: "ops", AdminsGroup: "admins",
+		DevAuth: true, OperatorsGroup: "ops", AdminsGroup: "admins",
 		TaskIdleClose: 14 * 24 * time.Hour, TaskRetention: 30 * 24 * time.Hour, RepoRetention: 90 * 24 * time.Hour,
 		DirectRetention: 30 * 24 * time.Hour, TombstoneRetention: 365 * 24 * time.Hour, MaintenanceInterval: time.Hour,
 		TurnRetention: 90 * 24 * time.Hour, SummaryRetention: 365 * 24 * time.Hour, AccessLogRetention: 365 * 24 * time.Hour,
@@ -105,7 +105,7 @@ func gitIn(t *testing.T, dir string, args ...string) {
 }
 
 // End to end against the real server and PostgreSQL: enrolment, session
-// registration into the repository's room, a question from another
+// registration, a question from another
 // person's session delivered into a fake Claude Code inbox and
 // acknowledged, a resumed stream after the server dropped it, and no
 // duplicate delivery.
@@ -131,14 +131,9 @@ func TestEndToEndWithRealServer(t *testing.T) {
 	}, &reg); err != nil {
 		t.Fatal(err)
 	}
-	var kinds []string
-	for _, r := range reg.Rooms {
-		kinds = append(kinds, string(r.Kind)+" "+r.Key)
-	}
 	// without any configuration: branch and workstation, no ticket
-	if reg.Session.Repo != "acme/api" || !slices.Equal(names(reg.Session.Attributes), []string{"branch=feat/PROJ-12-login", "workstation=laptop"}) ||
-		len(kinds) != 0 {
-		t.Fatalf("registration = %+v, rooms %v", reg.Session, kinds)
+	if reg.Session.Repo != "acme/api" || !slices.Equal(names(reg.Session.Attributes), []string{"branch=feat/PROJ-12-login", "workstation=laptop"}) {
+		t.Fatalf("registration = %+v", reg.Session)
 	}
 
 	// bob's session on another workstation asks alice's session directly
@@ -249,12 +244,6 @@ func TestLookupThroughHelperWithRealServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	bobID := bobReg.Session.ID
-	var room string
-	for _, r := range bobReg.Rooms {
-		if r.Kind == api.RoomRepo {
-			room = r.ID
-		}
-	}
 	started := time.Now().UTC().Add(-time.Minute)
 	if err := bob.Do(ctx, "PUT", "/api/v1/sessions/"+bobID+"/turns/1", api.UploadTurnRequest{TurnSeq: 1, Entries: []api.TranscriptEntry{
 		{Key: "a", At: started, Role: "user", Content: "move the queue to the new broker"},
@@ -262,7 +251,8 @@ func TestLookupThroughHelperWithRealServer(t *testing.T) {
 	}}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	m, err := bob.PostMessage(ctx, api.PostMessageRequest{SessionID: bobID, RoomID: room, Kind: api.KindNote, Body: "the broker moved"}, "")
+	m, err := bob.PostMessage(ctx, api.PostMessageRequest{SessionID: bobID, Kind: api.KindNote, Body: "the broker moved",
+		Scope: &api.Scope{Kind: api.ScopeRepo, Repo: "acme/api"}}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

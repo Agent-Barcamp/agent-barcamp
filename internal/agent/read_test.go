@@ -10,23 +10,22 @@ import (
 	"github.com/Agent-Barcamp/agent-barcamp/internal/client/fake"
 )
 
-// A message a session read through the room's history (messages.read) is
+// A message a session read in a thread (messages.read) is
 // not delivered to it afterwards; other sessions still get theirs.
 func TestReadMessagesAreNotDelivered(t *testing.T) {
 	srv := fake.New(t)
 	h := startHelper(t, srv, nil)
 	transcript := filepath.Join(h.dir, "c5.jsonl")
 	inbox := newFakeInbox(t, h.dir, transcript)
-	reg := h.register(t, api.HelperRegisterRequest{Harness: api.HarnessClaudeCode, HarnessSessionID: "c5", TranscriptPath: transcript, InboxSocket: inbox.path})
-	other := h.register(t, api.HelperRegisterRequest{Harness: api.HarnessClaudeCode, HarnessSessionID: "c6", TranscriptPath: transcript, InboxSocket: inbox.path})
-	room := h.joinRoom(t, reg.Session.ID, api.RoomRepo, "acme/web")
-	h.joinRoom(t, other.Session.ID, api.RoomRepo, "acme/web")
+	repo := gitRepo(t, "git@git.example.org:acme/web.git", "main")
+	reg := h.register(t, api.HelperRegisterRequest{Harness: api.HarnessClaudeCode, HarnessSessionID: "c5", TranscriptPath: transcript, InboxSocket: inbox.path, Cwd: repo})
+	other := h.register(t, api.HelperRegisterRequest{Harness: api.HarnessClaudeCode, HarnessSessionID: "c6", TranscriptPath: transcript, InboxSocket: inbox.path, Cwd: repo})
 	bob := srv.AddSession("bob", api.HarnessClaudeCode, "")
 	eventually(t, "the event stream", func() bool { return srv.Connects() > 0 })
 
 	// warnings wait for a turn boundary of an idle session
-	w1 := srv.Post(bob.Owner, api.PostMessageRequest{RoomID: room, Kind: api.KindWarning, Body: "renaming column x"})
-	w2 := srv.Post(bob.Owner, api.PostMessageRequest{RoomID: room, Kind: api.KindWarning, Body: "renaming column y"})
+	w1 := srv.Post(bob.Owner, api.PostMessageRequest{Scope: &api.Scope{Kind: api.ScopeRepo, Repo: "acme/web"}, Kind: api.KindWarning, Body: "renaming column x"})
+	w2 := srv.Post(bob.Owner, api.PostMessageRequest{Scope: &api.Scope{Kind: api.ScopeRepo, Repo: "acme/web"}, Kind: api.KindWarning, Body: "renaming column y"})
 	queued := func(id, session string) bool {
 		h.agent.mu.Lock()
 		defer h.agent.mu.Unlock()
@@ -35,7 +34,7 @@ func TestReadMessagesAreNotDelivered(t *testing.T) {
 	eventually(t, "both queued for both sessions", func() bool {
 		return queued(w1.ID, reg.Session.ID) && queued(w2.ID, reg.Session.ID) && queued(w1.ID, other.Session.ID)
 	})
-	h.agent.handleEvent(context.Background(), nil, api.Event{Type: api.EventMessagesRead, SessionID: reg.Session.ID, RoomID: room, MessageIDs: []string{w1.ID}})
+	h.agent.handleEvent(context.Background(), nil, api.Event{Type: api.EventMessagesRead, SessionID: reg.Session.ID, MessageIDs: []string{w1.ID}})
 	if queued(w1.ID, reg.Session.ID) || !queued(w2.ID, reg.Session.ID) || !queued(w1.ID, other.Session.ID) {
 		t.Fatal("messages.read dropped the wrong deliveries")
 	}
@@ -57,11 +56,10 @@ func TestReadMessagesAreNotDelivered(t *testing.T) {
 func TestThreadAndPresenceAreForwarded(t *testing.T) {
 	srv := fake.New(t)
 	h := startHelper(t, srv, nil)
-	reg := h.register(t, api.HelperRegisterRequest{Harness: api.HarnessClaudeCode, HarnessSessionID: "c7"})
+	h.register(t, api.HelperRegisterRequest{Harness: api.HarnessClaudeCode, HarnessSessionID: "c7"})
 	bob := srv.AddSession("bob", api.HarnessClaudeCode, "acme/api")
-	room := h.joinRoom(t, reg.Session.ID, api.RoomRepo, "acme/web")
-	q := srv.Post(bob.Owner, api.PostMessageRequest{RoomID: room, Kind: api.KindQuestion, Body: "why?"})
-	srv.Post(bob.Owner, api.PostMessageRequest{RoomID: room, ThreadID: q.ID, Kind: api.KindNote, Body: "because"})
+	q := srv.Post(bob.Owner, api.PostMessageRequest{Scope: &api.Scope{Kind: api.ScopeRepo, Repo: "acme/api"}, Kind: api.KindQuestion, Body: "why?"})
+	srv.Post(bob.Owner, api.PostMessageRequest{ThreadID: q.ID, Kind: api.KindNote, Body: "because"})
 
 	var page api.MessagePage
 	if err := h.local.Do(context.Background(), "GET", "/v1/messages/"+q.ID+"/thread?limit=1&harness_session_id=c7", nil, &page); err != nil {
@@ -79,9 +77,8 @@ func TestThreadAndPresenceAreForwarded(t *testing.T) {
 	}
 }
 
-// The fake takes posts without room_id, as the server does: about a scope,
-// and as a reply in a thread.
-func TestPostsWithoutRoomAreForwarded(t *testing.T) {
+// Posts about a scope and replies in their threads are forwarded.
+func TestPostsAndRepliesAreForwarded(t *testing.T) {
 	srv := fake.New(t)
 	h := startHelper(t, srv, nil)
 	reg := h.register(t, api.HelperRegisterRequest{Harness: api.HarnessClaudeCode, HarnessSessionID: "c8"})
@@ -97,7 +94,7 @@ func TestPostsWithoutRoomAreForwarded(t *testing.T) {
 	scope := api.Scope{Kind: api.ScopePath, Repo: "acme/api", Key: "cmd"}
 	q := post(api.PostMessageRequest{Kind: api.KindQuestion, Scope: &scope})
 	a := post(api.PostMessageRequest{Kind: api.KindAnswer, ThreadID: q.ID})
-	if a.RoomID != q.RoomID || a.About == nil || *a.About != scope || a.Scope != nil || a.Direct {
+	if a.ThreadID != q.ID || a.About == nil || *a.About != scope || a.Scope != nil || a.Direct {
 		t.Fatalf("question %+v, answer %+v", q, a)
 	}
 }

@@ -203,13 +203,6 @@ func (c *Client) SessionConfig(ctx context.Context) (api.SessionConfig, error) {
 	return out, err
 }
 
-// Rooms lists the rooms the caller may read.
-func (c *Client) Rooms(ctx context.Context) ([]api.Room, error) {
-	var out []api.Room
-	err := c.Do(ctx, http.MethodGet, "/api/v1/rooms", nil, &out, nil)
-	return out, err
-}
-
 // InboxCount returns how many items wait in the caller's inbox.
 func (c *Client) InboxCount(ctx context.Context) (int, error) {
 	var out struct {
@@ -219,16 +212,13 @@ func (c *Client) InboxCount(ctx context.Context) (int, error) {
 	return out.Count, err
 }
 
-// JoinRoom joins a session to a room.
+// JoinRoom joins a session to a room. It, Messages and Presence are of
+// servers before 0.19.0 and stay only while the connector and its tests use
+// them.
 func (c *Client) JoinRoom(ctx context.Context, req api.JoinRoomRequest) (api.Room, error) {
 	var out api.Room
 	err := c.Do(ctx, http.MethodPost, "/api/v1/rooms/join", req, &out, nil)
 	return out, err
-}
-
-// LeaveRoom removes a session from a room.
-func (c *Client) LeaveRoom(ctx context.Context, roomID, sessionID string) error {
-	return c.Do(ctx, http.MethodPost, "/api/v1/rooms/"+url.PathEscape(roomID)+"/leave", api.LeaveRoomRequest{SessionID: sessionID}, nil, nil)
 }
 
 // Messages lists a room's messages, newest first; before 0 starts at the
