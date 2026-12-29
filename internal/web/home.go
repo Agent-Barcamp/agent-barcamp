@@ -86,11 +86,6 @@ type inboxView struct {
 // Link opens a question in its thread.
 func (i inboxView) Link() string { return messageLink(cmp.Or(i.ThreadID, i.ID)) }
 
-// About is what a question is about.
-func (i inboxView) About() *api.Scope {
-	return subjectOf(i.InboxItem.About, i.Room)
-}
-
 // ReviewLink opens a held turn on its session's page.
 func (i inboxView) ReviewLink() string {
 	seq := strconv.FormatInt(i.TurnSeq, 10)
@@ -107,11 +102,6 @@ type activityRow struct {
 
 // Link opens the message in its thread.
 func (a activityRow) Link() string { return messageLink(a.ID) }
-
-// About is what the message is about.
-func (a activityRow) About() *api.Scope {
-	return subjectOf(a.ActivityItem.About, a.Room)
-}
 
 // Title is the subject, else the start of the text's first line, as typed
 // where that line is only markup.

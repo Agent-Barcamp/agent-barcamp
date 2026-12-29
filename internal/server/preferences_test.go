@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
@@ -22,7 +23,6 @@ func TestPreferences(t *testing.T) {
 		t.Fatalf("default preferences %+v", p)
 	}
 	before := alice.registerWorkingOn("a0", "acme/api", "before")
-	room := roomOf(t, before, api.RoomRepo)
 	if before.Preferences == nil || before.Preferences.Chat != api.PreferenceOn {
 		t.Fatalf("registration preferences %+v", before.Preferences)
 	}
@@ -43,40 +43,38 @@ func TestPreferences(t *testing.T) {
 		t.Fatalf("stored turns %+v", turns)
 	}
 
-	// chat off: open sessions leave their rooms, new ones join none
+	// chat off: nothing reaches the sessions, open or new
 	alice.must(http.StatusOK, "PUT", "/api/v1/me/preferences", api.Preferences{Chat: api.PreferenceOff}, &p)
 	if p != (api.Preferences{Memory: api.PreferenceOff, Chat: api.PreferenceOff}) {
 		t.Fatalf("after chat off %+v", p)
 	}
 	res := alice.registerWorkingOn("a1", "acme/api", "quiet")
-	if len(res.Rooms) != 0 || len(res.Refused) != 1 || res.Refused[0].Code != "chat_off" ||
-		res.Preferences == nil || res.Preferences.Chat != api.PreferenceOff {
+	if res.Preferences == nil || res.Preferences.Chat != api.PreferenceOff {
 		t.Fatalf("registration with chat off %+v", res)
 	}
+	settle(r)
 	var ps []api.Presence
-	bob.must(http.StatusOK, "GET", "/api/v1/rooms/"+room.ID+"/presence", nil, &ps)
+	bob.must(http.StatusOK, "GET", "/api/v1/presence?repo=acme/api", nil, &ps)
 	if len(ps) != 0 {
 		t.Fatalf("presence of a chat-off person %+v", ps)
-	}
-	if code := alice.do("POST", "/api/v1/rooms/join", api.JoinRoomRequest{SessionID: res.Session.ID, Kind: api.RoomRepo,
-		Key: "acme/api"}, &e); code != http.StatusConflict || e.Code != "chat_off" {
-		t.Fatalf("join with chat off: %d %+v", code, e)
 	}
 	b := bob.registerWorkingOn("b1", "acme/api", "x").Session.ID
 	if code := bob.do("POST", "/api/v1/messages", api.PostMessageRequest{SessionID: b, ToSessionID: res.Session.ID,
 		Kind: api.KindQuestion, Body: "there?"}, &e); code != http.StatusConflict || e.Code != "chat_off" {
 		t.Fatalf("message to a chat-off session: %d %+v", code, e)
 	}
-	m := bob.post(api.PostMessageRequest{SessionID: b, RoomID: room.ID, Kind: api.KindWarning, Body: "fyi",
-		Mentions: []string{res.Session.ID, before.Session.ID}})
+	m := bob.post(api.PostMessageRequest{SessionID: b, Scope: new(repoScope("acme/api")), Kind: api.KindWarning, Body: "fyi"})
 	if got := deliveriesOf(t, r, m.ID); len(got) != 0 {
 		t.Fatalf("deliveries to a chat-off person %+v", got)
 	}
 
-	// back on: the next registration joins again
+	// back on: the next registration is reached again
 	alice.must(http.StatusOK, "PUT", "/api/v1/me/preferences", api.Preferences{Memory: api.PreferenceOn, Chat: api.PreferenceOn}, &p)
-	if res := alice.registerWorkingOn("a2", "acme/api", "back"); len(res.Rooms) != 1 {
-		t.Fatalf("registration after chat on %+v", res)
+	again := alice.registerWorkingOn("a2", "acme/api", "back").Session.ID
+	settle(r)
+	m = bob.post(api.PostMessageRequest{SessionID: b, Scope: new(repoScope("acme/api")), Kind: api.KindWarning, Body: "once more"})
+	if got := deliveriesOf(t, r, m.ID); !slices.Contains(got, api.Delivery{SessionID: again, Urgency: api.UrgencyBoundary}) {
+		t.Fatalf("after chat on: %+v", got)
 	}
 	alice.must(http.StatusNoContent, "PUT", turnPath(before.Session.ID, 1), turnBody(1, te("x", "hello")), nil)
 	alice.must(http.StatusBadRequest, "PUT", "/api/v1/me/preferences", api.Preferences{Chat: "maybe"}, nil)

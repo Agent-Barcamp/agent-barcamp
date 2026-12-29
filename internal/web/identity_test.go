@@ -32,7 +32,7 @@ func TestHeader(t *testing.T) {
 // Every message kind carries its glyph in a square and its name in a pill.
 func TestMessageBadges(t *testing.T) {
 	a := newApp(t, options{})
-	_, room := a.repoRoom("dev:alice:acme-devs", "a1", "acme/api")
+	_, here := a.inRepo("dev:alice:acme-devs", "a1", "acme/api")
 	alice := a.login("alice", "acme-devs")
 
 	glyphs := map[api.MessageKind]string{api.KindQuestion: "?", api.KindAnswer: "=", api.KindWarning: "!", api.KindNote: "·"}
@@ -40,7 +40,12 @@ func TestMessageBadges(t *testing.T) {
 	labels := map[api.MessageKind]string{api.KindQuestion: "Ask", api.KindAnswer: "Answer", api.KindWarning: "Warning", api.KindNote: "Note"}
 	posted := map[api.MessageKind]string{}
 	for kind := range glyphs {
-		posted[kind] = a.postAs(aliceDev, api.PostMessageRequest{Kind: kind, RoomID: room.ID, Body: "a " + string(kind)}).ID
+		req := api.PostMessageRequest{Kind: kind, Scope: &here, Body: "a " + string(kind)}
+		if kind == api.KindAnswer {
+			q := a.postAs(aliceDev, api.PostMessageRequest{Kind: api.KindQuestion, Scope: &here, Body: "what?"})
+			req.Scope, req.ThreadID = nil, q.ID
+		}
+		posted[kind] = a.postAs(aliceDev, req).ID
 	}
 	for kind, glyph := range glyphs {
 		_, body, _ := alice.get("/messages/" + posted[kind])
@@ -55,7 +60,7 @@ func TestMessageBadges(t *testing.T) {
 // part.
 func TestAroundTheFire(t *testing.T) {
 	a := newApp(t, options{})
-	sess, _ := a.repoRoom("dev:alice:acme-devs", "a1", "acme/api")
+	sess, _ := a.inRepo("dev:alice:acme-devs", "a1", "acme/api")
 	alice := a.login("alice", "acme-devs")
 	_, body, _ := alice.get("/responsibilities?scope=repo:acme/api")
 	_, frag, _ := alice.get("/presence?repo=acme/api", "HX-Request", "true")
@@ -67,9 +72,8 @@ func TestAroundTheFire(t *testing.T) {
 		}
 	}
 	// a ticket has its own
-	if s := a.apiAs(aliceDev, "POST", "/api/v1/rooms/join", api.JoinRoomRequest{SessionID: sess.ID, Kind: api.RoomTask, Key: "ABC-1"}, nil); s != http.StatusOK {
-		t.Fatalf("join: %d", s)
-	}
+	a.postAs(aliceDev, api.PostMessageRequest{SessionID: sess.ID, Kind: api.KindNote, Body: "on it",
+		Scope: &api.Scope{Kind: api.ScopeTicket, Key: "ABC-1"}})
 	a.declare(aliceDev, sess.ID, api.WorkingOn, "ticket:ABC-1")
 	_, body, _ = alice.get("/responsibilities?scope=ticket:ABC-1")
 	if !strings.Contains(body, `hx-get="/presence?ticket=ABC-1"`) || !strings.Contains(body, `href="/sessions/`+sess.ID+`"`) {
@@ -155,8 +159,8 @@ func TestStyleSheetPalette(t *testing.T) {
 // their own.
 func TestMessageShowsTheTicket(t *testing.T) {
 	a := newApp(t, options{})
-	sess, room := a.repoRoom("dev:alice:acme-devs", "a1", "acme/api")
-	m := a.postAs(aliceDev, api.PostMessageRequest{SessionID: sess.ID, Kind: api.KindNote, RoomID: room.ID, Body: "hi"})
+	sess, here := a.inRepo("dev:alice:acme-devs", "a1", "acme/api")
+	m := a.postAs(aliceDev, api.PostMessageRequest{SessionID: sess.ID, Kind: api.KindNote, Scope: &here, Body: "hi"})
 	alice := a.login("alice", "acme-devs")
 	_, body, _ := alice.get("/messages/" + m.ID)
 	want := regexp.MustCompile(`>` + sess.SessionHandle + `</a> · <span class="author">[^<]+</span> · ABC-1 · `)

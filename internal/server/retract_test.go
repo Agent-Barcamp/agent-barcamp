@@ -81,10 +81,6 @@ func TestRetractionRedactsTranscripts(t *testing.T) {
 	sa := alice.register("ha", "acme/api", "")
 	sb := bob.register("hb", "acme/api", "").Session
 	other := bob.register("hb2", "acme/api", "").Session
-	room := sa.Rooms[0]
-	if room.Kind != api.RoomRepo {
-		room = sa.Rooms[1]
-	}
 	const body = "rotate the deploy key before Friday, it leaked in the CI logs"
 
 	// Uploaded before the delivery: stays as it is.
@@ -92,7 +88,7 @@ func TestRetractionRedactsTranscripts(t *testing.T) {
 	// Never delivered to this session: stays as it is.
 	bob.must(http.StatusNoContent, "PUT", turnPath(other.ID, 1), turnBody(1, te("a", "heard: "+body)), nil)
 
-	msg := alice.post(api.PostMessageRequest{SessionID: sa.Session.ID, RoomID: room.ID, Kind: api.KindQuestion,
+	msg := alice.post(api.PostMessageRequest{SessionID: sa.Session.ID, Scope: new(repoScope("acme/api")), Kind: api.KindQuestion,
 		Body: body, Mentions: []string{sb.ID}})
 	frame := legacyFrame(msg)
 	bob.must(http.StatusNoContent, "PUT", turnPath(sb.ID, 2), turnBody(2,
@@ -112,10 +108,10 @@ func TestRetractionRedactsTranscripts(t *testing.T) {
 
 	// Until the job ran, the message is gone for everyone, and the job
 	// holds no content.
-	var msgs []api.Message
-	bob.must(http.StatusOK, "GET", "/api/v1/rooms/"+room.ID+"/messages", nil, fresh(&msgs))
-	if len(msgs) != 0 {
-		t.Fatalf("messages %+v", msgs)
+	var feed api.Activity
+	bob.must(http.StatusOK, "GET", "/api/v1/me/activity?type=message", nil, &feed)
+	if len(feed.Items) != 0 {
+		t.Fatalf("messages %+v", feed.Items)
 	}
 	alice.must(http.StatusNotFound, "DELETE", "/api/v1/messages/"+msg.ID, nil, nil)
 	var hits []api.SearchHit
@@ -292,8 +288,7 @@ func TestRetractionWithoutDeliveries(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
 	ctx := context.Background()
 	alice := r.client(t, "dev:alice:acme-devs")
-	sa := alice.register("ha", "acme/api", "")
-	msg := alice.fixturePost(api.PostMessageRequest{RoomID: sa.Rooms[0].ID, Kind: api.KindNote, Body: "nobody gets this note"})
+	msg := alice.fixturePost(api.PostMessageRequest{Scope: new(repoScope("acme/api")), Kind: api.KindNote, Body: "nobody gets this note"})
 	alice.must(http.StatusNoContent, "DELETE", "/api/v1/messages/"+msg.ID, nil, nil)
 	var n int
 	if err := r.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM messages) + (SELECT count(*) FROM retractions)`).Scan(&n); err != nil {

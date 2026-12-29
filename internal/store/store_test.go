@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -115,7 +116,7 @@ func TestWorkstations(t *testing.T) {
 	}
 }
 
-func TestSessionsAndRooms(t *testing.T) {
+func TestSessionsAndAudiences(t *testing.T) {
 	s, pub := newStore(t)
 	ctx := context.Background()
 	w := mustWorkstation(t, s, "alice", "laptop")
@@ -146,50 +147,41 @@ func TestSessionsAndRooms(t *testing.T) {
 		t.Fatal("EnsureRoom created twice")
 	}
 	task, _ := s.EnsureRoom(ctx, api.RoomTask, "PROJ-1", "")
-	r3, _ := s.EnsureRoom(ctx, api.RoomRepo, "acme/three", "")
-
-	sess, _ = s.GetSession(ctx, sess.ID)
-	if err := s.Join(ctx, r1, sess, 2); err != nil {
+	if err := s.LinkRepo(ctx, task.ID, "acme/web"); err != nil {
 		t.Fatal(err)
-	}
-	if err := s.Join(ctx, r1, sess, 2); err != nil {
-		t.Fatalf("joining twice: %v", err)
-	}
-	if err := s.Join(ctx, task, sess, 2); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Join(ctx, r3, sess, 2); !errors.Is(err, ErrRoomLimit) {
-		t.Fatalf("want ErrRoomLimit, got %v", err)
-	}
-	gen, _ := s.EnsureRoom(ctx, api.RoomGeneral, "general", "")
-	if err := s.Join(ctx, gen, sess, 2); err != nil {
-		t.Fatalf("general does not count against the limit: %v", err)
 	}
 	repos, _ := s.RoomRepos(ctx, task.ID)
 	if !slices.Equal(repos, []string{"acme/web"}) {
 		t.Fatalf("task repos %v", repos)
 	}
-	rooms, _ := s.SessionRooms(ctx, sess.ID)
-	if len(rooms) != 3 {
-		t.Fatalf("session rooms %+v", rooms)
-	}
-	counts, err := s.OnlineCounts(ctx, []string{r1.ID, r3.ID}, time.Now().Add(-time.Minute))
-	if err != nil || counts[r1.ID] != 1 || counts[r3.ID] != 0 {
-		t.Fatalf("online %v %v", counts, err)
-	}
-	if err := s.Leave(ctx, r1.ID, sess.ID); err != nil {
+	direct, err := s.EnsureDirectRoom(ctx, "person:bob|session:"+sess.ID, "bob", sess.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Leave(ctx, r1.ID, sess.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("leave twice: %v", err)
+	if m, _ := roomMembers(ctx, s.pool, direct.ID, time.Time{}); len(m) != 1 || m[0].ID != sess.ID {
+		t.Fatalf("members of the direct conversation: %+v", m)
 	}
 	ended, err := s.EndSession(ctx, sess.ID)
 	if err != nil || ended.State != api.StateEnded || ended.EndedAt == nil {
 		t.Fatalf("end %+v %v", ended, err)
 	}
-	if m, _ := s.Members(ctx, task.ID, time.Time{}); len(m) != 0 {
+	if m, _ := roomMembers(ctx, s.pool, direct.ID, time.Time{}); len(m) != 0 {
 		t.Fatalf("ended session still a member: %+v", m)
 	}
+}
+
+// converse puts the sessions into a direct conversation.
+func converse(t *testing.T, s *Store, sessions ...Session) Room {
+	t.Helper()
+	var ids []string
+	for _, x := range sessions {
+		ids = append(ids, x.ID)
+	}
+	room, err := s.EnsureDirectRoom(context.Background(), strings.Join(ids, "|"), "", ids...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return room
 }
 
 func everyoneWakes(_ Room, members []Session, msg Message) []api.Delivery {
@@ -209,12 +201,7 @@ func TestMessagesEventsAndDeletion(t *testing.T) {
 	wb := mustWorkstation(t, s, "bob", "b")
 	sa := mustSession(t, s, wa, "ha", "acme/api")
 	sb := mustSession(t, s, wb, "hb", "acme/api")
-	room, _ := s.EnsureRoom(ctx, api.RoomRepo, "acme/api", "")
-	for _, sess := range []Session{sa, sb} {
-		if err := s.Join(ctx, room, sess, 10); err != nil {
-			t.Fatal(err)
-		}
-	}
+	room := converse(t, s, sa, sb)
 	start, _ := s.MaxEventSeq(ctx)
 
 	post := func(body, key string) (Message, bool) {
@@ -274,15 +261,6 @@ func TestMessagesEventsAndDeletion(t *testing.T) {
 		t.Fatalf("unacked after ack %+v", wakes)
 	}
 
-	page, _ := s.ListMessages(ctx, room.ID, 0, 0, 1)
-	if len(page) != 1 || page[0].ID != m2.ID {
-		t.Fatalf("page 1 %+v", page)
-	}
-	page, _ = s.ListMessages(ctx, room.ID, page[0].Seq, 0, 10)
-	if len(page) != 1 || page[0].ID != m1.ID {
-		t.Fatalf("page 2 %+v", page)
-	}
-
 	if err := s.DeleteMessage(ctx, m1.ID, "alice"); err != nil {
 		t.Fatal(err)
 	}
@@ -339,7 +317,7 @@ func TestCursorExpiryAndPrune(t *testing.T) {
 }
 
 func TestPartitionsRetentionAndClose(t *testing.T) {
-	s, pub := newStore(t)
+	s, _ := newStore(t)
 	ctx := context.Background()
 	old := time.Now().AddDate(0, -3, 0)
 	if err := s.EnsurePartitions(ctx, old, 0); err != nil {
@@ -374,16 +352,12 @@ func TestPartitionsRetentionAndClose(t *testing.T) {
 		t.Fatalf("dropped %v, %v", dropped, err)
 	}
 
-	before := len(pub.seqs)
 	closed, err := s.CloseRoom(ctx, task.ID, -time.Second)
 	if err != nil || !closed {
 		t.Fatalf("close %v %v", closed, err)
 	}
 	if closed, _ := s.CloseRoom(ctx, task.ID, time.Hour); closed {
 		t.Fatal("closed twice")
-	}
-	if len(pub.seqs) != before+1 {
-		t.Fatal("no room.closed event")
 	}
 	if _, _, err := s.PostMessage(ctx, NewMessage{RoomID: task.ID, Author: api.Principal{Person: "alice"},
 		Kind: api.KindNote, Body: "late", ExpiresAt: time.Now()}, none); !errors.Is(err, ErrRoomClosed) {

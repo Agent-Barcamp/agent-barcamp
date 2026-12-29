@@ -37,10 +37,8 @@ type Server struct {
 	credentials   map[string]string // credential -> workstation id
 	sessions      map[string]*api.Session
 	sessionWS     map[string]string // session id -> workstation id
-	rooms         map[string]*api.Room
-	roomKeys      map[string]string          // kind/key -> room id
-	members       map[string]map[string]bool // room id -> session ids
 	messages      map[string]*api.Message
+	between       map[string][]string // direct message id -> the two sessions
 	events        []api.Event
 	seq           int64
 	replayFloor   int64
@@ -189,10 +187,8 @@ func New(t testing.TB) *Server {
 		credentials:  map[string]string{},
 		sessions:     map[string]*api.Session{},
 		sessionWS:    map[string]string{},
-		rooms:        map[string]*api.Room{},
-		roomKeys:     map[string]string{},
-		members:      map[string]map[string]bool{},
 		messages:     map[string]*api.Message{},
+		between:      map[string][]string{},
 		idempotency:  map[string]api.Message{},
 		acked:        map[string]bool{},
 		updates:      map[string]int{},
@@ -268,7 +264,7 @@ func (s *Server) AddSession(person string, harness api.Harness, repo string) api
 	defer s.mu.Unlock()
 	wsID, _ := s.enrolLocked(person, "other-"+person)
 	sess, _ := s.registerLocked(wsID, api.RegisterSessionRequest{Harness: harness, HarnessSessionID: s.id("hs"), Repo: repo,
-		Attributes: []api.Attribute{}, AutoJoin: []api.RoomRef{{Kind: api.RoomRepo, Key: repo}, {Kind: api.RoomGeneral}}})
+		Attributes: []api.Attribute{}})
 	return sess.Session
 }
 
@@ -351,32 +347,6 @@ func (s *Server) LastEventIDs() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.lastEventIDs)
-}
-
-// SessionRooms returns the rooms a session joined, as kind and key.
-func (s *Server) SessionRooms(sessionID string) []api.RoomRef {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var out []api.RoomRef
-	for roomID, m := range s.members {
-		if _, ok := m[sessionID]; ok {
-			room := s.rooms[roomID]
-			out = append(out, api.RoomRef{Kind: room.Kind, Key: room.Key})
-		}
-	}
-	return out
-}
-
-// Members returns the session ids joined to a room.
-func (s *Server) Members(roomID string) []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var out []string
-	for id := range s.members[roomID] {
-		out = append(out, id)
-	}
-	sort.Strings(out)
-	return out
 }
 
 // --- HTTP --------------------------------------------------------------------
@@ -528,7 +498,6 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, c caller) {
 			if req.Repo != nil {
 				sess.Repo = *req.Repo
 			}
-			s.joinAllLocked(sess.ID, req.AutoJoin)
 		}
 		writeJSON(w, 200, sess)
 	case len(parts) == 3 && parts[0] == "sessions" && parts[2] == "end" && r.Method == "POST":
@@ -539,63 +508,18 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 		now := time.Now()
 		sess.State, sess.EndedAt = api.StateEnded, &now
-		for _, m := range s.members {
-			delete(m, sess.ID)
-		}
 		writeJSON(w, 200, sess)
-	case r.Method == "GET" && path == "/rooms":
-		out := []api.Room{}
-		for _, room := range s.rooms {
-			out = append(out, s.roomLocked(room.ID))
-		}
-		sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-		writeJSON(w, 200, out)
-	case r.Method == "POST" && path == "/rooms/join":
-		var req api.JoinRoomRequest
-		if decode(r, &req) != nil || req.Key == "" {
-			writeError(w, 400, "bad_request", "kind and key required")
-			return
-		}
-		if _, ok := s.sessions[req.SessionID]; !ok {
-			writeError(w, 404, "not_found", "no such session")
-			return
-		}
-		if strings.HasPrefix(req.Key, "forbidden") {
-			writeError(w, 403, "forbidden", "no read access")
-			return
-		}
-		id := s.joinLocked(req.SessionID, req.Kind, req.Key)
-		writeJSON(w, 200, s.roomLocked(id))
-	case len(parts) == 3 && parts[0] == "rooms" && parts[2] == "leave" && r.Method == "POST":
-		var req api.LeaveRoomRequest
-		_ = decode(r, &req)
-		delete(s.members[parts[1]], req.SessionID)
-		w.WriteHeader(204)
-	case len(parts) == 3 && parts[0] == "rooms" && parts[2] == "messages" && r.Method == "GET":
-		q := r.URL.Query()
-		thread := q.Get("thread")
-		page := s.pageLocked(q, func(m *api.Message) bool {
-			return m.RoomID == parts[1] && (thread == "" || m.ID == thread || m.ThreadID == thread)
-		})
-		if q.Get("format") == "page" {
-			writeJSON(w, 200, page)
-			return
-		}
-		writeJSON(w, 200, page.Messages)
 	case len(parts) == 2 && parts[0] == "messages" && r.Method == "GET":
 		m, ok := s.messages[parts[1]]
 		if !ok {
 			writeError(w, 404, "not_found", "no such message")
 			return
 		}
-		room := s.rooms[m.RoomID]
-		out := api.MessageLookup{Message: *m, Room: &api.RoomLink{ID: room.ID, Kind: room.Kind, Key: room.Key}}
-		if room.Kind == api.RoomDirect {
-			for _, id := range strings.Split(room.Key, "|") {
-				if sess, ok := s.sessions[id]; ok {
-					out.Between = append(out.Between, api.Principal{Person: sess.Owner.Person, DisplayName: sess.Owner.DisplayName,
-						SessionID: sess.ID, SessionHandle: sess.SessionHandle, SessionName: sess.SessionName})
-				}
+		out := api.MessageLookup{Message: *m}
+		for _, id := range s.between[m.ID] {
+			if sess, ok := s.sessions[id]; ok {
+				out.Between = append(out.Between, api.Principal{Person: sess.Owner.Person, DisplayName: sess.Owner.DisplayName,
+					SessionID: sess.ID, SessionHandle: sess.SessionHandle, SessionName: sess.SessionName})
 			}
 		}
 		if root, ok := s.messages[m.ThreadID]; ok {
@@ -603,12 +527,6 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 		if until, ok := s.stoppedUntil[r.URL.Query().Get("session")]; ok {
 			out.StoppedUntil = &until
-		}
-		writeJSON(w, 200, out)
-	case len(parts) == 3 && parts[0] == "rooms" && parts[2] == "presence" && r.Method == "GET":
-		out := []api.Presence{}
-		for id := range s.members[parts[1]] {
-			out = append(out, api.Presence{Session: *s.sessions[id], LastSeen: time.Now()})
 		}
 		writeJSON(w, 200, out)
 	case len(parts) == 3 && parts[0] == "messages" && parts[2] == "thread" && r.Method == "GET":
@@ -621,8 +539,7 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, c caller) {
 			writeError(w, 400, "bad_request", "body required")
 			return
 		}
-		if req.RoomID != "" && req.ToSessionID != "" ||
-			req.RoomID == "" && (req.Scope != nil) == (req.ToSessionID != "" || req.ThreadID != "") {
+		if (req.Scope != nil) == (req.ToSessionID != "" || req.ThreadID != "") {
 			writeError(w, 400, "bad_request", "set exactly one of scope, to_session_id and thread_id, or thread_id with to_session_id")
 			return
 		}
@@ -634,7 +551,7 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, c caller) {
 			writeError(w, 403, "forbidden", "no read access")
 			return
 		}
-		if req.RoomID == "" && req.ToSessionID == "" {
+		if req.ToSessionID == "" {
 			for _, mention := range req.Mentions {
 				if _, ok := s.sessions[mention]; !ok {
 					writeError(w, 404, "not_found", "no session "+mention)
@@ -797,7 +714,7 @@ func (s *Server) registerLocked(wsID string, req api.RegisterSessionRequest) (ap
 	for id, sess := range s.sessions {
 		if s.sessionWS[id] == wsID && sess.Harness == req.Harness && sess.HarnessSessionID == req.HarnessSessionID {
 			sess.Repo, sess.Attributes, sess.State, sess.EndedAt = req.Repo, req.Attributes, api.StateIdle, nil
-			return api.RegisterSessionResponse{Session: *sess, Rooms: s.joinAllLocked(sess.ID, req.AutoJoin)}, nil
+			return api.RegisterSessionResponse{Session: *sess}, nil
 		}
 	}
 	sess := &api.Session{
@@ -813,80 +730,26 @@ func (s *Server) registerLocked(wsID string, req api.RegisterSessionRequest) (ap
 	sess.Owner.SessionID = sess.ID
 	s.sessions[sess.ID] = sess
 	s.sessionWS[sess.ID] = wsID
-	return api.RegisterSessionResponse{Session: *sess, Rooms: s.joinAllLocked(sess.ID, req.AutoJoin)}, nil
+	return api.RegisterSessionResponse{Session: *sess}, nil
 }
 
-// joinAllLocked joins the proposed rooms with a key, and general.
-func (s *Server) joinAllLocked(sessionID string, refs []api.RoomRef) []api.Room {
-	var rooms []api.Room
-	for _, ref := range refs {
-		key := ref.Key
-		if ref.Kind == api.RoomGeneral && key == "" {
-			key = "general"
-		}
-		if key != "" {
-			rooms = append(rooms, s.roomLocked(s.joinLocked(sessionID, ref.Kind, key)))
-		}
-	}
-	return rooms
-}
-
-// audienceLocked is the room of a post about a scope: the ticket's, or the
-// repository's, which for an alert or incident is the author's.
-func (s *Server) audienceLocked(author string, sc api.Scope) string {
+// worksOn reports whether the session works in the place a scope is about:
+// its ticket, or its repository.
+func worksOn(sess *api.Session, sc *api.Scope) bool {
 	switch {
+	case sc == nil:
+		return false
 	case sc.Kind == api.ScopeTicket:
-		return s.ensureRoomLocked(api.RoomTask, sc.Key)
-	case sc.Kind.InRepo():
-		return s.ensureRoomLocked(api.RoomRepo, sc.Repo)
+		return api.AttributeValue(sess.Attributes, "ticket") == sc.Key
 	}
-	if sess, ok := s.sessions[author]; ok {
-		return s.ensureRoomLocked(api.RoomRepo, sess.Repo)
-	}
-	return ""
-}
-
-func (s *Server) joinLocked(sessionID string, kind api.RoomKind, key string) string {
-	id := s.ensureRoomLocked(kind, key)
-	s.members[id][sessionID] = true
-	return id
-}
-
-func (s *Server) ensureRoomLocked(kind api.RoomKind, key string) string {
-	id, ok := s.roomKeys[string(kind)+"/"+key]
-	if !ok {
-		id = s.id("room")
-		s.rooms[id] = &api.Room{ID: id, Kind: kind, Key: key}
-		s.roomKeys[string(kind)+"/"+key] = id
-		s.members[id] = map[string]bool{}
-	}
-	return id
-}
-
-func (s *Server) roomLocked(id string) api.Room {
-	room := *s.rooms[id]
-	room.Online = len(s.members[id])
-	return room
+	return sc.Repo != "" && sess.Repo == sc.Repo
 }
 
 func (s *Server) postLocked(author api.Principal, req api.PostMessageRequest) (api.Message, error) {
-	roomID := req.RoomID
-	if req.ToSessionID != "" {
-		if _, ok := s.sessions[req.ToSessionID]; !ok {
-			return api.Message{}, fmt.Errorf("no such session %s", req.ToSessionID)
-		}
-		pair := []string{author.SessionID, req.ToSessionID}
-		sort.Strings(pair)
-		roomID = s.joinLocked(req.ToSessionID, api.RoomDirect, strings.Join(pair, "|"))
-		if author.SessionID != "" {
-			s.members[roomID][author.SessionID] = true
-		}
-	} else if parent, ok := s.messages[req.ThreadID]; roomID == "" && ok {
-		roomID = parent.RoomID
-	} else if roomID == "" && req.Scope != nil {
-		roomID = s.audienceLocked(author.SessionID, *req.Scope)
+	if _, ok := s.sessions[req.ToSessionID]; !ok && req.ToSessionID != "" {
+		return api.Message{}, fmt.Errorf("no such session %s", req.ToSessionID)
 	}
-	if _, ok := s.rooms[roomID]; !ok {
+	if _, ok := s.messages[req.ThreadID]; !ok && req.ThreadID != "" {
 		return api.Message{}, fmt.Errorf("no such message %s", req.ThreadID)
 	}
 	// threads do not nest: a reply to a reply joins the root's thread, and
@@ -904,23 +767,30 @@ func (s *Server) postLocked(author api.Principal, req api.PostMessageRequest) (a
 	if root, ok := s.messages[req.ThreadID]; ok && about == nil {
 		about = root.About
 	}
+	between := s.between[req.ThreadID]
+	if req.ToSessionID != "" {
+		between = []string{author.SessionID, req.ToSessionID}
+		sort.Strings(between)
+	}
 	s.seq++
 	now := time.Now().UTC()
 	m := api.Message{
-		Scope: req.Scope, About: about, Direct: s.rooms[roomID].Kind == api.RoomDirect,
-		ID: s.id("msg"), Seq: s.seq, RoomID: roomID, Author: author, Kind: req.Kind,
+		Scope: req.Scope, About: about, Direct: between != nil,
+		ID: s.id("msg"), Seq: s.seq, Author: author, Kind: req.Kind,
 		Body: req.Body, ThreadID: req.ThreadID, Mentions: req.Mentions,
 		Subject: req.Subject, NeedsDecision: req.NeedsDecision,
 		CreatedAt: now, ExpiresAt: now.Add(90 * 24 * time.Hour),
 	}
 	s.messages[m.ID] = &m
+	if between != nil {
+		s.between[m.ID] = between
+	}
 	s.askedTo[m.ID] = req.ToSessionID
 	var deliveries []api.Delivery
 	for id, sess := range s.sessions {
 		if id == author.SessionID || sess.State == api.StateEnded {
 			continue
 		}
-		member := s.members[roomID][id]
 		switch {
 		case req.Kind == api.KindAnswer && asker == id:
 			deliveries = append(deliveries, api.Delivery{SessionID: id, Urgency: api.UrgencyWake, Reason: api.ReasonAnswer})
@@ -930,23 +800,22 @@ func (s *Server) postLocked(author api.Principal, req api.PostMessageRequest) (a
 			deliveries = append(deliveries, api.Delivery{SessionID: id, Urgency: api.UrgencyWake, Reason: api.ReasonMention})
 		case req.ToSessionID == id:
 			deliveries = append(deliveries, api.Delivery{SessionID: id, Urgency: api.UrgencyWake, Reason: api.ReasonDirect})
-		case member && req.Kind == api.KindWarning:
+		case req.Kind == api.KindWarning && worksOn(sess, about):
 			deliveries = append(deliveries, api.Delivery{SessionID: id, Urgency: api.UrgencyBoundary, Reason: api.ReasonWarning})
 		}
 	}
 	sort.Slice(deliveries, func(i, j int) bool { return deliveries[i].SessionID < deliveries[j].SessionID })
-	s.emitLocked(api.Event{Seq: m.Seq, Type: api.EventMessageCreated, At: now, Message: &m, Deliveries: deliveries, RoomID: roomID})
+	s.emitLocked(api.Event{Seq: m.Seq, Type: api.EventMessageCreated, At: now, Message: &m, Deliveries: deliveries})
 	return m, nil
 }
 
 func (s *Server) retractLocked(id string) {
-	m, ok := s.messages[id]
-	if !ok {
+	if _, ok := s.messages[id]; !ok {
 		return
 	}
 	delete(s.messages, id)
 	s.seq++
-	s.emitLocked(api.Event{Seq: s.seq, Type: api.EventMessageRetracted, At: time.Now().UTC(), MessageID: id, RoomID: m.RoomID})
+	s.emitLocked(api.Event{Seq: s.seq, Type: api.EventMessageRetracted, At: time.Now().UTC(), MessageID: id})
 }
 
 func (s *Server) emitLocked(ev api.Event) {
@@ -1051,6 +920,12 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	for {
 		s.mu.Lock()
+		if _, open := s.subs[sub]; !open {
+			// a dropped stream sends nothing any more, also not what was
+			// posted right after the drop
+			s.mu.Unlock()
+			return
+		}
 		var batch []api.Event
 		for _, ev := range s.events {
 			if ev.Seq <= cursor {
@@ -1109,7 +984,7 @@ func (s *Server) threadLocked(w http.ResponseWriter, r *http.Request, c caller, 
 			ids = append(ids, m.ID)
 		}
 		sort.Strings(ids)
-		s.emitLocked(api.Event{Type: api.EventMessagesRead, At: time.Now().UTC(), SessionID: reader, RoomID: msg.RoomID, MessageIDs: ids})
+		s.emitLocked(api.Event{Type: api.EventMessagesRead, At: time.Now().UTC(), SessionID: reader, MessageIDs: ids})
 	}
 	writeJSON(w, 200, page)
 }

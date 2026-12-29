@@ -28,7 +28,7 @@ func helperFor(t *testing.T, server, person string) *testHelper {
 }
 
 // A claimed directory is told to another person's session that edits below
-// it, a scoped question reaches the claimant outside the room, and a pinned
+// it, a scoped question reaches the claimant, and a pinned
 // note is told on touch until it is deleted.
 func TestResponsibilitiesEndToEnd(t *testing.T) {
 	ts := realServer(t)
@@ -53,10 +53,6 @@ func TestResponsibilitiesEndToEnd(t *testing.T) {
 	if err := alice.local.Do(ctx, "POST", mine, api.DeclareRequest{Kind: api.Claims, Scopes: []api.Scope{dirScope}, Term: api.Term{WhileSession: true}}, nil); err != nil {
 		t.Fatal(err)
 	}
-	room := alice.joinRoom(t, claimant.Session.ID, api.RoomRepo, "acme/api")
-	if err := alice.local.Do(ctx, "POST", "/v1/rooms/"+room+"/leave", api.LeaveRoomRequest{SessionID: claimant.Session.ID}, nil); err != nil {
-		t.Fatal(err)
-	}
 
 	bob := helperFor(t, ts.URL, "bob")
 	editor := register(bob, "b-1", api.HelperRegisterRequest{})
@@ -76,7 +72,7 @@ func TestResponsibilitiesEndToEnd(t *testing.T) {
 	}
 
 	var posted api.PostMessageResponse
-	if err := bob.local.Do(ctx, "POST", "/v1/messages", api.PostMessageRequest{SessionID: editor.Session.ID, RoomID: room, Kind: api.KindQuestion,
+	if err := bob.local.Do(ctx, "POST", "/v1/messages", api.PostMessageRequest{SessionID: editor.Session.ID, Kind: api.KindQuestion,
 		Body: "may I change the runners?", Scope: &dirScope}, &posted); err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +95,7 @@ func TestResponsibilitiesEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	pin := func(key, body string) string {
-		m, err := carol.PostMessage(ctx, api.PostMessageRequest{SessionID: creg.Session.ID, RoomID: room, Kind: api.KindNote, Body: body,
+		m, err := carol.PostMessage(ctx, api.PostMessageRequest{SessionID: creg.Session.ID, Kind: api.KindNote, Body: body,
 			Scope: &api.Scope{Kind: api.ScopePath, Repo: "acme/api", Key: key}}, "")
 		if err != nil {
 			t.Fatal(err)
@@ -120,7 +116,7 @@ func TestResponsibilitiesEndToEnd(t *testing.T) {
 
 	// an alert is not touched by an edit: its note comes when it is taken on
 	alert := api.Scope{Kind: api.ScopeAlert, Key: "DiskFull"}
-	m, err := carol.PostMessage(ctx, api.PostMessageRequest{SessionID: creg.Session.ID, RoomID: room, Kind: api.KindNote, Body: "clear tmp",
+	m, err := carol.PostMessage(ctx, api.PostMessageRequest{SessionID: creg.Session.ID, Kind: api.KindNote, Body: "clear tmp",
 		Scope: &alert}, "")
 	if err != nil {
 		t.Fatal(err)

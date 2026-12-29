@@ -10,28 +10,22 @@ import (
 	"time"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/store"
 )
 
-// register registers a session that works on something and joins the
-// repository's room.
-func (a *app) register(devToken, harnessID, repo, workingOn string) (api.Session, api.Room) {
+// register registers a session that works on something and returns it with
+// its repository's scope.
+func (a *app) register(devToken, harnessID, repo, workingOn string) (api.Session, api.Scope) {
 	a.t.Helper()
 	var res api.RegisterSessionResponse
 	if s := a.apiAs(devToken, "POST", "/api/v1/sessions", api.RegisterSessionRequest{
 		Harness: api.HarnessClaudeCode, HarnessSessionID: harnessID, Repo: repo,
 		Attributes: []api.Attribute{{Name: "branch", Label: "Branch", Value: "feat/" + harnessID},
-			{Name: "working_on", Label: "Working on", Value: workingOn}},
-		AutoJoin: []api.RoomRef{{Kind: api.RoomRepo, Key: repo}}}, &res); s != http.StatusOK {
+			{Name: "working_on", Label: "Working on", Value: workingOn}}}, &res); s != http.StatusOK {
 		a.t.Fatalf("register: %d", s)
 	}
 	a.srv.WaitStanding()
-	for _, r := range res.Rooms {
-		if r.Kind == api.RoomRepo {
-			return res.Session, r
-		}
-	}
-	a.t.Fatalf("no repo room in %+v", res.Rooms)
-	return api.Session{}, api.Room{}
+	return res.Session, api.Scope{Kind: api.ScopeRepo, Repo: repo}
 }
 
 func (a *app) postAs(devToken string, req api.PostMessageRequest) api.Message {
@@ -75,15 +69,15 @@ func section(t *testing.T, body, id string) string {
 // happened and who is around the fire.
 func TestHomeNow(t *testing.T) {
 	a := newApp(t, options{})
-	aSess, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
+	aSess, here := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
 	bSess, _ := a.register(bobDev, "b1", "acme/api", "Metrics for rejected requests")
 	a.register(bobDev, "b2", "acme/web", "Web front end")
 
 	direct := a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, ToSessionID: aSess.ID, Kind: api.KindQuestion,
 		Body: "Is the limiter **per key**?", Mentions: []string{aSess.ID}})
-	mention := a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, RoomID: room.ID, Kind: api.KindQuestion,
+	mention := a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, Scope: &here, Kind: api.KindQuestion,
 		Body: "Who owns refill?", Mentions: []string{aSess.ID}})
-	a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, RoomID: room.ID, Kind: api.KindNote, Body: "Load test is green"})
+	a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, Scope: &here, Kind: api.KindNote, Body: "Load test is green"})
 	// alice's turn is held for review
 	a.uploadTurn(aliceDev, aSess.ID, 1, "deploy with FAKE-KEY")
 	ctx := context.Background()
@@ -141,7 +135,7 @@ func TestHomeNow(t *testing.T) {
 	if strings.Contains(forYou, "<textarea") {
 		t.Fatal("personal reply form")
 	}
-	a.postAs(aliceDev, api.PostMessageRequest{SessionID: aSess.ID, RoomID: room.ID, ThreadID: mention.ID, Kind: api.KindAnswer, Body: "I do"})
+	a.postAs(aliceDev, api.PostMessageRequest{SessionID: aSess.ID, ThreadID: mention.ID, Kind: api.KindAnswer, Body: "I do"})
 
 	// "Put aside" takes a question out.
 	if s, loc, _ := alice.post("/inbox/"+direct.ID+"/dismiss", url.Values{"csrf": {token}}); s != http.StatusSeeOther || loc != "/?aside="+direct.ID {
@@ -168,11 +162,11 @@ var timeTag = regexp.MustCompile(`<time datetime="[^"]+" title="\d{4}-\d{2}-\d{2
 // the replies.
 func TestThreadPage(t *testing.T) {
 	a := newApp(t, options{})
-	mine, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
+	mine, _ := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
 	bSess, _ := a.register(bobDev, "b1", "acme/api", "Metrics for rejected requests")
 	sc := api.Scope{Kind: api.ScopePath, Repo: "acme/api", Key: "ci"}
-	first := a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, RoomID: room.ID, Kind: api.KindQuestion, Body: "first question", Scope: &sc})
-	a.postAs(aliceDev, api.PostMessageRequest{SessionID: mine.ID, RoomID: room.ID, ThreadID: first.ID, Kind: api.KindAnswer, Body: "a reply"})
+	first := a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, Kind: api.KindQuestion, Body: "first question", Scope: &sc})
+	a.postAs(aliceDev, api.PostMessageRequest{SessionID: mine.ID, ThreadID: first.ID, Kind: api.KindAnswer, Body: "a reply"})
 
 	alice := a.login("alice", "acme-devs")
 	_, body, _ := alice.get("/messages/" + first.ID)
@@ -224,10 +218,10 @@ func TestDirectThreadPage(t *testing.T) {
 // match on bold words highlights the words.
 func TestSearchEverywhere(t *testing.T) {
 	a := newApp(t, options{})
-	_, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
+	_, here := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
 	_, other := a.register(aliceDev, "a2", "acme/web", "Web")
-	a.postAs(aliceDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "Add a **retry budget** now"})
-	a.postAs(aliceDev, api.PostMessageRequest{RoomID: other.ID, Kind: api.KindNote, Body: "retry budget on the web"})
+	a.postAs(aliceDev, api.PostMessageRequest{Scope: &here, Kind: api.KindNote, Body: "Add a **retry budget** now"})
+	a.postAs(aliceDev, api.PostMessageRequest{Scope: &other, Kind: api.KindNote, Body: "retry budget on the web"})
 	alice := a.login("alice", "acme-devs")
 	for _, page := range []string{"/", "/responsibilities", "/sessions", "/me"} {
 		_, body, _ := alice.get(page)
@@ -280,9 +274,8 @@ func TestSessionStory(t *testing.T) {
 	}
 }
 
-// The page names the two ends from the message lookup, not from anything
-// about where the message is kept, and links only a session the viewer may
-// read.
+// The page names the two ends from the message lookup and links only a
+// session the viewer may read.
 func TestDirectThreadEnds(t *testing.T) {
 	var unreadable string
 	a := newApp(t, options{api: func(next http.Handler) http.Handler {
@@ -290,13 +283,6 @@ func TestDirectThreadEnds(t *testing.T) {
 			switch {
 			case unreadable != "" && r.URL.Path == "/api/v1/sessions/"+unreadable:
 				w.WriteHeader(http.StatusNotFound)
-			case r.Method == "GET" && strings.Count(r.URL.Path, "/") == 4 && strings.HasPrefix(r.URL.Path, "/api/v1/messages/"):
-				rewrite(next, func(_ *http.Request, v any) any {
-					if room, ok := v.(map[string]any)["room"].(map[string]any); ok {
-						room["key"] = ""
-					}
-					return v
-				})(w, r)
 			default:
 				next.ServeHTTP(w, r)
 			}
@@ -321,14 +307,16 @@ func TestDirectThreadEnds(t *testing.T) {
 // direct, and no page makes up either.
 func TestGeneralMessageSaysNeither(t *testing.T) {
 	a := newApp(t, options{})
-	// only operators may use the general room
-	const operator = aliceDev + ",ops"
-	mine, _ := a.register(operator, "a1", "acme/api", "Rate limiter")
-	var general api.JoinRoomResponse
-	if s := a.apiAs(operator, "POST", "/api/v1/rooms/join", api.JoinRoomRequest{SessionID: mine.ID, Kind: api.RoomGeneral, Key: "general"}, &general); s != http.StatusOK {
-		t.Fatalf("join: %d", s)
+	room, err := a.st.EnsureRoom(t.Context(), api.RoomGeneral, "general", "")
+	if err != nil {
+		t.Fatal(err)
 	}
-	m := a.postAs(operator, api.PostMessageRequest{SessionID: mine.ID, RoomID: general.ID, Kind: api.KindNote, Body: "zebra for everyone"})
+	m, _, err := a.st.PostMessage(t.Context(), store.NewMessage{RoomID: room.ID, Author: api.Principal{Person: "alice"},
+		Kind: api.KindNote, Body: "zebra for everyone", ExpiresAt: time.Now().Add(time.Hour)},
+		func(store.Room, []store.Session, store.Message) []api.Delivery { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
 	alice := a.login("alice", "acme-devs", "ops")
 	for _, path := range []string{"/messages/" + m.ID, "/", "/search?q=zebra", "/me"} {
 		_, body, _ := alice.get(path)
@@ -343,9 +331,5 @@ func TestGeneralMessageSaysNeither(t *testing.T) {
 				t.Errorf("%s says %q: %s", path, unwanted, body)
 			}
 		}
-	}
-	// its old room link leads nowhere in particular
-	if _, _, final := alice.get("/rooms/" + general.ID); final != "/" {
-		t.Errorf("general room link: %s", final)
 	}
 }

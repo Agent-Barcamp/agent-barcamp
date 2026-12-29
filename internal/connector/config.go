@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/a2a"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/auth"
 )
 
@@ -20,7 +21,9 @@ const (
 	// agent's session, a question or answer addressed to it, a direct message.
 	TriggerMention = "mention"
 	// TriggerQuestion starts a turn for every new question (not a reply in a
-	// thread) in the participant's rooms, mentioned or not.
+	// thread) that wakes it. It declares that the participant works on its
+	// repositories and tickets, so that questions about them reach it while
+	// nobody claims them.
 	TriggerQuestion = "question"
 )
 
@@ -36,11 +39,11 @@ type Config struct {
 	AgentTokenFile string        `json:"agentTokenFile,omitempty"`
 	Participants   []Participant `json:"participants"`
 	// HeartbeatInterval is how often sessions report their state; default
-	// 60 s.
+	// and at most 60 s, as the server counts a silent session offline.
 	HeartbeatInterval Duration `json:"heartbeatInterval,omitempty"`
 }
 
-// Participant is one A2A agent taking part in rooms.
+// Participant is one A2A agent taking part in Agent Barcamp.
 type Participant struct {
 	// Name is the agent's name; it is its session's harness session id, so
 	// the session survives restarts.
@@ -49,9 +52,13 @@ type Participant struct {
 	Endpoint string `json:"endpoint"`
 	// Protocol is the A2A version the agent speaks: "1.0" (default) or "0.3".
 	Protocol a2a.Protocol `json:"protocol,omitempty"`
-	// Rooms are joined at start; the server's configuration of the service
-	// must allow them.
-	Rooms []auth.RoomRef `json:"rooms"`
+	// Repositories and Tickets are what the participant answers questions
+	// about; the server's configuration of the service must allow them.
+	Repositories []string `json:"repositories,omitempty"`
+	Tickets      []string `json:"tickets,omitempty"`
+	// Rooms is read from files written before 0.19.0 and folded into
+	// Repositories and Tickets.
+	Rooms []auth.RoomRef `json:"rooms,omitempty"`
 	// Triggers start turns: "mention" (default) and "question".
 	Triggers []string `json:"triggers,omitempty"`
 	// Timeout bounds one turn; default 10 minutes.
@@ -122,7 +129,7 @@ func (c *Config) complete() error {
 	if len(c.Participants) == 0 {
 		errs = append(errs, errors.New("at least one participant is required"))
 	}
-	if c.HeartbeatInterval == 0 {
+	if c.HeartbeatInterval == 0 || c.HeartbeatInterval > Duration(time.Minute) {
 		c.HeartbeatInterval = Duration(time.Minute)
 	}
 	names := map[string]bool{}
@@ -142,14 +149,15 @@ func (c *Config) complete() error {
 		default:
 			errs = append(errs, fmt.Errorf("participant %s: protocol must be 1.0 or 0.3", p.Name))
 		}
-		if len(p.Rooms) == 0 {
-			errs = append(errs, fmt.Errorf("participant %s: at least one room is required", p.Name))
+		// an old file may name the general room alone, which folds into nothing
+		if len(p.Repositories)+len(p.Tickets)+len(p.Rooms) == 0 {
+			errs = append(errs, fmt.Errorf("participant %s: at least one repository or ticket is required", p.Name))
 		}
-		for _, r := range p.Rooms {
-			if err := r.Check(); err != nil {
-				errs = append(errs, fmt.Errorf("participant %s: %w", p.Name, err))
-			}
+		repositories, tickets, err := auth.FoldRooms(p.Rooms, p.Repositories, p.Tickets)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("participant %s: %w", p.Name, err))
 		}
+		p.Repositories, p.Tickets, p.Rooms = repositories, tickets, nil
 		if len(p.Triggers) == 0 {
 			p.Triggers = []string{TriggerMention}
 		}
@@ -179,3 +187,15 @@ func setDefault[T comparable](v *T, def T) {
 }
 
 func (p *Participant) triggers(t string) bool { return slices.Contains(p.Triggers, t) }
+
+// scopes are what the participant answers questions about.
+func (p *Participant) scopes() []api.Scope {
+	var out []api.Scope
+	for _, repo := range p.Repositories {
+		out = append(out, api.Scope{Kind: api.ScopeRepo, Repo: repo})
+	}
+	for _, key := range p.Tickets {
+		out = append(out, api.Scope{Kind: api.ScopeTicket, Key: key})
+	}
+	return out
+}

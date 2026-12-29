@@ -52,13 +52,11 @@ type Config struct {
 	KubernetesAPI string
 
 	// SessionConfig is the JSON file of the organization's session
-	// attributes and room rules that helpers fetch; empty publishes none.
+	// attributes that helpers fetch; empty publishes none.
 	SessionConfig string
 
 	OperatorsGroup string
 	AdminsGroup    string
-	GeneralRoom    string
-	RoomLimit      int
 
 	// ScopeKinds names, comma-separated, the scope kinds the server takes;
 	// empty takes all. ResponsibilityMaxTerm ends every responsibility at
@@ -187,11 +185,9 @@ func NewFlagSet(cfg *Config) *flag.FlagSet {
 	fs.StringVar(&cfg.ServiceAccountAudience, "service-account-audience", auth.DefaultServiceAccountAudience, "audience in-cluster agents' projected tokens must carry")
 	fs.StringVar(&cfg.KubernetesAPI, "kubernetes-api", "", "Kubernetes API server for TokenReview; empty uses the in-cluster address")
 
-	fs.StringVar(&cfg.SessionConfig, "session-config", "", "JSON file of the session attributes and room rules published to helpers; empty publishes none")
-	fs.StringVar(&cfg.OperatorsGroup, "operators-group", "", "group that reads every task room and the general room")
+	fs.StringVar(&cfg.SessionConfig, "session-config", "", "JSON file of the session attributes published to helpers; empty publishes none")
+	fs.StringVar(&cfg.OperatorsGroup, "operators-group", "", "group that reads what every ticket holds and the old general room")
 	fs.StringVar(&cfg.AdminsGroup, "admins-group", "", "group that may delete anything and revoke any workstation")
-	fs.StringVar(&cfg.GeneralRoom, "general-room", "general", "name of the general room")
-	fs.IntVar(&cfg.RoomLimit, "room-limit", 10, "repo and task rooms a session may join")
 
 	fs.StringVar(&cfg.ScopeKinds, "scope-kinds", "", "comma-separated scope kinds of responsibilities and messages; empty takes all of path, ticket, branch, merge_request, alert, incident and repo")
 	cfg.ResponsibilityMaxTerm = defaultMaxTerm
@@ -287,9 +283,6 @@ func (c *Config) Validate() error {
 	if c.DatabaseURL == "" {
 		errs = append(errs, errors.New("--database-url is required"))
 	}
-	if c.RoomLimit < 1 {
-		errs = append(errs, errors.New("--room-limit must be at least 1"))
-	}
 	if c.SessionSilentEnd < silentSession {
 		errs = append(errs, fmt.Errorf("--session-silent-end must be at least %s", silentSession))
 	}
@@ -357,6 +350,8 @@ func (c *Config) LoadSessionConfig() (api.SessionConfig, error) {
 	if err := dec.Decode(&out); err != nil {
 		return out, fmt.Errorf("%s: %w", c.SessionConfig, err)
 	}
+	// files written for rooms still load
+	out.Rooms = nil
 	if err := out.Validate(); err != nil {
 		return out, fmt.Errorf("%s: %w", c.SessionConfig, err)
 	}

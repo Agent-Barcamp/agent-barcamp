@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"net/http"
-	"slices"
 	"testing"
 	"time"
 
@@ -43,11 +42,9 @@ func TestGroupsRefresh(t *testing.T) {
 	dave := r.client(t, enrolled.Credential)
 	dave.register("d1", "acme/api", "")
 
-	readsRepoRoom := func() bool {
+	readsRepo := func() bool {
 		t.Helper()
-		var rooms []api.Room
-		dave.must(http.StatusOK, "GET", "/api/v1/rooms", nil, &rooms)
-		return slices.ContainsFunc(rooms, func(r api.Room) bool { return r.Key == "acme/api" })
+		return dave.do("GET", "/api/v1/presence?repo=acme/api", nil, nil) == http.StatusOK
 	}
 	setRefreshed := func(ago time.Duration) {
 		t.Helper()
@@ -56,7 +53,7 @@ func TestGroupsRefresh(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if !readsRepoRoom() {
+	if !readsRepo() {
 		t.Fatal("enrolment groups do not count")
 	}
 
@@ -71,7 +68,7 @@ func TestGroupsRefresh(t *testing.T) {
 	if err := r.srv.RefreshGroups(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if p.Refreshes() != 1 || readsRepoRoom() {
+	if p.Refreshes() != 1 || readsRepo() {
 		t.Fatalf("after removal: %d refreshes, still reads the room", p.Refreshes())
 	}
 
@@ -81,7 +78,7 @@ func TestGroupsRefresh(t *testing.T) {
 	if err := r.srv.RefreshGroups(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if p.Refreshes() != 2 || !readsRepoRoom() {
+	if p.Refreshes() != 2 || !readsRepo() {
 		t.Fatalf("after re-adding: %d refreshes", p.Refreshes())
 	}
 
@@ -91,7 +88,7 @@ func TestGroupsRefresh(t *testing.T) {
 	if err := r.srv.RefreshGroups(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if !readsRepoRoom() {
+	if !readsRepo() {
 		t.Fatal("groups dropped within the grace period")
 	}
 	// ...and no longer after it.
@@ -99,7 +96,7 @@ func TestGroupsRefresh(t *testing.T) {
 		WHERE id = $1`, enrolled.WorkstationID); err != nil {
 		t.Fatal(err)
 	}
-	if readsRepoRoom() {
+	if readsRepo() {
 		t.Fatal("stale groups still count after the grace period")
 	}
 }

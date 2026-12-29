@@ -370,11 +370,10 @@ type TouchResponse struct {
 	More bool `json:"more,omitempty"`
 }
 
-// ScopeNotice is a pinned message with its room. Its body is cut to
-// RecentWarningBody bytes and marked truncated.
+// ScopeNotice is a pinned message. Its body is cut to MaxNoticeBody bytes and
+// marked truncated.
 type ScopeNotice struct {
 	Message
-	Room RoomLink `json:"room"`
 }
 
 // RefusedScope is a scope the server did not take, and why.

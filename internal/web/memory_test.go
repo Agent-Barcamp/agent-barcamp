@@ -24,7 +24,7 @@ func (a *app) uploadTurn(devToken, sessionID string, seq int, content string) {
 
 func TestMemoryViews(t *testing.T) {
 	a := newApp(t, options{})
-	sess, _ := a.repoRoom("dev:alice:acme-devs", "a1", "acme/api")
+	sess, _ := a.inRepo("dev:alice:acme-devs", "a1", "acme/api")
 	a.uploadTurn("dev:alice:acme-devs", sess.ID, 1, "deploy the <b>widget</b> pipeline")
 	a.uploadTurn("dev:alice:acme-devs", sess.ID, 2, "rollback plan for the gadget")
 	alice := a.login("alice", "acme-devs")
@@ -130,10 +130,10 @@ func TestMemoryViews(t *testing.T) {
 
 func TestAdminPurge(t *testing.T) {
 	a := newApp(t, options{})
-	sess, room := a.repoRoom("dev:alice:acme-devs", "a1", "acme/api")
+	sess, here := a.inRepo("dev:alice:acme-devs", "a1", "acme/api")
 	a.uploadTurn("dev:alice:acme-devs", sess.ID, 1, "something")
 	alice := a.login("alice", "acme-devs")
-	a.postAs(aliceDev, api.PostMessageRequest{SessionID: sess.ID, RoomID: room.ID, Kind: api.KindNote, Body: "hi"})
+	a.postAs(aliceDev, api.PostMessageRequest{SessionID: sess.ID, Scope: &here, Kind: api.KindNote, Body: "hi"})
 
 	if s, _, _ := alice.post("/admin/purge", url.Values{"csrf": {alice.csrf()}, "person": {"alice"}}); s != http.StatusForbidden {
 		t.Fatalf("non-admin purge: %d", s)

@@ -28,7 +28,7 @@ func TestParseFlagsWithEnvFallback(t *testing.T) {
 	if cfg.TaskIdleClose != 7*24*time.Hour || cfg.RepoRetention != 36*time.Hour {
 		t.Errorf("durations: %v %v", cfg.TaskIdleClose, cfg.RepoRetention)
 	}
-	if cfg.RoomLimit != 10 || cfg.DirectRetention != 30*24*time.Hour || cfg.TaskRetention != 30*24*time.Hour {
+	if cfg.DirectRetention != 30*24*time.Hour || cfg.TaskRetention != 30*24*time.Hour {
 		t.Errorf("defaults: %+v", cfg)
 	}
 	if err := cfg.Validate(); err != nil {

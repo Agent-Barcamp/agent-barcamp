@@ -17,29 +17,8 @@ func TestListEndpoints(t *testing.T) {
 	carol := r.client(t, "dev:carol")
 	bob := r.client(t, "dev:bob")
 	aliceSess := alice.register("a1", "acme/api", "feat/ABC-1-login").Session
-	carolReg := carol.register("c1", "secret/vault", "")
-	carolSess := carolReg.Session
+	carolSess := carol.register("c1", "secret/vault", "").Session
 	bob.register("b1", "", "")
-
-	var room api.Room
-	var rooms []api.Room
-	alice.must(http.StatusOK, "GET", "/api/v1/rooms", nil, &rooms)
-	for _, rm := range rooms {
-		if rm.Kind == api.RoomRepo && rm.Key == "acme/api" {
-			room = rm
-		}
-	}
-	if room.ID == "" {
-		t.Fatalf("no acme/api room in %+v", rooms)
-	}
-
-	// One room by id, under the permission rule.
-	var got api.Room
-	alice.must(http.StatusOK, "GET", "/api/v1/rooms/"+room.ID, nil, &got)
-	if got.Key != "acme/api" || got.Online != 1 {
-		t.Fatalf("room %+v", got)
-	}
-	bob.must(http.StatusForbidden, "GET", "/api/v1/rooms/"+room.ID, nil, nil)
 
 	// Sessions: your own, or recorded in a repository you may read.
 	sessions := func(c *client, query string) []api.Session {
@@ -66,20 +45,14 @@ func TestListEndpoints(t *testing.T) {
 	alice.must(http.StatusBadRequest, "GET", "/api/v1/sessions?before=yesterday", nil, nil)
 
 	// Threads.
-	root := alice.fixturePost(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindQuestion, Body: "why?"})
-	reply := alice.fixturePost(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindAnswer, Body: "because", ThreadID: root.ID})
-	alice.fixturePost(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "unrelated"})
-	var thread []api.Message
-	alice.must(http.StatusOK, "GET", "/api/v1/rooms/"+room.ID+"/messages?thread="+root.ID, nil, &thread)
-	if len(thread) != 2 || thread[0].ID != reply.ID || thread[1].ID != root.ID {
-		t.Fatalf("thread %+v", thread)
-	}
-	alice.must(http.StatusBadRequest, "GET", "/api/v1/rooms/"+room.ID+"/messages?thread=x", nil, nil)
-	bob.must(http.StatusForbidden, "GET", "/api/v1/rooms/"+room.ID+"/messages?thread="+root.ID, nil, nil)
+	root := alice.fixturePost(api.PostMessageRequest{Scope: new(repoScope("acme/api")), Kind: api.KindQuestion, Body: "why?"})
+	reply := alice.fixturePost(api.PostMessageRequest{Kind: api.KindAnswer, Body: "because", ThreadID: root.ID})
+	alice.fixturePost(api.PostMessageRequest{Scope: new(repoScope("acme/api")), Kind: api.KindNote, Body: "unrelated"})
+	want(t, "thread", ids(alice.thread(root.ID, "").Messages), reply.ID, root.ID)
+	bob.must(http.StatusNotFound, "GET", "/api/v1/messages/"+root.ID+"/thread", nil, nil)
 
 	// Mine.
-	carolRooms := carolReg.Rooms
-	carol.fixturePost(api.PostMessageRequest{RoomID: carolRooms[0].ID, Kind: api.KindNote, Body: "mine"})
+	carol.fixturePost(api.PostMessageRequest{Scope: new(repoScope("secret/vault")), Kind: api.KindNote, Body: "mine"})
 	var mine []api.Message
 	alice.must(http.StatusOK, "GET", "/api/v1/me/messages", nil, &mine)
 	if len(mine) != 3 {

@@ -14,15 +14,6 @@ import (
 	"github.com/Agent-Barcamp/agent-barcamp/internal/store"
 )
 
-func roomKeys(rooms []api.Room) []string {
-	var out []string
-	for _, r := range rooms {
-		out = append(out, string(r.Kind)+":"+r.Key)
-	}
-	slices.Sort(out)
-	return out
-}
-
 func TestEnrolment(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
 	oidc := r.client(t, "oidc:alice")
@@ -61,46 +52,27 @@ func TestEnrolment(t *testing.T) {
 
 func TestDevAuthOffRefusesDevTokens(t *testing.T) {
 	r := newCluster(t, 1, func(c *Config) { c.DevAuth = false })[0]
-	r.client(t, "dev:alice").must(http.StatusUnauthorized, "GET", "/api/v1/rooms", nil, nil)
+	r.client(t, "dev:alice").must(http.StatusUnauthorized, "GET", "/api/v1/sessions", nil, nil)
 	r.client(t, "dev:alice").must(http.StatusUnauthorized, "POST", "/api/v1/workstations", api.EnrolWorkstationRequest{Name: "x"}, nil)
-	r.client(t, "a.b.c").must(http.StatusUnauthorized, "GET", "/api/v1/rooms", nil, nil)
+	r.client(t, "a.b.c").must(http.StatusUnauthorized, "GET", "/api/v1/sessions", nil, nil)
 }
 
-func TestSessionsAutoJoin(t *testing.T) {
+func TestSessionLifecycle(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
 	alice := r.client(t, "dev:alice:acme-devs")
 	res := alice.register("h1", "acme/api", "feat/PROJ-7-thing")
 	if api.AttributeValue(res.Session.Attributes, "ticket") != "PROJ-7" || res.Session.Owner.Person != "alice" {
 		t.Fatalf("session %+v", res.Session)
 	}
-	if got := roomKeys(res.Rooms); !slices.Equal(got, []string{"repo:acme/api", "task:PROJ-7"}) {
-		t.Fatalf("rooms %v", got)
-	}
-	for _, room := range res.Rooms {
-		if room.Online != 1 {
-			t.Errorf("room %s online %d", room.Key, room.Online)
-		}
-	}
-
 	op := r.client(t, "dev:olga:ops")
-	opRes := op.register("h2", "secret/vault", "main")
-	if got := roomKeys(opRes.Rooms); !slices.Equal(got, []string{"general:general"}) {
-		t.Fatalf("operator rooms %v", got)
-	}
 
-	// Heartbeat, state change and a new ticket with its room.
+	// Heartbeat, state change and a new ticket.
 	busy := api.StateBusy
 	attrs := []api.Attribute{{Name: "branch", Value: "feat/PROJ-8"}, {Name: "ticket", Value: "PROJ-8"}}
 	var sess api.Session
-	alice.must(http.StatusOK, "PATCH", "/api/v1/sessions/"+res.Session.ID, api.UpdateSessionRequest{State: &busy, Attributes: &attrs,
-		AutoJoin: []api.RoomRef{{Kind: api.RoomRepo, Key: "acme/api"}, {Kind: api.RoomTask, Key: "PROJ-8"}}}, &sess)
+	alice.must(http.StatusOK, "PATCH", "/api/v1/sessions/"+res.Session.ID, api.UpdateSessionRequest{State: &busy, Attributes: &attrs}, &sess)
 	if sess.State != busy || api.AttributeValue(sess.Attributes, "ticket") != "PROJ-8" {
 		t.Fatalf("patched %+v", sess)
-	}
-	var rooms []api.Room
-	alice.must(http.StatusOK, "GET", "/api/v1/rooms", nil, &rooms)
-	if got := roomKeys(rooms); !slices.Equal(got, []string{"repo:acme/api", "task:PROJ-7", "task:PROJ-8"}) {
-		t.Fatalf("alice's readable rooms %v", got)
 	}
 	bad := api.SessionState("sleepy")
 	alice.must(http.StatusBadRequest, "PATCH", "/api/v1/sessions/"+res.Session.ID, api.UpdateSessionRequest{State: &bad}, nil)
@@ -116,8 +88,6 @@ func TestSessionsAutoJoin(t *testing.T) {
 	if sess.State != api.StateEnded || sess.EndedAt == nil {
 		t.Fatalf("ended %+v", sess)
 	}
-	alice.must(http.StatusConflict, "POST", "/api/v1/rooms/join", api.JoinRoomRequest{SessionID: sess.ID, Kind: api.RoomRepo, Key: "acme/web"}, nil)
-
 	// Registering again revives the session.
 	again := alice.register("h1", "acme/api", "")
 	if again.Session.ID != res.Session.ID || again.Session.State != api.StateIdle {
@@ -126,120 +96,61 @@ func TestSessionsAutoJoin(t *testing.T) {
 	alice.must(http.StatusBadRequest, "POST", "/api/v1/sessions", api.RegisterSessionRequest{Harness: api.HarnessCodex}, nil)
 }
 
-func TestJoinRules(t *testing.T) {
-	r := newCluster(t, 1, nil)[0]
-	alice := r.client(t, "dev:alice:acme-devs")
-	sess := alice.register("h1", "acme/api", "feat/PROJ-1").Session
-	join := func(kind api.RoomKind, key string) (int, api.Error, api.Room) {
-		var room api.Room
-		code := alice.do("POST", "/api/v1/rooms/join", api.JoinRoomRequest{SessionID: sess.ID, Kind: kind, Key: key}, &room)
-		return code, alice.lastErr, room
-	}
-	if code, _, _ := join(api.RoomRepo, "secret/vault"); code != http.StatusForbidden {
-		t.Errorf("unreadable repo: %d", code)
-	}
-	if code, _, _ := join(api.RoomRepo, "nobody/knows"); code != http.StatusNotFound {
-		t.Errorf("unknown repo: %d", code)
-	}
-	if code, _, _ := join(api.RoomTask, "not a key"); code != http.StatusNotFound {
-		t.Errorf("unknown ticket: %d", code)
-	}
-	if code, _, _ := join(api.RoomGeneral, "general"); code != http.StatusForbidden {
-		t.Errorf("general by join outside the operators group: %d", code)
-	}
-	if code, _, _ := join(api.RoomDirect, "x"); code != http.StatusBadRequest {
-		t.Errorf("direct by join: %d", code)
-	}
-	code, _, room := join(api.RoomRepo, "acme/web")
-	if code != http.StatusOK || room.Kind != api.RoomRepo || room.Key != "acme/web" || room.Online != 1 {
-		t.Fatalf("join acme/web: %d %+v", code, room)
-	}
-	if code, e, _ := join(api.RoomTask, "PROJ-2"); code != http.StatusTooManyRequests || e.Code != "room_limit" {
-		t.Errorf("past the limit: %d %+v", code, e)
-	}
-	if code, _, _ := join(api.RoomRepo, "acme/web"); code != http.StatusOK {
-		t.Errorf("rejoin within the limit: %d", code)
-	}
-	alice.must(http.StatusNoContent, "POST", "/api/v1/rooms/"+room.ID+"/leave", api.LeaveRoomRequest{SessionID: sess.ID}, nil)
-	alice.must(http.StatusNotFound, "POST", "/api/v1/rooms/"+room.ID+"/leave", api.LeaveRoomRequest{SessionID: sess.ID}, nil)
-	if code, _, _ := join(api.RoomTask, "PROJ-2"); code != http.StatusOK {
-		t.Errorf("join after leaving: %d", code)
-	}
-
-	// A task room is readable through its linked repositories.
-	carol := r.client(t, "dev:carol")
-	csess := carol.register("hc", "", "").Session
-	carol.must(http.StatusForbidden, "POST", "/api/v1/rooms/join", api.JoinRoomRequest{SessionID: csess.ID, Kind: api.RoomTask, Key: "PROJ-1"}, nil)
-	var bobRooms []api.Room
-	r.client(t, "dev:bob:acme-devs").must(http.StatusOK, "GET", "/api/v1/rooms", nil, &bobRooms)
-	if !slices.Contains(roomKeys(bobRooms), "task:PROJ-1") {
-		t.Errorf("bob cannot see PROJ-1: %v", roomKeys(bobRooms))
-	}
-}
-
 func TestMessagesDeletionAndIdempotency(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
 	alice := r.client(t, "dev:alice:acme-devs")
 	bob := r.client(t, "dev:bob:acme-devs")
 	sa := alice.register("ha", "acme/api", "")
 	sb := bob.register("hb", "acme/api", "")
-	room := sa.Rooms[0]
-
-	m := alice.post(api.PostMessageRequest{SessionID: sa.Session.ID, RoomID: room.ID, Kind: api.KindNote, Body: "hi"}, "Idempotency-Key", "k1")
+	m := alice.post(api.PostMessageRequest{SessionID: sa.Session.ID, Scope: new(repoScope("acme/api")), Kind: api.KindNote, Body: "hi"}, "Idempotency-Key", "k1")
 	if m.Author.SessionID != sa.Session.ID || m.Author.Person != "alice" || m.ExpiresAt.Before(time.Now().Add(89*24*time.Hour)) {
 		t.Fatalf("message %+v", m)
 	}
-	again := alice.post(api.PostMessageRequest{SessionID: sa.Session.ID, RoomID: room.ID, Kind: api.KindNote, Body: "hi"}, "Idempotency-Key", "k1")
+	again := alice.post(api.PostMessageRequest{SessionID: sa.Session.ID, Scope: new(repoScope("acme/api")), Kind: api.KindNote, Body: "hi"}, "Idempotency-Key", "k1")
 	if again.ID != m.ID {
 		t.Fatal("idempotency key ignored")
 	}
-	reply := bob.post(api.PostMessageRequest{SessionID: sb.Session.ID, RoomID: room.ID, Kind: api.KindAnswer, Body: "yo", ThreadID: m.ID})
-	var msgs []api.Message
-	bob.must(http.StatusOK, "GET", "/api/v1/rooms/"+room.ID+"/messages?limit=1", nil, &msgs)
-	if len(msgs) != 1 || msgs[0].ID != reply.ID || msgs[0].ThreadID != m.ID {
-		t.Fatalf("newest page %+v", msgs)
+	reply := bob.post(api.PostMessageRequest{SessionID: sb.Session.ID, Kind: api.KindAnswer, Body: "yo", ThreadID: m.ID})
+	newest := bob.thread(m.ID, "limit=1").Messages
+	if len(newest) != 1 || newest[0].ID != reply.ID || newest[0].ThreadID != m.ID {
+		t.Fatalf("newest page %+v", newest)
 	}
-	bob.must(http.StatusOK, "GET", "/api/v1/rooms/"+room.ID+"/messages?before="+strconv.FormatInt(reply.Seq, 10), nil, &msgs)
-	if len(msgs) != 1 || msgs[0].ID != m.ID {
-		t.Fatalf("older page %+v", msgs)
-	}
-	var presence []api.Presence
-	bob.must(http.StatusOK, "GET", "/api/v1/rooms/"+room.ID+"/presence", nil, &presence)
-	if len(presence) != 2 {
-		t.Fatalf("presence %+v", presence)
+	if older := bob.thread(m.ID, "before="+strconv.FormatInt(reply.Seq, 10)).Messages; len(older) != 1 || older[0].ID != m.ID {
+		t.Fatalf("older page %+v", older)
 	}
 
 	eve := r.client(t, "dev:eve")
-	eve.must(http.StatusForbidden, "GET", "/api/v1/rooms/"+room.ID+"/messages", nil, nil)
-	eve.must(http.StatusForbidden, "POST", "/api/v1/messages", api.PostMessageRequest{SessionID: eve.registerWorkingOn("e", "", "test").Session.ID, RoomID: room.ID, Kind: api.KindNote, Body: "x"}, nil)
-	alice.must(http.StatusBadRequest, "POST", "/api/v1/messages", api.PostMessageRequest{RoomID: room.ID, Kind: "shout", Body: "x"}, nil)
-	alice.must(http.StatusBadRequest, "POST", "/api/v1/messages", api.PostMessageRequest{RoomID: room.ID, ToSessionID: sb.Session.ID, Kind: api.KindNote, Body: "x"}, nil)
-	alice.must(http.StatusBadRequest, "POST", "/api/v1/messages", api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: " "}, nil)
-	alice.must(http.StatusBadRequest, "POST", "/api/v1/messages", api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "x", ThreadID: "nope"}, nil)
-	alice.must(http.StatusForbidden, "POST", "/api/v1/messages", api.PostMessageRequest{SessionID: sb.Session.ID, RoomID: room.ID, Kind: api.KindNote, Body: "x"}, nil)
-	alice.must(http.StatusBadRequest, "GET", "/api/v1/rooms/"+room.ID+"/messages?limit=0", nil, nil)
+	eve.must(http.StatusNotFound, "GET", "/api/v1/messages/"+m.ID+"/thread", nil, nil)
+	eve.must(http.StatusForbidden, "POST", "/api/v1/messages", api.PostMessageRequest{SessionID: eve.registerWorkingOn("e", "", "test").Session.ID, Scope: new(repoScope("acme/api")), Kind: api.KindNote, Body: "x"}, nil)
+	alice.must(http.StatusBadRequest, "POST", "/api/v1/messages", api.PostMessageRequest{Scope: new(repoScope("acme/api")), Kind: "shout", Body: "x"}, nil)
+	alice.must(http.StatusBadRequest, "POST", "/api/v1/messages", api.PostMessageRequest{ToSessionID: sb.Session.ID, Kind: api.KindNote, Body: "x"}, nil)
+	alice.must(http.StatusBadRequest, "POST", "/api/v1/messages", api.PostMessageRequest{Scope: new(repoScope("acme/api")), Kind: api.KindNote, Body: " "}, nil)
+	alice.must(http.StatusBadRequest, "POST", "/api/v1/messages", api.PostMessageRequest{Kind: api.KindNote, Body: "x", ThreadID: "nope"}, nil)
+	alice.must(http.StatusForbidden, "POST", "/api/v1/messages", api.PostMessageRequest{SessionID: sb.Session.ID, Scope: new(repoScope("acme/api")), Kind: api.KindNote, Body: "x"}, nil)
+	alice.must(http.StatusBadRequest, "GET", "/api/v1/messages/"+m.ID+"/thread?limit=0", nil, nil)
 
 	// Deletion: not by others, by the author, and by administrators.
 	bob.must(http.StatusForbidden, "DELETE", "/api/v1/messages/"+m.ID, nil, nil)
 	alice.must(http.StatusNoContent, "DELETE", "/api/v1/messages/"+m.ID, nil, nil)
 	alice.must(http.StatusNotFound, "DELETE", "/api/v1/messages/"+m.ID, nil, nil)
 	r.client(t, "dev:root:admins").must(http.StatusNoContent, "DELETE", "/api/v1/messages/"+reply.ID, nil, nil)
-	bob.must(http.StatusOK, "GET", "/api/v1/rooms/"+room.ID+"/messages", nil, &msgs)
-	if len(msgs) != 0 {
-		t.Fatalf("deleted messages listed %+v", msgs)
+	var feed api.Activity
+	bob.must(http.StatusOK, "GET", "/api/v1/me/activity?type=message", nil, &feed)
+	if len(feed.Items) != 0 {
+		t.Fatalf("deleted messages listed %+v", feed.Items)
 	}
 
 	// Direct messages need read access to the target session.
 	eve.must(http.StatusNotFound, "POST", "/api/v1/messages", api.PostMessageRequest{SessionID: eve.registerWorkingOn("e", "", "test").Session.ID, ToSessionID: sb.Session.ID, Kind: api.KindNote, Body: "x"}, nil)
 	dm := alice.post(api.PostMessageRequest{SessionID: sa.Session.ID, ToSessionID: sb.Session.ID, Kind: api.KindNote, Body: "psst"})
 	dm2 := bob.post(api.PostMessageRequest{SessionID: sb.Session.ID, ToSessionID: sa.Session.ID, Kind: api.KindNote, Body: "ok"})
-	if dm.RoomID != dm2.RoomID || dm.RoomID == room.ID {
+	if dm.RoomID != dm2.RoomID || dm.RoomID == m.RoomID {
 		t.Fatalf("direct rooms differ: %s %s", dm.RoomID, dm2.RoomID)
 	}
 	if dm.ExpiresAt.After(time.Now().Add(31 * 24 * time.Hour)) {
 		t.Fatalf("direct message expiry %v", dm.ExpiresAt)
 	}
-	r.client(t, "dev:carl:acme-devs").must(http.StatusForbidden, "GET", "/api/v1/rooms/"+dm.RoomID+"/messages", nil, nil)
+	r.client(t, "dev:carl:acme-devs").must(http.StatusNotFound, "GET", "/api/v1/messages/"+dm.ID+"/thread", nil, nil)
 	alice.must(http.StatusBadRequest, "POST", "/api/v1/messages", api.PostMessageRequest{SessionID: sa.Session.ID, ToSessionID: sa.Session.ID, Kind: api.KindNote, Body: "me"}, nil)
 }
 
@@ -250,8 +161,8 @@ func TestUrgencies(t *testing.T) {
 		return s
 	}
 	members := []store.Session{sess("author"), sess("a"), sess("b")}
-	repo := store.Room{Room: api.Room{Kind: api.RoomRepo}}
-	direct := store.Room{Room: api.Room{Kind: api.RoomDirect}}
+	repo := store.Room{Kind: api.RoomRepo}
+	direct := store.Room{Kind: api.RoomDirect}
 	msg := func(kind api.MessageKind, to string, mentions ...string) store.Message {
 		var m store.Message
 		m.Kind, m.ToSessionID, m.Mentions, m.Author.SessionID = kind, to, mentions, "author"
@@ -265,9 +176,9 @@ func TestUrgencies(t *testing.T) {
 	}{
 		{"note", repo, msg(api.KindNote, ""), nil},
 		{"question to nobody", repo, msg(api.KindQuestion, ""), nil},
-		{"warning", repo, msg(api.KindWarning, ""), []api.Delivery{{SessionID: "a", Urgency: api.UrgencyBoundary, Reason: api.ReasonWarning}, {SessionID: "b", Urgency: api.UrgencyBoundary, Reason: api.ReasonWarning}}},
+		{"warning", repo, msg(api.KindWarning, ""), nil},
 		{"mention", repo, msg(api.KindNote, "", "b"), []api.Delivery{{SessionID: "b", Urgency: api.UrgencyWake, Reason: api.ReasonMention}}},
-		{"warning with mention", repo, msg(api.KindWarning, "", "a"), []api.Delivery{{SessionID: "a", Urgency: api.UrgencyWake, Reason: api.ReasonMention}, {SessionID: "b", Urgency: api.UrgencyBoundary, Reason: api.ReasonWarning}}},
+		{"warning with mention", repo, msg(api.KindWarning, "", "a"), []api.Delivery{{SessionID: "a", Urgency: api.UrgencyWake, Reason: api.ReasonMention}}},
 		{"question to a", repo, msg(api.KindQuestion, "a"), []api.Delivery{{SessionID: "a", Urgency: api.UrgencyWake, Reason: api.ReasonQuestion}}},
 		{"note to a", repo, msg(api.KindNote, "a"), nil},
 		{"direct note", direct, msg(api.KindNote, "a"), []api.Delivery{{SessionID: "a", Urgency: api.UrgencyWake, Reason: api.ReasonDirect}, {SessionID: "b", Urgency: api.UrgencyWake, Reason: api.ReasonDirect}}},
@@ -290,13 +201,11 @@ func TestEndToEnd(t *testing.T) {
 	bob := b.client(t, "dev:bob:acme-devs").enrol("bob-laptop")
 	sa := alice.register("ha", "acme/api", "feat/PROJ-5")
 	sb := bob.register("hb", "acme/api", "")
-	room := sa.Rooms[0]
-	if room.Kind != api.RoomRepo {
-		room = sa.Rooms[1]
-	}
+	settle(a)
+	settle(b)
 
 	st, _, _ := bob.stream("")
-	m1 := alice.post(api.PostMessageRequest{SessionID: sa.Session.ID, RoomID: room.ID, Kind: api.KindQuestion,
+	m1 := alice.post(api.PostMessageRequest{SessionID: sa.Session.ID, Scope: new(repoScope("acme/api")), Kind: api.KindQuestion,
 		Body: "who changed the schema?", Mentions: []string{sb.Session.ID}})
 	ev := st.next(api.EventMessageCreated)
 	if !ev.HasID || ev.ID != strconv.FormatInt(ev.Event.Seq, 10) || ev.Event.Message.ID != m1.ID {
@@ -310,7 +219,7 @@ func TestEndToEnd(t *testing.T) {
 	// A warning posted while bob is away arrives on reconnect, and the
 	// unacknowledged wake for m1 is re-sent without an id.
 	st.close()
-	m2 := alice.post(api.PostMessageRequest{SessionID: sa.Session.ID, RoomID: room.ID, Kind: api.KindWarning, Body: "migrating now"})
+	m2 := alice.post(api.PostMessageRequest{SessionID: sa.Session.ID, Scope: new(repoScope("acme/api")), Kind: api.KindWarning, Body: "migrating now"})
 	st2, _, _ := bob.stream(lastID)
 	resent := st2.next(api.EventMessageCreated)
 	if resent.HasID || resent.Event.Message.ID != m1.ID {
@@ -318,7 +227,7 @@ func TestEndToEnd(t *testing.T) {
 	}
 	replayed := st2.next(api.EventMessageCreated)
 	if !replayed.HasID || replayed.Event.Message.ID != m2.ID ||
-		!slices.Equal(replayed.Event.Deliveries, []api.Delivery{{SessionID: sb.Session.ID, Urgency: api.UrgencyBoundary, Reason: api.ReasonWarning}}) {
+		!slices.Equal(replayed.Event.Deliveries, []api.Delivery{{SessionID: sb.Session.ID, Urgency: api.UrgencyBoundary, Reason: api.ReasonScope}}) {
 		t.Fatalf("replayed %+v", replayed)
 	}
 
@@ -334,7 +243,7 @@ func TestEndToEnd(t *testing.T) {
 	// Retraction reaches the other replica.
 	alice.must(http.StatusNoContent, "DELETE", "/api/v1/messages/"+m1.ID, nil, nil)
 	ret := st3.next(api.EventMessageRetracted)
-	if ret.Event.MessageID != m1.ID || ret.Event.RoomID != room.ID {
+	if ret.Event.MessageID != m1.ID || ret.Event.RoomID != m1.RoomID {
 		t.Fatalf("retraction %+v", ret)
 	}
 	select {
@@ -357,8 +266,8 @@ func TestEndToEnd(t *testing.T) {
 func TestCursorExpired(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
 	alice := r.client(t, "dev:alice:acme-devs")
-	sa := alice.register("ha", "acme/api", "")
-	alice.fixturePost(api.PostMessageRequest{RoomID: sa.Rooms[0].ID, Kind: api.KindNote, Body: "x"})
+	alice.register("ha", "acme/api", "")
+	alice.fixturePost(api.PostMessageRequest{Scope: new(repoScope("acme/api")), Kind: api.KindNote, Body: "x"})
 	if _, err := r.pool.Exec(context.Background(), `UPDATE events SET at = now() - interval '25 hours'`); err != nil {
 		t.Fatal(err)
 	}
@@ -376,29 +285,25 @@ func TestMaintenanceClosesIdleTaskRooms(t *testing.T) {
 	r := newCluster(t, 1, func(c *Config) { c.TaskIdleClose = time.Nanosecond })[0]
 	alice := r.client(t, "dev:alice:acme-devs")
 	sa := alice.register("ha", "acme/api", "feat/PROJ-9")
-	var task api.Room
-	for _, room := range sa.Rooms {
-		if room.Kind == api.RoomTask {
-			task = room
+	req := api.PostMessageRequest{SessionID: sa.Session.ID, Scope: new(ticketScope("PROJ-9")), Kind: api.KindNote, Body: "x"}
+	task := alice.post(req).RoomID
+	closed := func() bool {
+		room, err := r.srv.Store.GetRoom(context.Background(), task)
+		if err != nil {
+			t.Fatal(err)
 		}
+		return room.ClosedAt != nil
 	}
-	st, _, _ := alice.stream("")
 	if err := r.srv.Maintain(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	ev := st.next(api.EventRoomClosed)
-	if ev.Event.RoomID != task.ID {
-		t.Fatalf("closed %+v", ev)
+	if !closed() {
+		t.Fatal("idle ticket not closed")
 	}
-	var e api.Error
-	if code := alice.do("POST", "/api/v1/messages", api.PostMessageRequest{SessionID: sa.Session.ID, RoomID: task.ID, Kind: api.KindNote, Body: "x"}, &e); code != http.StatusConflict || e.Code != "room_closed" {
-		t.Fatalf("post to closed room: %d %+v", code, e)
-	}
-	// Joining again reopens it while the ticket is not done.
-	var room api.Room
-	alice.must(http.StatusOK, "POST", "/api/v1/rooms/join", api.JoinRoomRequest{SessionID: sa.Session.ID, Kind: api.RoomTask, Key: "PROJ-9"}, &room)
-	if room.ClosedAt != nil {
-		t.Fatalf("not reopened %+v", room)
+	// Posting again reopens it while the ticket is not done.
+	alice.post(req)
+	if closed() {
+		t.Fatal("not reopened")
 	}
 }
 
@@ -416,16 +321,14 @@ func TestHealthMetricsAndRouting(t *testing.T) {
 		t.Errorf("config %+v", sc)
 	}
 	c.must(http.StatusNotFound, "GET", "/api/v1/nothing", nil, nil)
-	c.must(http.StatusNotFound, "PUT", "/api/v1/rooms", nil, nil)
-	c.must(http.StatusUnauthorized, "GET", "/api/v1/rooms", nil, nil)
+	c.must(http.StatusUnauthorized, "GET", "/api/v1/sessions", nil, nil)
 	for _, p := range []string{"GET /api/v1/search?q=x", "GET /api/v1/me/access-log", "GET /api/v1/sessions/x/turns",
 		"PUT /api/v1/sessions/x/turns/1", "DELETE /api/v1/sessions/x/turns/1", "DELETE /api/v1/sessions/x/transcript"} {
 		method, path, _ := strings.Cut(p, " ")
 		c.must(http.StatusUnauthorized, method, path, nil, nil)
 	}
 	alice := r.client(t, "dev:alice:acme-devs")
-	sa := alice.register("ha", "acme/api", "")
-	alice.fixturePost(api.PostMessageRequest{RoomID: sa.Rooms[0].ID, Kind: api.KindNote, Body: "x"})
+	alice.fixturePost(api.PostMessageRequest{Scope: new(repoScope("acme/api")), Kind: api.KindNote, Body: "x"})
 
 	rec := httptest.NewRecorder()
 	r.srv.Metrics.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))

@@ -9,8 +9,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/store"
 )
 
 const (
@@ -33,14 +35,34 @@ func (a *app) declare(token, sessionID string, kind api.ResponsibilityKind, scop
 	}
 }
 
-// pin posts a note about a scope to a room, which pins it.
-func (a *app) pin(token, sessionID, roomID, scope, body string) api.Message {
+// pin posts a note about a scope, which pins it.
+func (a *app) pin(token, sessionID, scope, body string) api.Message {
 	a.t.Helper()
 	sc, err := api.ParseScope(scope, "")
 	if err != nil {
 		a.t.Fatal(err)
 	}
-	return a.postAs(token, api.PostMessageRequest{SessionID: sessionID, Kind: api.KindNote, RoomID: roomID, Body: body, Scope: &sc})
+	return a.postAs(token, api.PostMessageRequest{SessionID: sessionID, Kind: api.KindNote, Body: body, Scope: &sc})
+}
+
+// postedElsewhere stores a message about a scope in the room of a repository
+// the scope does not name, as helpers before 0.18.0 could post.
+func (a *app) postedElsewhere(repo string, kind api.MessageKind, scope, body string) {
+	a.t.Helper()
+	ctx := a.t.Context()
+	sc, err := api.ParseScope(scope, "")
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	room, err := a.st.EnsureRoom(ctx, api.RoomRepo, repo, "")
+	if err == nil {
+		_, _, err = a.st.PostMessage(ctx, store.NewMessage{RoomID: room.ID, Author: api.Principal{Person: "carol"},
+			Kind: kind, Body: body, Scope: &sc, Pin: kind != api.KindQuestion, ExpiresAt: time.Now().Add(time.Hour)},
+			func(store.Room, []store.Session, store.Message) []api.Delivery { return nil })
+	}
+	if err != nil {
+		a.t.Fatal(err)
+	}
 }
 
 // board returns the responsibilities page's main part, without the header.
@@ -87,14 +109,14 @@ func has(t *testing.T, what, body string, wanted ...string) {
 // trace: no row, count, filter option or pinned note.
 func TestResponsibilitiesPageShowsOnlyReadable(t *testing.T) {
 	a := newApp(t, options{})
-	mine, room := a.repoRoom(aliceDev, "a1", "acme/api")
-	secret, secretRoom := a.repoRoom(carolDev, "c1", "secret/plans")
+	mine, _ := a.inRepo(aliceDev, "a1", "acme/api")
+	secret, _ := a.inRepo(carolDev, "c1", "secret/plans")
 	a.declare(aliceDev, mine.ID, api.Claims, "path:acme/api:ci/<b>x")
 	a.declare(carolDev, secret.ID, api.WorkingOn, "path:secret/plans:launch", "branch:secret/plans:stealth", "alert:HiddenAlert")
-	note := a.pin(aliceDev, mine.ID, room.ID, "path:acme/api:ci/<b>x", "mind the <script>gap</script>")
-	a.pin(carolDev, secret.ID, secretRoom.ID, "path:secret/plans:launch", "classified pin")
-	// a note on a scope bob may read, in a room he may not
-	a.pin(carolDev, secret.ID, secretRoom.ID, "path:acme/api:ci/<b>x", "leaked pin")
+	note := a.pin(aliceDev, mine.ID, "path:acme/api:ci/<b>x", "mind the <script>gap</script>")
+	a.pin(carolDev, secret.ID, "path:secret/plans:launch", "classified pin")
+	// a note on a scope bob may read, where he may not
+	a.postedElsewhere("secret/plans", api.KindNote, "path:acme/api:ci/<b>x", "leaked pin")
 
 	if secret.SessionHandle == "" {
 		t.Fatal("no handle")
@@ -145,8 +167,8 @@ func TestResponsibilitiesPageShowsOnlyReadable(t *testing.T) {
 // Filters are GET parameters, and the list offers them.
 func TestResponsibilitiesFilters(t *testing.T) {
 	a := newApp(t, options{})
-	mine, _ := a.repoRoom(aliceDev, "a1", "acme/api")
-	his, _ := a.repoRoom(bobDev, "b1", "acme/web")
+	mine, _ := a.inRepo(aliceDev, "a1", "acme/api")
+	his, _ := a.inRepo(bobDev, "b1", "acme/web")
 	a.declare(aliceDev, mine.ID, api.Claims, "path:acme/api:ci")
 	a.declare(bobDev, his.ID, api.Reviewing, "mr:acme/web:7")
 	a.declare(bobDev, his.ID, api.WaitingOn, "ticket:ABC-2")
@@ -189,13 +211,13 @@ func TestResponsibilitiesFilters(t *testing.T) {
 // The search box answers like barcamp_who: the same rows in the same order.
 func TestResponsibilitiesSearch(t *testing.T) {
 	a := newApp(t, options{})
-	mine, room := a.repoRoom(aliceDev, "a1", "acme/api")
-	his, _ := a.repoRoom(bobDev, "b1", "acme/api")
-	third, _ := a.repoRoom(carolDev, "c1", "acme/api")
+	mine, _ := a.inRepo(aliceDev, "a1", "acme/api")
+	his, _ := a.inRepo(bobDev, "b1", "acme/api")
+	third, _ := a.inRepo(carolDev, "c1", "acme/api")
 	a.declare(bobDev, his.ID, api.WorkingOn, "path:acme/api:ci/pipeline/a.yml")
 	a.declare(carolDev, third.ID, api.Reviewing, "repo:acme/api")
 	a.declare(aliceDev, mine.ID, api.Claims, "path:acme/api:ci")
-	a.pin(aliceDev, mine.ID, room.ID, "path:acme/api:ci", "pinned on the parent")
+	a.pin(aliceDev, mine.ID, "path:acme/api:ci", "pinned on the parent")
 	b := a.login("alice", "acme-devs")
 	// for the whole repository also the three that stand in it
 	for _, c := range []struct {
@@ -241,8 +263,8 @@ func TestResponsibilitiesSearch(t *testing.T) {
 // on them.
 func TestResponsibilitiesPaging(t *testing.T) {
 	a := newApp(t, options{})
-	mine, _ := a.repoRoom(aliceDev, "a1", "acme/api")
-	secret, _ := a.repoRoom(carolDev, "c1", "secret/plans")
+	mine, _ := a.inRepo(aliceDev, "a1", "acme/api")
+	secret, _ := a.inRepo(carolDev, "c1", "secret/plans")
 	declare := func(token, session, repo string, n int) {
 		var scopes []string
 		for i := range n {
@@ -295,17 +317,16 @@ func TestSessionPageLinksResponsibilities(t *testing.T) {
 // whose message is deleted goes.
 func TestResponsibilitiesOfAnUnreadableSession(t *testing.T) {
 	a := newApp(t, options{})
-	secret, secretRoom := a.repoRoom(carolDev, "c1", "secret/plans")
+	secret, _ := a.inRepo(carolDev, "c1", "secret/plans")
 	a.declare(carolDev, secret.ID, api.WaitingOn, "ticket:SEC-1")
 	b := a.login("bob", "acme-devs")
 	lacks(t, "list", board(t, b, ""), "SEC-1")
 	lacks(t, "search", board(t, b, "?scope=ticket:SEC-1"), secret.ID)
 
 	// bob's repository takes up the ticket, which opens it to him
-	his, _ := a.repoRoom(bobDev, "b1", "acme/api")
-	if s := a.apiAs(bobDev, "POST", "/api/v1/rooms/join", api.JoinRoomRequest{SessionID: his.ID, Kind: api.RoomTask, Key: "SEC-1"}, nil); s != http.StatusOK {
-		t.Fatalf("join: %d", s)
-	}
+	his, _ := a.inRepo(bobDev, "b1", "acme/api")
+	a.postAs(bobDev, api.PostMessageRequest{SessionID: his.ID, Kind: api.KindNote, Body: "taking it up",
+		Scope: &api.Scope{Kind: api.ScopeTicket, Key: "SEC-1"}})
 	for _, q := range []string{"", "?scope=ticket:SEC-1"} {
 		body := board(t, b, q)
 		has(t, "row"+q, body, "SEC-1", "waiting on", `data-session="`+secret.ID+`"`, "not shown")
@@ -317,12 +338,12 @@ func TestResponsibilitiesOfAnUnreadableSession(t *testing.T) {
 		}
 	}
 
-	mine, room := a.repoRoom(aliceDev, "a1", "acme/api")
+	mine, _ := a.inRepo(aliceDev, "a1", "acme/api")
 	a.declare(aliceDev, mine.ID, api.Claims, "path:acme/api:ci")
-	note := a.pin(aliceDev, mine.ID, room.ID, "path:acme/api:ci", "short-lived pin")
-	a.pin(carolDev, secret.ID, secretRoom.ID, "ticket:SEC-1", "secret room pin")
+	note := a.pin(aliceDev, mine.ID, "path:acme/api:ci", "short-lived pin")
+	a.postedElsewhere("secret/plans", api.KindNote, "ticket:SEC-1", "secret repo pin")
 	has(t, "pinned", board(t, b, ""), "short-lived pin")
-	lacks(t, "pinned", board(t, b, ""), "secret room pin")
+	lacks(t, "pinned", board(t, b, ""), "secret repo pin")
 	if s := a.apiAs(aliceDev, "DELETE", "/api/v1/messages/"+note.ID, nil, nil); s != http.StatusNoContent {
 		t.Fatalf("delete: %d", s)
 	}
@@ -334,23 +355,23 @@ func TestResponsibilitiesOfAnUnreadableSession(t *testing.T) {
 // its reader may not read leaves a trace.
 func TestScopeHistoryPage(t *testing.T) {
 	a := newApp(t, options{})
-	mine, room := a.repoRoom(aliceDev, "a1", "acme/api")
-	secret, secretRoom := a.repoRoom(carolDev, "c1", "secret/plans")
-	post := func(token, session, roomID, scope string, kind api.MessageKind, subject, body string) api.Message {
+	mine, _ := a.inRepo(aliceDev, "a1", "acme/api")
+	secret, _ := a.inRepo(carolDev, "c1", "secret/plans")
+	post := func(token, session, scope string, kind api.MessageKind, subject, body string) api.Message {
 		t.Helper()
 		sc, err := api.ParseScope(scope, "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		return a.postAs(token, api.PostMessageRequest{SessionID: session, RoomID: roomID, Kind: kind, Scope: &sc,
+		return a.postAs(token, api.PostMessageRequest{SessionID: session, Kind: kind, Scope: &sc,
 			Subject: subject, Body: body})
 	}
-	first := post(aliceDev, mine.ID, room.ID, "path:acme/api:ci/a.yml", api.KindQuestion, "", "oldest <b>question</b> here")
-	post(carolDev, secret.ID, secretRoom.ID, "path:acme/api:ci", api.KindQuestion, "", "leaked question")
-	pinned := a.pin(aliceDev, mine.ID, room.ID, "path:acme/api:ci", "pinned note")
-	post(aliceDev, mine.ID, room.ID, "path:acme/api:ci/a.yml", api.KindQuestion, "About the runner", "body under a subject")
+	first := post(aliceDev, mine.ID, "path:acme/api:ci/a.yml", api.KindQuestion, "", "oldest <b>question</b> here")
+	a.postedElsewhere("secret/plans", api.KindQuestion, "path:acme/api:ci", "leaked question")
+	pinned := a.pin(aliceDev, mine.ID, "path:acme/api:ci", "pinned note")
+	post(aliceDev, mine.ID, "path:acme/api:ci/a.yml", api.KindQuestion, "About the runner", "body under a subject")
 
-	his, _ := a.repoRoom(bobDev, "b1", "acme/api")
+	his, _ := a.inRepo(bobDev, "b1", "acme/api")
 	var held api.DeclareResponse
 	sc := api.Scope{Kind: api.ScopePath, Repo: "acme/api", Key: "ci"}
 	a.apiAs(bobDev, "POST", "/api/v1/sessions/"+his.ID+"/responsibilities",
@@ -384,9 +405,9 @@ func TestScopeHistoryPage(t *testing.T) {
 
 	// pages
 	for i := range 3 {
-		s, r := a.repoRoom(aliceDev, fmt.Sprintf("p%d", i), "acme/api")
+		s, _ := a.inRepo(aliceDev, fmt.Sprintf("p%d", i), "acme/api")
 		for j := range 17 {
-			post(aliceDev, s.ID, r.ID, "repo:acme/api", api.KindQuestion, "", fmt.Sprintf("filler %d-%d", i, j))
+			post(aliceDev, s.ID, "repo:acme/api", api.KindQuestion, "", fmt.Sprintf("filler %d-%d", i, j))
 		}
 	}
 	body = board(t, b, "?scope=repo:acme/api")
@@ -400,6 +421,6 @@ func TestScopeHistoryPage(t *testing.T) {
 	lacks(t, "second page", older, "Older messages</a>", "leaked")
 
 	// none for an alert, which no provider knows
-	a.pin(aliceDev, mine.ID, room.ID, "alert:DiskFull", "about the disk")
+	a.pin(aliceDev, mine.ID, "alert:DiskFull", "about the disk")
 	lacks(t, "alert", board(t, b, "?scope=alert:DiskFull"), `id="messages-h"`, `id="past-h"`)
 }

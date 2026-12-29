@@ -95,10 +95,6 @@ spec:
               value: {{ .operatorsGroup | quote }}
             - name: BARCAMP_ADMINS_GROUP
               value: {{ .adminsGroup | quote }}
-            - name: BARCAMP_GENERAL_ROOM
-              value: {{ .generalRoom | quote }}
-            - name: BARCAMP_ROOM_LIMIT
-              value: {{ .roomLimit | quote }}
             - name: BARCAMP_SCOPE_KINDS
               value: {{ .scopeKinds | quote }}
             - name: BARCAMP_RESPONSIBILITY_MAX_TERM

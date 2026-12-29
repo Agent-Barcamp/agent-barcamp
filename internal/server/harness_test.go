@@ -47,8 +47,6 @@ func testConfig() Config {
 		DevAuth:             true,
 		OperatorsGroup:      "ops",
 		AdminsGroup:         "admins",
-		GeneralRoom:         "general",
-		RoomLimit:           3,
 		SessionSilentEnd:    24 * time.Hour,
 		TaskIdleClose:       14 * 24 * time.Hour,
 		TaskRetention:       30 * 24 * time.Hour,
@@ -225,7 +223,6 @@ func (c *client) register(harnessID, repo, branch string) api.RegisterSessionRes
 	c.must(http.StatusOK, "POST", "/api/v1/sessions", api.RegisterSessionRequest{
 		Harness: api.HarnessClaudeCode, HarnessSessionID: harnessID, Repo: repo,
 		Attributes: []api.Attribute{{Name: "branch", Value: branch}, {Name: "ticket", Value: ticket}},
-		AutoJoin:   []api.RoomRef{{Kind: api.RoomRepo, Key: repo}, {Kind: api.RoomTask, Key: ticket}, {Kind: api.RoomGeneral}},
 	}, &res)
 	return res
 }
@@ -235,6 +232,23 @@ func (c *client) post(req api.PostMessageRequest, header ...string) api.Message 
 	var m api.Message
 	c.must(http.StatusOK, "POST", "/api/v1/messages", req, &m, header...)
 	return m
+}
+
+// postedElsewhere stores a message about a scope in the room of a repository
+// the scope does not name, as helpers before 0.18.0 could post. It is pinned
+// like a note or a warning.
+func postedElsewhere(t *testing.T, r *replica, repo, person string, kind api.MessageKind, body string, sc api.Scope) {
+	t.Helper()
+	ctx := context.Background()
+	room, err := r.srv.Store.EnsureRoom(ctx, api.RoomRepo, repo, "")
+	if err == nil {
+		_, _, err = r.srv.Store.PostMessage(ctx, store.NewMessage{RoomID: room.ID, Author: api.Principal{Person: person},
+			Kind: kind, Body: body, Scope: &sc, Pin: kind != api.KindQuestion, ExpiresAt: time.Now().Add(time.Hour)},
+			func(store.Room, []store.Session, store.Message) []api.Delivery { return nil })
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // sseEvent is one event read from the stream.

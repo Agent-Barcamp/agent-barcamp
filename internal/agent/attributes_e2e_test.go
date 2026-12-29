@@ -26,7 +26,6 @@ var exampleConfig = api.SessionConfig{
 		{Name: "working_on", Label: "Working on", Source: api.AttributeSource{Type: api.SourceWorkingOn}},
 		{Name: "recent_paths", Label: "Recent files", Source: api.AttributeSource{Type: api.SourceRecentPaths}},
 	},
-	Rooms: api.RoomConfig{Rules: []api.RoomRule{{Kind: api.RoomTask, Attribute: "ticket"}}},
 }
 
 // The server's session configuration and the workstation's settings
@@ -61,11 +60,7 @@ func TestSessionAttributesEndToEnd(t *testing.T) {
 	if got := names(h.reg.Session.Attributes); !slices.Equal(got, []string{"branch=feat/PROJ-12-login", "ticket=PROJ-12", "note=secret plan"}) {
 		t.Fatalf("attributes %v", got)
 	}
-	// room rules of a configuration are ignored: the helper proposes none
-	if got := roomList(h.reg.Rooms); got != "" {
-		t.Fatalf("rooms %s", got)
-	}
-	// without a room, the server still says who is online where it works
+	// the server says who is online where it works
 	eventually(t, "the session online at its repository and ticket", func() bool {
 		var st api.Status
 		if err := h.local.Do(context.Background(), "GET", "/v1/status?harness_session_id=m1", nil, &st); err != nil {
@@ -157,24 +152,6 @@ func TestSessionAttributesEndToEnd(t *testing.T) {
 	}
 }
 
-// An older helper sends a branch and a ticket instead of attributes; the
-// server maps them and joins the ticket's room as before.
-func TestOldHelperRegistration(t *testing.T) {
-	ts := realServer(t)
-	old := client.New(ts.URL, "dev:carol:acme-devs")
-	res, err := old.RegisterSession(context.Background(), api.RegisterSessionRequest{
-		Harness: api.HarnessCodex, HarnessSessionID: "o1", Repo: "acme/api", Branch: "feat/PROJ-3-x", Ticket: "PROJ-3"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := names(res.Session.Attributes); !slices.Equal(got, []string{"workstation=dev", "branch=feat/PROJ-3-x", "ticket=PROJ-3"}) {
-		t.Fatalf("attributes %v", got)
-	}
-	if got := roomList(res.Rooms); got != "repo:acme/api,task:PROJ-3" {
-		t.Fatalf("rooms %s", got)
-	}
-}
-
 // A server configuration that names a local source is ignored as a whole:
 // the helper falls back to its defaults and runs nothing.
 func TestHelperIgnoresServerConfigWithLocalSources(t *testing.T) {
@@ -192,19 +169,9 @@ func TestHelperIgnoresServerConfigWithLocalSources(t *testing.T) {
 	}
 }
 
-func roomList(rooms []api.Room) string {
-	var out []string
-	for _, r := range rooms {
-		out = append(out, string(r.Kind)+":"+r.Key)
-	}
-	slices.Sort(out)
-	return strings.Join(out, ",")
-}
-
-// What the server says was warned about lately reaches the session start: a
-// session that still is in a room, joined before 0.18.0, gets it when it
-// registers again.
-func TestRegistrationPassesRecentWarningsOn(t *testing.T) {
+// A warning about a repository, posted before a session starts there, still
+// reaches it: the server delivers the pinned message to it as it arrives.
+func TestRepositoryWarningReachesALaterSession(t *testing.T) {
 	ts := realServer(t)
 	dir, err := os.MkdirTemp("", "bcw")
 	if err != nil {
@@ -217,39 +184,29 @@ func TestRegistrationPassesRecentWarningsOn(t *testing.T) {
 	}
 	h := startHelperAt(t, nil, paths, nil)
 	bob := client.New(ts.URL, "dev:bob:acme-devs")
-	bs, err := bob.RegisterSession(context.Background(), api.RegisterSessionRequest{Harness: api.HarnessCodex, HarnessSessionID: "b1", Repo: "acme/api"})
+	// a second workstation of bob's, whose session warns
+	ws, err := bob.EnrolWorkstation(context.Background(), api.EnrolWorkstationRequest{Name: "bobs"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var room string
-	for _, r := range bs.Rooms {
-		if r.Kind == api.RoomRepo {
-			room = r.ID
-		}
+	bob = client.New(ts.URL, ws.Credential)
+	bs, err := bob.RegisterSession(context.Background(), api.RegisterSessionRequest{Harness: api.HarnessCodex, HarnessSessionID: "b1", Repo: "acme/api",
+		Attributes: []api.Attribute{}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	var warned api.Message
-	if err := bob.Do(context.Background(), "POST", "/api/v1/messages", api.PostMessageRequest{SessionID: bs.Session.ID, RoomID: room, Kind: api.KindWarning, Body: "GetUserProfile is renamed to FetchUserProfile"}, &warned, nil); err != nil {
+	warned, err := bob.PostMessage(context.Background(), api.PostMessageRequest{SessionID: bs.Session.ID, Kind: api.KindWarning,
+		Scope: &api.Scope{Kind: api.ScopeRepo, Repo: "acme/api"}, Body: "GetUserProfile is renamed to FetchUserProfile"}, "")
+	if err != nil {
 		t.Fatal(err)
 	}
 	repo := gitRepo(t, "git@git.example.org:acme/api.git", "main")
-	register := func() (res api.RegisterSessionResponse) {
-		t.Helper()
-		if err := h.local.Do(context.Background(), "POST", "/v1/sessions", api.HelperRegisterRequest{Harness: api.HarnessCodex, HarnessSessionID: "a1", Cwd: repo, PID: os.Getpid()}, &res); err != nil {
+	h.register(t, api.HelperRegisterRequest{Harness: api.HarnessCodex, HarnessSessionID: "a1", Cwd: repo, PID: os.Getpid()})
+	eventually(t, "the warning at the session", func() bool {
+		var res api.HelperBoundaryResponse
+		if err := h.local.Do(context.Background(), "POST", "/v1/sessions/a1/boundary", api.HelperBoundaryRequest{Event: api.BoundaryPostToolUse}, &res); err != nil {
 			t.Fatal(err)
 		}
-		return res
-	}
-	first := register()
-	if len(first.RecentWarnings) != 0 {
-		t.Fatalf("a session in no room: recent warnings = %+v", first.RecentWarnings)
-	}
-	h.joinRoom(t, first.Session.ID, api.RoomRepo, "acme/api")
-	// the helper registers again, as after the server forgot the session
-	h.agent.mu.Lock()
-	h.agent.st.Sessions["a1"].ServerID = ""
-	h.agent.mu.Unlock()
-	res := register()
-	if len(res.RecentWarnings) != 1 || res.RecentWarnings[0].ID != warned.ID {
-		t.Fatalf("recent warnings = %+v", res.RecentWarnings)
-	}
+		return slices.Contains(res.MessageIDs, warned.ID)
+	})
 }

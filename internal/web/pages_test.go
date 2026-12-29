@@ -17,9 +17,9 @@ import (
 // The web UI reads and manages; it sends no messages.
 func TestNoComposer(t *testing.T) {
 	a := newApp(t, options{})
-	_, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
-	q := a.postAs(bobDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindQuestion, Body: "Anyone on refill?"})
-	a.postAs(aliceDev, api.PostMessageRequest{RoomID: room.ID, ThreadID: q.ID, Kind: api.KindAnswer, Body: "Following up"})
+	_, here := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
+	q := a.postAs(bobDev, api.PostMessageRequest{Scope: &here, Kind: api.KindQuestion, Body: "Anyone on refill?"})
+	a.postAs(aliceDev, api.PostMessageRequest{ThreadID: q.ID, Kind: api.KindAnswer, Body: "Following up"})
 	alice := a.login("alice", "acme-devs")
 	for _, path := range []string{"/messages/" + q.ID, "/responsibilities?scope=repo:acme/api"} {
 		if _, body, _ := alice.get(path); strings.Contains(body, "<textarea") || strings.Contains(body, "class=\"composer\"") {
@@ -32,9 +32,9 @@ func TestNoComposer(t *testing.T) {
 // newer replies fill the page.
 func TestReplyLinksOpenTheirThread(t *testing.T) {
 	a := newApp(t, options{})
-	_, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
-	q := a.postAs(bobDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindQuestion, Body: "Which retry budget?"})
-	reply := a.postAs(aliceDev, api.PostMessageRequest{RoomID: room.ID, ThreadID: q.ID, Kind: api.KindAnswer, Body: "The zebra budget"})
+	_, here := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
+	q := a.postAs(bobDev, api.PostMessageRequest{Scope: &here, Kind: api.KindQuestion, Body: "Which retry budget?"})
+	reply := a.postAs(aliceDev, api.PostMessageRequest{ThreadID: q.ID, Kind: api.KindAnswer, Body: "The zebra budget"})
 	alice := a.login("alice", "acme-devs")
 	_, body, _ := alice.get("/search?q=zebra")
 	if !strings.Contains(body, `href="/messages/`+reply.ID+`"`) {
@@ -52,7 +52,7 @@ func TestReplyLinksOpenTheirThread(t *testing.T) {
 		if i%15 == 0 {
 			writer, _ = a.register(aliceDev, fmt.Sprintf("writer-%d", i), "acme/api", "test")
 		}
-		a.postAs(aliceDev, api.PostMessageRequest{SessionID: writer.ID, RoomID: room.ID, ThreadID: q.ID, Kind: api.KindNote, Body: fmt.Sprintf("later %02d", i)})
+		a.postAs(aliceDev, api.PostMessageRequest{SessionID: writer.ID, ThreadID: q.ID, Kind: api.KindNote, Body: fmt.Sprintf("later %02d", i)})
 	}
 	_, body, _ = alice.get("/messages/" + q.ID)
 	older := regexp.MustCompile(`href="(/messages/` + q.ID + `\?before=\d+)">Earlier replies</a>`).FindStringSubmatch(body)
@@ -102,7 +102,7 @@ func TestHeldPartReview(t *testing.T) {
 			next.ServeHTTP(w, r)
 		})
 	}})
-	sess, _ := a.repoRoom(aliceDev, "a1", "acme/api")
+	sess, _ := a.inRepo(aliceDev, "a1", "acme/api")
 	a.uploadTurn(aliceDev, sess.ID, 1, "harmless")
 	a.uploadTurn(aliceDev, sess.ID, 2, "deploy it\nexport X=sk-live-123456 now")
 	ctx := context.Background()
@@ -155,9 +155,9 @@ func TestHeldPartReview(t *testing.T) {
 // a refused query on the search page with what to change.
 func TestSearchResults(t *testing.T) {
 	a := newApp(t, options{})
-	sess, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
-	a.postAs(aliceDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "the quokka budget in `client.Do`, see [notes](https://example.com/notes)"})
-	a.postAs(aliceDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "only quokka here"})
+	sess, here := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
+	a.postAs(aliceDev, api.PostMessageRequest{Scope: &here, Kind: api.KindNote, Body: "the quokka budget in `client.Do`, see [notes](https://example.com/notes)"})
+	a.postAs(aliceDev, api.PostMessageRequest{Scope: &here, Kind: api.KindNote, Body: "only quokka here"})
 	a.putTurn(aliceDev, sess.ID, 1, api.TranscriptEntry{At: time.Now(), Role: "user", Content: "find the wombat"})
 	alice := a.login("alice", "acme-devs")
 	_, body, _ := alice.get("/search?q=quokka+budget")
@@ -197,11 +197,11 @@ func TestSearchResults(t *testing.T) {
 // message, and on request everything they may read.
 func TestJustHappenedScope(t *testing.T) {
 	a := newApp(t, options{})
-	_, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
-	a.postAs(bobDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindWarning, Body: "Renaming client.Do"})
+	_, here := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
+	a.postAs(bobDev, api.PostMessageRequest{Scope: &here, Kind: api.KindWarning, Body: "Renaming client.Do"})
 	for i := 0; i < 12; i++ {
 		_, r := a.register(bobDev, fmt.Sprintf("s%d", i), fmt.Sprintf("acme/svc-%d", i), "bumps")
-		a.postAs(bobDev, api.PostMessageRequest{RoomID: r.ID, Kind: api.KindNote, Body: fmt.Sprintf("Bumped %d dependencies", i)})
+		a.postAs(bobDev, api.PostMessageRequest{Scope: &r, Kind: api.KindNote, Body: fmt.Sprintf("Bumped %d dependencies", i)})
 	}
 	alice := a.login("alice", "acme-devs")
 	_, body, _ := alice.get("/")
@@ -297,15 +297,15 @@ func TestLongSession(t *testing.T) {
 // fell far behind reloads.
 func TestThreadPaging(t *testing.T) {
 	a := newApp(t, options{})
-	_, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
-	q := a.postAs(bobDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindQuestion, Body: "the first message"})
+	_, here := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
+	q := a.postAs(bobDev, api.PostMessageRequest{Scope: &here, Kind: api.KindQuestion, Body: "the first message"})
 	var writer api.Session
 	reply := func(i int) {
 		// a session may post only so much in a short time
 		if i%15 == 0 {
 			writer, _ = a.register(aliceDev, fmt.Sprintf("writer-%d", i), "acme/api", "test")
 		}
-		a.postAs(aliceDev, api.PostMessageRequest{SessionID: writer.ID, RoomID: room.ID, ThreadID: q.ID, Kind: api.KindNote, Body: fmt.Sprintf("reply %02d", i)})
+		a.postAs(aliceDev, api.PostMessageRequest{SessionID: writer.ID, ThreadID: q.ID, Kind: api.KindNote, Body: fmt.Sprintf("reply %02d", i)})
 	}
 	for i := range 50 {
 		reply(i)
@@ -344,8 +344,8 @@ func TestThreadPaging(t *testing.T) {
 // a heading for screen readers.
 func TestNarrowScreensAndHeadings(t *testing.T) {
 	a := newApp(t, options{})
-	sess, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
-	hello := a.postAs(bobDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "hello"})
+	sess, here := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
+	hello := a.postAs(bobDev, api.PostMessageRequest{Scope: &here, Kind: api.KindNote, Body: "hello"})
 	alice := a.login("alice", "acme-devs")
 	resp, err := a.ts.Client().Get(a.url + "/static/style.css")
 	if err != nil {
@@ -392,8 +392,8 @@ func TestPageScript(t *testing.T) {
 // clocks, days and absolute times, the Mine page's tables included.
 func TestTimesRenderLocal(t *testing.T) {
 	a := newApp(t, options{})
-	sess, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
-	note := a.postAs(bobDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "retry budget notes"})
+	sess, here := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
+	note := a.postAs(bobDev, api.PostMessageRequest{Scope: &here, Kind: api.KindNote, Body: "retry budget notes"})
 	a.uploadTurn(aliceDev, sess.ID, 1, "the retry budget")
 	alice := a.login("alice", "acme-devs")
 	if s, _, _ := alice.post("/sessions/"+sess.ID+"/pin", url.Values{"csrf": {alice.csrf()}, "reason": {"incident review"}}); s != http.StatusSeeOther {
@@ -425,10 +425,10 @@ func TestTimesRenderLocal(t *testing.T) {
 // matched, and the next page of hits through the server's offset.
 func TestSearchMatchAndPaging(t *testing.T) {
 	a := newApp(t, options{})
-	sess, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
-	a.postAs(aliceDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "the quokka budget is spent"})
-	a.postAs(aliceDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "budget talk about the quokka"})
-	a.postAs(aliceDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "only quokka here"})
+	sess, here := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
+	a.postAs(aliceDev, api.PostMessageRequest{Scope: &here, Kind: api.KindNote, Body: "the quokka budget is spent"})
+	a.postAs(aliceDev, api.PostMessageRequest{Scope: &here, Kind: api.KindNote, Body: "budget talk about the quokka"})
+	a.postAs(aliceDev, api.PostMessageRequest{Scope: &here, Kind: api.KindNote, Body: "only quokka here"})
 	for seq := 1; seq <= 3; seq++ {
 		a.putTurn(aliceDev, sess.ID, seq, api.TranscriptEntry{At: time.Now(), Role: "user", Content: fmt.Sprintf("raise the quokka budget, step %d", seq)})
 	}
@@ -450,7 +450,7 @@ func TestSearchMatchAndPaging(t *testing.T) {
 	}
 	for i := 0; i < 55; i++ {
 		writer, _ := a.register(aliceDev, fmt.Sprintf("writer-%d", i/20), "acme/api", "test")
-		a.postAs(aliceDev, api.PostMessageRequest{SessionID: writer.ID, RoomID: room.ID, Kind: api.KindNote, Body: fmt.Sprintf("wombat %d", i)})
+		a.postAs(aliceDev, api.PostMessageRequest{SessionID: writer.ID, Scope: &here, Kind: api.KindNote, Body: fmt.Sprintf("wombat %d", i)})
 	}
 	_, body, _ = alice.get("/search?q=wombat")
 	if !strings.Contains(body, `<a href="/search?offset=50&amp;q=wombat">More results</a>`) {

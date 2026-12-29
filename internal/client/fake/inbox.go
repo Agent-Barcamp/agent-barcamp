@@ -20,13 +20,6 @@ const (
 	InboxHeldTurn = "held_turn"
 )
 
-// InboxRoom is the room of an inbox item.
-type InboxRoom struct {
-	ID   string       `json:"id"`
-	Kind api.RoomKind `json:"kind"`
-	Key  string       `json:"key"`
-}
-
 // InboxAuthor is who asked a question, with the asking session's name.
 type InboxAuthor struct {
 	Person      string `json:"person"`
@@ -43,7 +36,8 @@ type InboxItem struct {
 	CreatedAt   time.Time    `json:"created_at"`
 	Reason      string       `json:"reason,omitempty"`
 	DismissedAt *time.Time   `json:"dismissed_at,omitempty"`
-	Room        *InboxRoom   `json:"room,omitempty"`
+	About       *api.Scope   `json:"about,omitempty"`
+	Direct      bool         `json:"direct,omitempty"`
 	ThreadID    string       `json:"thread_id,omitempty"`
 	Author      *InboxAuthor `json:"author,omitempty"`
 	Body        string       `json:"body,omitempty"`
@@ -65,18 +59,6 @@ func (s *Server) InboxReads() int { s.mu.Lock(); defer s.mu.Unlock(); return s.i
 // ForgetEvents drops the events so far, so a new stream replays none of
 // them, as one past the real server's replay window would.
 func (s *Server) ForgetEvents() { s.mu.Lock(); s.events = nil; s.mu.Unlock() }
-
-// Rooms returns every room.
-func (s *Server) Rooms() []api.Room {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var out []api.Room
-	for id := range s.rooms {
-		out = append(out, s.roomLocked(id))
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out
-}
 
 // Dismissals returns the inbox items person dismissed.
 func (s *Server) Dismissals(person string) []string {
@@ -143,9 +125,8 @@ func (s *Server) inboxLocked(person string, scope inboxScope) []InboxItem {
 		if m.Kind != api.KindQuestion || s.answeredLocked(m) || dismissed != scope.dismissed {
 			continue
 		}
-		room := s.rooms[m.RoomID]
 		asks := func(session string) bool {
-			return (room.Kind == api.RoomDirect && s.members[m.RoomID][session]) || slices.Contains(m.Mentions, session)
+			return slices.Contains(s.between[m.ID], session) || slices.Contains(m.Mentions, session)
 		}
 		to := ""
 		for id := range mine {
@@ -163,7 +144,7 @@ func (s *Server) inboxLocked(person string, scope inboxScope) []InboxItem {
 		}
 		item := InboxItem{
 			ID: m.ID, Type: InboxQuestion, CreatedAt: m.CreatedAt, Reason: reason,
-			Room:     &InboxRoom{ID: room.ID, Kind: room.Kind, Key: room.Key},
+			About: m.About, Direct: m.Direct,
 			ThreadID: thread, Author: author, Body: m.Body, ToSessionID: s.askedTo[m.ID],
 		}
 		if dismissed {

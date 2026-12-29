@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -164,26 +165,23 @@ func TestSessionConfigValidate(t *testing.T) {
 			{Name: "change_request", Source: AttributeSource{Type: SourceChangeRequest}},
 			{Name: "off", Disabled: true},
 		},
-		Rooms: RoomConfig{Rules: []RoomRule{{Kind: RoomTask, Attribute: "ticket"}, {Kind: RoomRepo, Attribute: "branch"}}},
+		Rooms: json.RawMessage(`"whatever"`),
 	}
 	if err := ok.Validate(); err != nil {
 		t.Fatal(err)
 	}
 	for name, bad := range map[string]SessionConfig{
 		// The server's configuration must never run anything on a workstation.
-		"command":      {Attributes: []AttributeSpec{{Name: "x", Source: AttributeSource{Type: "command"}}}},
-		"env":          {Attributes: []AttributeSpec{{Name: "x", Source: AttributeSource{Type: "env"}}}},
-		"git config":   {Attributes: []AttributeSpec{{Name: "x", Source: AttributeSource{Type: "git_config"}}}},
-		"unknown":      {Attributes: []AttributeSpec{{Name: "x", Source: AttributeSource{Type: "file"}}}},
-		"bad regex":    {Attributes: []AttributeSpec{{Name: "x", Source: AttributeSource{Type: SourceBranchRegex, Pattern: "("}}}},
-		"no pattern":   {Attributes: []AttributeSpec{{Name: "x", Source: AttributeSource{Type: SourceBranchRegex}}}},
-		"bad name":     {Attributes: []AttributeSpec{{Name: "X", Source: AttributeSource{Type: SourceGitBranch}}}},
-		"duplicate":    {Attributes: []AttributeSpec{{Name: "x", Source: AttributeSource{Type: SourceGitBranch}}, {Name: "x", Source: AttributeSource{Type: SourceGitBranch}}}},
-		"visibility":   {Attributes: []AttributeSpec{{Name: "x", Source: AttributeSource{Type: SourceGitBranch}, Visibility: "all"}}},
-		"max length":   {Attributes: []AttributeSpec{{Name: "x", Source: AttributeSource{Type: SourceGitBranch}, MaxLength: MaxAttributeValue + 1}}},
-		"direct rule":  {Rooms: RoomConfig{Rules: []RoomRule{{Kind: RoomDirect, Attribute: "x"}}}},
-		"general rule": {Rooms: RoomConfig{Rules: []RoomRule{{Kind: RoomGeneral, Attribute: "x"}}}},
-		"rule no attr": {Rooms: RoomConfig{Rules: []RoomRule{{Kind: RoomTask}}}},
+		"command":    {Attributes: []AttributeSpec{{Name: "x", Source: AttributeSource{Type: "command"}}}},
+		"env":        {Attributes: []AttributeSpec{{Name: "x", Source: AttributeSource{Type: "env"}}}},
+		"git config": {Attributes: []AttributeSpec{{Name: "x", Source: AttributeSource{Type: "git_config"}}}},
+		"unknown":    {Attributes: []AttributeSpec{{Name: "x", Source: AttributeSource{Type: "file"}}}},
+		"bad regex":  {Attributes: []AttributeSpec{{Name: "x", Source: AttributeSource{Type: SourceBranchRegex, Pattern: "("}}}},
+		"no pattern": {Attributes: []AttributeSpec{{Name: "x", Source: AttributeSource{Type: SourceBranchRegex}}}},
+		"bad name":   {Attributes: []AttributeSpec{{Name: "X", Source: AttributeSource{Type: SourceGitBranch}}}},
+		"duplicate":  {Attributes: []AttributeSpec{{Name: "x", Source: AttributeSource{Type: SourceGitBranch}}, {Name: "x", Source: AttributeSource{Type: SourceGitBranch}}}},
+		"visibility": {Attributes: []AttributeSpec{{Name: "x", Source: AttributeSource{Type: SourceGitBranch}, Visibility: "all"}}},
+		"max length": {Attributes: []AttributeSpec{{Name: "x", Source: AttributeSource{Type: SourceGitBranch}, MaxLength: MaxAttributeValue + 1}}},
 	} {
 		if err := bad.Validate(); err == nil {
 			t.Errorf("%s: no error", name)

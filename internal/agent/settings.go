@@ -60,8 +60,6 @@ type settings struct {
 	// Attributes, when set, take precedence over the server's declarations
 	// of the same names; see mergeConfig.
 	Attributes []localAttribute `json:"attributes,omitempty"`
-	// Rooms is checked and ignored: helpers before 0.18.0 joined by it.
-	Rooms api.RoomConfig `json:"rooms"`
 }
 
 // repositorySettings says how the repository is read from the session's
@@ -129,7 +127,7 @@ func (s settings) validate() error {
 			}
 		}
 	}
-	errs = append(errs, api.ValidateSessionConfig(specs, s.Rooms, localSourceType))
+	errs = append(errs, api.ValidateSessionConfig(specs, localSourceType))
 	switch s.Forge {
 	case "", forgeGitHub, forgeGitLab:
 	default:

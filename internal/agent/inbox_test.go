@@ -35,13 +35,8 @@ func TestForYouFollowsTheInbox(t *testing.T) {
 		t.Fatal("the helper never read the inbox")
 	}
 
-	general := ""
-	for _, r := range srv.Rooms() {
-		if r.Kind == api.RoomGeneral {
-			general = r.ID
-		}
-	}
-	asked := srv.Post(bob.Owner, api.PostMessageRequest{SessionID: bob.ID, RoomID: general, Kind: api.KindQuestion, Body: "Alice, is the migration done?", Mentions: []string{other.ID}})
+	asked := srv.Post(bob.Owner, api.PostMessageRequest{SessionID: bob.ID, Kind: api.KindQuestion, Body: "Alice, is the migration done?", Mentions: []string{other.ID},
+		Scope: &api.Scope{Kind: api.ScopeRepo, Repo: "acme/api"}})
 	eventually(t, "two items for you", func() bool { return h.status(t, "unknown").ForYou == 2 })
 
 	var inbox fake.Inbox
@@ -63,7 +58,7 @@ func TestForYouFollowsTheInbox(t *testing.T) {
 
 	// An answer by a session clears the question.
 	writer := h.register(t, api.HelperRegisterRequest{Harness: api.HarnessCodex, HarnessSessionID: "writer"})
-	answer := api.PostMessageRequest{SessionID: writer.Session.ID, RoomID: general, Kind: api.KindAnswer, ThreadID: inbox.Items[0].ThreadID, Body: "Yes, since Monday."}
+	answer := api.PostMessageRequest{SessionID: writer.Session.ID, Kind: api.KindAnswer, ThreadID: inbox.Items[0].ThreadID, Body: "Yes, since Monday."}
 	if err := h.local.Do(context.Background(), "POST", "/v1/messages", answer, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -124,13 +119,8 @@ func TestStatusCountsHeldTurnsApart(t *testing.T) {
 	bob := srv.AddSession("bob", api.HarnessCodex, "acme/api")
 	srv.Quarantine(mine.ID, 4)
 	eventually(t, "one held turn", func() bool { st := h.status(t, "unknown"); return st.ForYou == 1 && st.HeldTurns == 1 })
-	general := ""
-	for _, r := range srv.Rooms() {
-		if r.Kind == api.RoomGeneral {
-			general = r.ID
-		}
-	}
-	srv.Post(bob.Owner, api.PostMessageRequest{SessionID: bob.ID, RoomID: general, Kind: api.KindQuestion, Body: "Alice, done?", Mentions: []string{mine.ID}})
+	srv.Post(bob.Owner, api.PostMessageRequest{SessionID: bob.ID, Kind: api.KindQuestion, Body: "Alice, done?", Mentions: []string{mine.ID},
+		Scope: &api.Scope{Kind: api.ScopeRepo, Repo: "acme/api"}})
 	eventually(t, "a question and a held turn", func() bool { st := h.status(t, "unknown"); return st.ForYou == 2 && st.HeldTurns == 1 })
 }
 

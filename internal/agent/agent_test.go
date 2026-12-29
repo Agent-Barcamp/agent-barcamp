@@ -197,17 +197,6 @@ type testHelper struct {
 	done   chan error
 }
 
-// joinRoom joins a session to a room as a client before 0.18.0 does, and
-// returns the room's id: what tests that post into a room need.
-func (h *testHelper) joinRoom(t *testing.T, sessionID string, kind api.RoomKind, key string) string {
-	t.Helper()
-	var room api.Room
-	if err := h.local.Do(context.Background(), "POST", "/v1/rooms/join", api.JoinRoomRequest{SessionID: sessionID, Kind: kind, Key: key}, &room); err != nil {
-		t.Fatal(err)
-	}
-	return room.ID
-}
-
 func startHelper(t *testing.T, srv *fake.Server, mod func(*Config)) *testHelper {
 	t.Helper()
 	// a short directory keeps the socket path under the OS limit
@@ -380,19 +369,19 @@ func TestBoundaryWarningsAndRetractedBeforeDelivery(t *testing.T) {
 	h := startHelper(t, srv, nil)
 	transcript := filepath.Join(h.dir, "c2.jsonl")
 	inbox := newFakeInbox(t, h.dir, transcript)
-	reg := h.register(t, api.HelperRegisterRequest{Harness: api.HarnessClaudeCode, HarnessSessionID: "c2", TranscriptPath: transcript, InboxSocket: inbox.path})
-	room := h.joinRoom(t, reg.Session.ID, api.RoomRepo, "acme/web")
+	reg := h.register(t, api.HelperRegisterRequest{Harness: api.HarnessClaudeCode, HarnessSessionID: "c2", TranscriptPath: transcript, InboxSocket: inbox.path,
+		Cwd: gitRepo(t, "git@git.example.org:acme/web.git", "main")})
 	bob := srv.AddSession("bob", api.HarnessClaudeCode, "")
 	eventually(t, "the event stream", func() bool { return srv.Connects() > 0 })
 
-	w1 := srv.Post(bob.Owner, api.PostMessageRequest{RoomID: room, Kind: api.KindWarning, Body: "dropping table x"})
-	note := srv.Post(bob.Owner, api.PostMessageRequest{RoomID: room, Kind: api.KindNote, Body: "fyi"})
+	w1 := srv.Post(bob.Owner, api.PostMessageRequest{Scope: &api.Scope{Kind: api.ScopeRepo, Repo: "acme/web"}, Kind: api.KindWarning, Body: "dropping table x"})
+	note := srv.Post(bob.Owner, api.PostMessageRequest{Scope: &api.Scope{Kind: api.ScopeRepo, Repo: "acme/web"}, Kind: api.KindNote, Body: "fyi"})
 	time.Sleep(100 * time.Millisecond)
 	if n := len(inbox.contents()); n != 0 {
 		t.Fatalf("idle session got %d messages", n)
 	}
 	srv.Retract(w1.ID)
-	w2 := srv.Post(bob.Owner, api.PostMessageRequest{RoomID: room, Kind: api.KindWarning, Body: "renaming y"})
+	w2 := srv.Post(bob.Owner, api.PostMessageRequest{Scope: &api.Scope{Kind: api.ScopeRepo, Repo: "acme/web"}, Kind: api.KindWarning, Body: "renaming y"})
 	eventually(t, "w2 queued", func() bool {
 		h.agent.mu.Lock()
 		defer h.agent.mu.Unlock()
@@ -517,7 +506,7 @@ func TestStatusAndResolve(t *testing.T) {
 	if err := h.local.Do(context.Background(), "GET", "/v1/status?harness_session_id=s1", nil, &st); err != nil {
 		t.Fatal(err)
 	}
-	if st.SessionID != reg.Session.ID || st.Server != srv.URL || len(st.Rooms) != 0 || st.Memory.State != api.MemoryOK {
+	if st.SessionID != reg.Session.ID || st.Server != srv.URL || st.Memory.State != api.MemoryOK {
 		t.Fatalf("status = %+v", st)
 	}
 	eventually(t, "connected", func() bool {
@@ -549,33 +538,19 @@ func TestStatusAndResolve(t *testing.T) {
 		t.Fatalf("hold = %v", err)
 	}
 
-	// pass-through of the room routes of clients before 0.18.0: join, post,
-	// history, leave
-	var room api.Room
-	if err := h.local.Do(context.Background(), "POST", "/v1/rooms/join", api.JoinRoomRequest{SessionID: reg.Session.ID, Kind: api.RoomRepo, Key: "acme/web"}, &room); err != nil {
-		t.Fatal(err)
-	}
-	_ = h.local.Do(context.Background(), "GET", "/v1/status?harness_session_id=s1", nil, &st)
-	if len(st.Rooms) != 1 || st.Rooms[0].Key != "acme/web" {
-		t.Fatalf("rooms after join = %+v", st.Rooms)
-	}
+	// pass-through of a post and its thread, and of the server's refusal
+	note := api.PostMessageRequest{SessionID: reg.Session.ID, Kind: api.KindNote, Body: "hello", Scope: &api.Scope{Kind: api.ScopeRepo, Repo: "acme/web"}}
 	var m api.Message
-	if err := h.local.Do(context.Background(), "POST", "/v1/messages", api.PostMessageRequest{SessionID: reg.Session.ID, RoomID: room.ID, Kind: api.KindNote, Body: "hello"}, &m); err != nil {
+	if err := h.local.Do(context.Background(), "POST", "/v1/messages", note, &m); err != nil {
 		t.Fatal(err)
 	}
-	var history []api.Message
-	if err := h.local.Do(context.Background(), "GET", "/v1/rooms/"+room.ID+"/messages?limit=5", nil, &history); err != nil || len(history) != 1 {
-		t.Fatalf("history = %+v, %v", history, err)
+	var page api.MessagePage
+	if err := h.local.Do(context.Background(), "GET", "/v1/messages/"+m.ID+"/thread?limit=5", nil, &page); err != nil || len(page.Messages) != 1 {
+		t.Fatalf("thread = %+v, %v", page, err)
 	}
-	if err := h.local.Do(context.Background(), "POST", "/v1/rooms/"+room.ID+"/leave", api.LeaveRoomRequest{SessionID: reg.Session.ID}, nil); err != nil {
-		t.Fatal(err)
-	}
-	_ = h.local.Do(context.Background(), "GET", "/v1/status?harness_session_id=s1", nil, &st)
-	if len(st.Rooms) != 0 {
-		t.Fatalf("rooms after leave = %+v", st.Rooms)
-	}
-	if err := h.local.Do(context.Background(), "POST", "/v1/rooms/join", api.JoinRoomRequest{SessionID: reg.Session.ID, Kind: api.RoomRepo, Key: "forbidden/x"}, &room); !errors.As(err, &le) || le.Status != 403 {
-		t.Fatalf("forbidden join = %v", err)
+	note.Scope = &api.Scope{Kind: api.ScopeRepo, Repo: "forbidden/x"}
+	if err := h.local.Do(context.Background(), "POST", "/v1/messages", note, &m); !errors.As(err, &le) || le.Status != 403 {
+		t.Fatalf("forbidden post = %v", err)
 	}
 }
 
@@ -683,10 +658,7 @@ func TestStatusNamesThePlacesAndWhoIsThere(t *testing.T) {
 	srv.AddSession("bob", api.HarnessCodex, "acme/api")
 	srv.AddSession("carol", api.HarnessCodex, "acme/api")
 	repo := gitRepo(t, "git@git.example.org:acme/api.git", "main")
-	reg := h.register(t, api.HelperRegisterRequest{Harness: api.HarnessClaudeCode, HarnessSessionID: "p1", Cwd: repo, PID: os.Getpid()})
-	if len(reg.Rooms) != 0 {
-		t.Fatalf("registered in rooms %+v", reg.Rooms)
-	}
+	h.register(t, api.HelperRegisterRequest{Harness: api.HarnessClaudeCode, HarnessSessionID: "p1", Cwd: repo, PID: os.Getpid()})
 	var st api.Status
 	eventually(t, "who is online in the repository", func() bool {
 		if err := h.local.Do(context.Background(), "GET", "/v1/status?harness_session_id=p1", nil, &st); err != nil {
@@ -694,12 +666,12 @@ func TestStatusNamesThePlacesAndWhoIsThere(t *testing.T) {
 		}
 		return st.Online == 3
 	})
-	if want := []api.StatusPlace{{Kind: api.ScopeRepo, Key: "acme/api", Online: 3}}; !slices.Equal(st.Places, want) || len(st.Rooms) != 0 {
-		t.Fatalf("places %+v, rooms %+v", st.Places, st.Rooms)
+	if want := []api.StatusPlace{{Kind: api.ScopeRepo, Key: "acme/api", Online: 3}}; !slices.Equal(st.Places, want) {
+		t.Fatalf("places %+v", st.Places)
 	}
 }
 
-// Presence events reach only members of a room, so the helper polls who is
+// No presence events of others reach a workstation, so the helper polls who is
 // online with its heartbeat: one request per repository however many
 // sessions work there, naming one of them, and none for a status line.
 func TestPresenceIsPolledOncePerPlace(t *testing.T) {

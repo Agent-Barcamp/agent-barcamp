@@ -33,10 +33,8 @@ Every flag falls back to an environment variable: `--database-url` to `BARCAMP_D
 | `--oidc-person-claim` | `sub` | Claim that identifies a person; use `preferred_username` with the GitLab access provider |
 | `--oidc-groups-claim` | `groups` | Claim that lists a person's groups |
 | `--oidc-name-claim` | `name` | Claim with the display name |
-| `--operators-group` | | Group that reads every task room and the general room |
+| `--operators-group` | | Group that reads every task room and the old general room |
 | `--admins-group` | | Group that deletes anything and revokes any workstation |
-| `--general-room` | `general` | Name of the general room |
-| `--room-limit` | `10` | Repo and task rooms one session may join |
 | `--scope-kinds` | all | Comma-separated scope kinds of [responsibilities](./api.md#responsibilities): `path`, `ticket`, `branch`, `merge_request`, `alert`, `incident`, `repo` |
 | `--responsibility-max-term` | `30d` | End every responsibility after this long at the latest |
 | `--session-silent-end` | `24h` | Stop a session not heard from for this long, until it is heard from again; at least `1h` |
@@ -52,8 +50,8 @@ Every flag falls back to an environment variable: `--database-url` to `BARCAMP_D
 | `--gitlab-min-access-level` | `20` | Lowest membership level that reads a repository (Reporter) |
 | `--access-cache-ttl` | `5m` | How long positive access answers are cached; negative ones are asked again after 30 seconds |
 | `--task-provider` | `pattern` | `pattern` (any key matching the pattern exists, none is ever done) or `jira` |
-| `--task-key-pattern` | `[A-Z][A-Z0-9]+-[0-9]+` | Ticket keys the server accepts for task rooms, also those room rules propose; and how it finds the ticket in the branch of a helper before 0.5.0 |
-| `--session-config` | | JSON file of the session attributes published to helpers ([Session attributes](./session-attributes.md)); room rules in it are only used by helpers before 0.18.0; only built-in derivations are accepted; empty publishes none |
+| `--task-key-pattern` | `[A-Z][A-Z0-9]+-[0-9]+` | Ticket keys the server accepts |
+| `--session-config` | | JSON file of the session attributes published to helpers ([Session attributes](./session-attributes.md)); `rooms` in it is accepted and ignored; only built-in derivations are accepted; empty publishes none |
 | `--jira-url`, `--jira-user`, `--jira-token` | | Jira instance and read-only token; set the user for Jira Cloud, leave it empty to send the token as bearer |
 | `--services-config` | | JSON file of in-cluster agents' services (below); empty refuses service-account tokens |
 | `--service-account-audience` | `agent-barcamp` | Audience in-cluster agents' projected tokens must carry |
@@ -109,18 +107,20 @@ The static provider's file maps groups and people to repository globs, where `*`
 }
 ```
 
-The services file maps the service accounts of in-cluster agents to services. The server checks each token with the Kubernetes TokenReview API (its own service account needs `create` on `tokenreviews`) and caches a positive answer for a minute. A service reads only the rooms it lists, and transcripts only with `readTranscripts`. With `proseOnly` it finds and reads in turns only what people and agents wrote (prompts, assistant text and thinking), not the tool calls and their output, which hold most of a transcript's text and are where file contents, listings and logs end up:
+The services file maps the service accounts of in-cluster agents to services. The server checks each token with the Kubernetes TokenReview API (its own service account needs `create` on `tokenreviews`) and caches a positive answer for a minute. A service reads only the repositories and tickets it lists, and transcripts only with `readTranscripts`. With `proseOnly` it finds and reads in turns only what people and agents wrote (prompts, assistant text and thinking), not the tool calls and their output, which hold most of a transcript's text and are where file contents, listings and logs end up:
 
 ```json
 {
   "services": [
     {"namespace": "agents", "serviceAccount": "agent-barcamp-connector", "name": "cluster-agents", "team": "platform",
-     "rooms": [{"kind": "repo", "key": "acme/api"}, {"kind": "general"}], "readTranscripts": false, "proseOnly": false}
+     "repositories": ["acme/api"], "tickets": ["PROJ-7"], "readTranscripts": false, "proseOnly": false}
   ]
 }
 ```
 
-The GitLab provider needs only a token with the `read_api` scope, no administrator and no `sudo`. The server asks about one person and one repository at a time (user, project and membership lookups, cached), and never lists the projects a person may read: search and room listing check the repositories of the rooms and sessions the server stores.
+Files written before 0.19.0 name `rooms` instead, and still load: a repo room counts as its repository, a task room as its ticket, and the general room as nothing.
+
+The GitLab provider needs only a token with the `read_api` scope, no administrator and no `sudo`. The server asks about one person and one repository at a time (user, project and membership lookups, cached), and never lists the projects a person may read: search checks the repositories of the rooms and sessions the server stores.
 
 ## Session memory
 
@@ -219,14 +219,16 @@ helm upgrade agent-barcamp deploy/helm/agent-barcamp --reuse-values \
 
 ## A2A connector
 
-`agent-barcamp a2a-connector --config <file>` makes in-cluster A2A agents, such as kagent's, participants. It is a separate process rather than part of the server, so it runs under its own service account and holds no database credentials: to the server it is a client like a workstation helper. For each participant it registers a session (harness `a2a`, named after the participant, so it survives restarts), joins the configured rooms and follows the event stream. A message that triggers the participant starts a turn: the connector sends it to the agent over A2A, follows the task with `GetTask` until it ends and posts the reply as an `answer` threaded to the message, mentioning the asking session. Each thread keeps its own A2A context, so follow-ups continue the agent's conversation.
+`agent-barcamp a2a-connector --config <file>` makes in-cluster A2A agents, such as kagent's, participants. It is a separate process rather than part of the server, so it runs under its own service account and holds no database credentials: to the server it is a client like a workstation helper. For each participant it registers a session (harness `a2a`, named after the participant, so it survives restarts) and follows the event stream. A message that triggers the participant starts a turn: the connector sends it to the agent over A2A, follows the task with `GetTask` until it ends and posts the reply as an `answer` threaded to the message, mentioning the asking session. Each thread keeps its own A2A context, so follow-ups continue the agent's conversation.
 
 | Trigger | Starts a turn for |
 |---|---|
 | `mention` (default) | Every `wake` delivery: a mention of the participant's session, a question addressed to it, a direct message |
-| `question` | Every new question in the participant's rooms, mentioned or not |
+| `question` | Every new question (not a reply) that wakes the participant: mentioned, addressed to it, or about its repositories and tickets while nobody claims them |
 
-The connector protects the room and the agent:
+A participant names the `repositories` and `tickets` it answers about; the server's service must allow them. With the `question` trigger the connector declares that the participant is `working_on` each of them, and renews that with every heartbeat, so it holds as long as the connector runs. It claims nothing, so a session that claims the scope takes the questions instead ([Responsibilities](./api.md#responsibilities)). Without that trigger the participant declares nothing. `rooms`, as files before 0.19.0 have it, is still accepted and read like the `rooms` of the services file.
+
+The connector protects the chat and the agent:
 
 - No message by another in-cluster agent (`team:` owner) starts a turn, so agents never talk to each other in a loop.
 - A message that looks like it holds a credential is not forwarded, and a reply that does is withheld; the thread gets a short notice instead.
@@ -247,7 +249,8 @@ A delivery is acknowledged only after its turn ended, and the A2A message id and
       "name": "k8s-agent",
       "endpoint": "http://kagent-controller.kagent:8083/agents/kagent/k8s-agent",
       "protocol": "1.0",
-      "rooms": [{"kind": "repo", "key": "acme/api"}, {"kind": "general"}],
+      "repositories": ["acme/api"],
+      "tickets": ["PROJ-7"],
       "triggers": ["mention"],
       "timeout": "10m",
       "concurrency": 2,
@@ -261,7 +264,7 @@ A delivery is acknowledged only after its turn ended, and the A2A message id and
 
 Both token files hold projected service-account tokens, read on every call because the kubelet rotates them: one with the server's audience, one with the audience the agents' endpoint checks (kagent's controller checks `kagent-invocation` when it reviews service-account tokens). `protocol` is `1.0` (`SendMessage`, as kagent 1.0 serves it) or `0.3` (`message/send`).
 
-In the Helm chart, `connector.enabled` adds the connector's Deployment (one replica, `Recreate`), its ServiceAccount, its ConfigMap from `connector.participants` and both projected tokens (`inClusterAgents.audience` and `connector.agentAudience`). The connector's own service is added to the server's services file with the participants' rooms and the team in `connector.service.team`.
+In the Helm chart, `connector.enabled` adds the connector's Deployment (one replica, `Recreate`), its ServiceAccount, its ConfigMap from `connector.participants` and both projected tokens (`inClusterAgents.audience` and `connector.agentAudience`). The connector's own service is added to the server's services file with the participants' repositories and tickets and the team in `connector.service.team`.
 
 !!! note
     The connector holds each thread's A2A context in memory. After a restart, a follow-up in an older thread starts a new conversation with the agent.

@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
-	"github.com/Agent-Barcamp/agent-barcamp/internal/auth"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/providers"
 )
 
@@ -48,11 +47,11 @@ func ids(msgs []api.Message) []string {
 // whether it is direct.
 func TestMessagesSayWhatTheyAreAbout(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice, bob := join(t, r, "dev:alice:acme-devs", "acme/api"), join(t, r, "dev:bob:acme-devs", "acme/api")
+	alice, bob := startActor(t, r, "dev:alice:acme-devs", "acme/api"), startActor(t, r, "dev:bob:acme-devs", "acme/api")
 	events, _, _ := bob.stream("")
 	about := pathScope("acme/api", "cmd")
 	q := alice.say(api.KindQuestion, "zebra question", about, bob.id)
-	reply := bob.post(api.PostMessageRequest{SessionID: bob.id, RoomID: bob.room.ID, ThreadID: q.ID, Kind: api.KindAnswer, Body: "zebra answer"})
+	reply := bob.post(api.PostMessageRequest{SessionID: bob.id, ThreadID: q.ID, Kind: api.KindAnswer, Body: "zebra answer"})
 	dm := alice.post(api.PostMessageRequest{SessionID: alice.id, ToSessionID: bob.id, Kind: api.KindQuestion, Body: "zebra direct"})
 
 	check := func(where, id string, scope *api.Scope, direct bool) {
@@ -75,23 +74,19 @@ func TestMessagesSayWhatTheyAreAbout(t *testing.T) {
 		}
 	}
 	all("posted", []api.Message{q.Message, reply, dm})
-	for range 3 {
+	for range 2 {
 		all("event", []api.Message{*events.next(api.EventMessageCreated).Event.Message})
 	}
 	var got api.MessageLookup
 	bob.must(http.StatusOK, "GET", "/api/v1/messages/"+reply.ID, nil, &got)
 	all("lookup", []api.Message{got.Message, *got.ThreadRoot})
 	all("thread", bob.thread(q.ID, "").Messages)
-	var room []api.Message
-	bob.must(http.StatusOK, "GET", "/api/v1/rooms/"+bob.room.ID+"/messages", nil, &room)
-	all("room", room)
 	var mine []api.Message
 	bob.must(http.StatusOK, "GET", "/api/v1/me/messages", nil, &mine)
 	all("my messages", mine)
 
 	var in api.Inbox
-	alice.must(http.StatusOK, "POST", "/api/v1/messages", api.PostMessageRequest{SessionID: alice.id, RoomID: alice.room.ID,
-		ThreadID: reply.ID, Kind: api.KindQuestion, Body: "zebra follow-up", Mentions: []string{bob.id}}, nil)
+	alice.must(http.StatusOK, "POST", "/api/v1/messages", api.PostMessageRequest{SessionID: alice.id, ThreadID: reply.ID, Kind: api.KindQuestion, Body: "zebra follow-up", Mentions: []string{bob.id}}, nil)
 	bob.must(http.StatusOK, "GET", "/api/v1/me/inbox", nil, &in)
 	for _, it := range in.Items {
 		check("inbox", it.ID, it.About, it.Direct)
@@ -124,13 +119,13 @@ func TestMessagesSayWhatTheyAreAbout(t *testing.T) {
 
 func TestThread(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice, bob := join(t, r, "dev:alice:acme-devs", "acme/api"), join(t, r, "dev:bob:acme-devs", "acme/api")
+	alice, bob := startActor(t, r, "dev:alice:acme-devs", "acme/api"), startActor(t, r, "dev:bob:acme-devs", "acme/api")
 	carol := r.client(t, "dev:carol")
-	q := alice.post(api.PostMessageRequest{SessionID: alice.id, RoomID: alice.room.ID, Kind: api.KindQuestion, Body: "why?"})
-	one := bob.post(api.PostMessageRequest{SessionID: bob.id, RoomID: bob.room.ID, ThreadID: q.ID, Kind: api.KindAnswer, Body: "one"})
-	two := alice.post(api.PostMessageRequest{SessionID: alice.id, RoomID: alice.room.ID, ThreadID: q.ID, Kind: api.KindNote,
+	q := alice.post(api.PostMessageRequest{SessionID: alice.id, Scope: new(repoScope(alice.repo)), Kind: api.KindQuestion, Body: "why?"})
+	one := bob.post(api.PostMessageRequest{SessionID: bob.id, ThreadID: q.ID, Kind: api.KindAnswer, Body: "one"})
+	two := alice.post(api.PostMessageRequest{SessionID: alice.id, ThreadID: q.ID, Kind: api.KindNote,
 		Body: "two", Mentions: []string{bob.id}})
-	alice.post(api.PostMessageRequest{SessionID: alice.id, RoomID: alice.room.ID, Kind: api.KindNote, Body: "elsewhere"})
+	alice.post(api.PostMessageRequest{SessionID: alice.id, Scope: new(repoScope(alice.repo)), Kind: api.KindNote, Body: "elsewhere"})
 
 	want(t, "thread of a reply", ids(bob.thread(one.ID, "").Messages), two.ID, one.ID, q.ID)
 	page := bob.thread(q.ID, "limit=2")
@@ -172,14 +167,12 @@ func TestThread(t *testing.T) {
 // in no list.
 func TestDeletedMessagesLeaveThreadsAndOwnMessages(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice, bob := join(t, r, "dev:alice:acme-devs", "acme/api"), join(t, r, "dev:bob:acme-devs", "acme/api")
-	q := alice.post(api.PostMessageRequest{SessionID: alice.id, RoomID: alice.room.ID, Kind: api.KindQuestion, Body: "why?"})
-	reply := bob.post(api.PostMessageRequest{SessionID: bob.id, RoomID: bob.room.ID, ThreadID: q.ID, Kind: api.KindAnswer, Body: "oops"})
+	alice, bob := startActor(t, r, "dev:alice:acme-devs", "acme/api"), startActor(t, r, "dev:bob:acme-devs", "acme/api")
+	q := alice.post(api.PostMessageRequest{SessionID: alice.id, Scope: new(repoScope(alice.repo)), Kind: api.KindQuestion, Body: "why?"})
+	reply := bob.post(api.PostMessageRequest{SessionID: bob.id, ThreadID: q.ID, Kind: api.KindAnswer, Body: "oops"})
 	bob.must(http.StatusNoContent, "DELETE", "/api/v1/messages/"+reply.ID, nil, nil)
 
 	var msgs []api.Message
-	alice.must(http.StatusOK, "GET", "/api/v1/rooms/"+alice.room.ID+"/messages?thread="+q.ID, nil, &msgs)
-	want(t, "room thread", ids(msgs), q.ID)
 	bob.must(http.StatusOK, "GET", "/api/v1/me/messages", nil, fresh(&msgs))
 	want(t, "own messages", ids(msgs))
 	want(t, "thread", ids(alice.thread(q.ID, "").Messages), q.ID)
@@ -187,17 +180,17 @@ func TestDeletedMessagesLeaveThreadsAndOwnMessages(t *testing.T) {
 
 func TestScopePresence(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice, bob := join(t, r, "dev:alice:acme-devs", "acme/api"), join(t, r, "dev:bob:acme-devs", "acme/api")
+	alice, bob := startActor(t, r, "dev:alice:acme-devs", "acme/api"), startActor(t, r, "dev:bob:acme-devs", "acme/api")
 	// erin works elsewhere and holds a path of acme/api
-	erin := join(t, r, "dev:erin:acme-devs", "secret/vault")
+	erin := startActor(t, r, "dev:erin:acme-devs", "secret/vault")
 	erin.declare(api.WorkingOn, pathScope("acme/api", "cmd"))
-	private := join(t, r, "dev:pat:acme-devs", "acme/api")
+	private := startActor(t, r, "dev:pat:acme-devs", "acme/api")
 	private.must(http.StatusOK, "PATCH", "/api/v1/sessions/"+private.id, api.UpdateSessionRequest{Private: new(true)}, nil)
-	off := join(t, r, "dev:oscar:acme-devs", "acme/api")
+	off := startActor(t, r, "dev:oscar:acme-devs", "acme/api")
 	off.must(http.StatusOK, "PUT", "/api/v1/me/preferences", api.Preferences{Chat: api.PreferenceOff}, nil)
-	stopped := join(t, r, "dev:sam:acme-devs", "acme/api")
+	stopped := startActor(t, r, "dev:sam:acme-devs", "acme/api")
 	stopped.must(http.StatusOK, "POST", "/api/v1/sessions/"+stopped.id+"/end", nil, nil)
-	silent := join(t, r, "dev:ida:acme-devs", "acme/api")
+	silent := startActor(t, r, "dev:ida:acme-devs", "acme/api")
 	sql(t, r, `UPDATE sessions SET last_seen_at = now() - interval '1 hour' WHERE id = $1`, silent.id)
 	settle(r)
 
@@ -222,8 +215,8 @@ func TestScopePresence(t *testing.T) {
 // a holder, without repository or attributes.
 func TestPresenceShowsNothingOfAnUnreadableRepository(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
-	carol := join(t, r, "dev:carol", "secret/vault")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	carol := startActor(t, r, "dev:carol", "secret/vault")
 	sql(t, r, `INSERT INTO responsibilities (session_id, scope_kind, scope_repo, scope_key, kind, origin, expires_at)
 		VALUES ($1, 'path', 'acme/api', 'cmd', 'working_on', 'declared', now() + interval '1 hour')`, carol.id)
 	var out []api.Presence
@@ -239,19 +232,7 @@ func TestPresenceShowsNothingOfAnUnreadableRepository(t *testing.T) {
 	}
 }
 
-// unjoined registers a session that joins nothing, as helpers from 0.18.0.
-func unjoined(t *testing.T, r *replica, token, repo string) actor {
-	t.Helper()
-	person := strings.Split(strings.TrimPrefix(token, "dev:"), ":")[0]
-	c := r.client(t, token).enrol(person + "-new-" + strings.ReplaceAll(repo, "/", "-"))
-	var res api.RegisterSessionResponse
-	c.must(http.StatusOK, "POST", "/api/v1/sessions", api.RegisterSessionRequest{Harness: api.HarnessClaudeCode,
-		HarnessSessionID: "new-" + person + repo, Repo: repo, Attributes: []api.Attribute{}}, &res)
-	settle(r)
-	return actor{client: c, id: res.Session.ID}
-}
-
-// write posts without a room_id.
+// write posts and answers with whom the message reached.
 func (a actor) write(req api.PostMessageRequest) api.PostMessageResponse {
 	a.t.Helper()
 	req.SessionID = a.id
@@ -274,12 +255,12 @@ func (a actor) rejected(status int, req api.PostMessageRequest) api.Error {
 func TestWhoReadsAMessage(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
 	r.srv.ServiceAccounts = fakeReviewer{
-		"api":  {Name: "api", Team: "platform", Rooms: []auth.RoomRef{{Kind: api.RoomRepo, Key: "acme/api"}}},
-		"proj": {Name: "proj", Team: "platform", Rooms: []auth.RoomRef{{Kind: api.RoomTask, Key: "PROJ-1"}}},
+		"api":  {Name: "api", Team: "platform", Repositories: []string{"acme/api"}},
+		"proj": {Name: "proj", Team: "platform", Tickets: []string{"PROJ-1"}},
 	}
-	alice := unjoined(t, r, "dev:alice:acme-devs", "acme/api")
-	carol := unjoined(t, r, "dev:carol", "secret/vault")
-	bob := unjoined(t, r, "dev:bob:acme-devs", "acme/web")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	carol := startActor(t, r, "dev:carol", "secret/vault")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/web")
 	readers := map[string]*client{
 		"alice": alice.client,
 		"bob":   bob.client,
@@ -352,20 +333,26 @@ func TestWhoReadsAMessage(t *testing.T) {
 	}
 }
 
-// generalRoomNote is a note in the general room, which only old helpers write.
+// generalRoomNote is a note in the general room, which only helpers before
+// 0.18.0 wrote.
 func generalRoomNote(t *testing.T, r *replica) string {
 	t.Helper()
-	ops := r.client(t, "dev:olga:ops").enrol("ops-laptop")
-	res := ops.register("ops-general", "", "")
-	return ops.post(api.PostMessageRequest{SessionID: res.Session.ID, RoomID: roomOf(t, res, api.RoomGeneral).ID,
-		Kind: api.KindNote, Body: "heron general"}).ID
+	var id string
+	if err := r.pool.QueryRow(context.Background(), `WITH room AS (
+			INSERT INTO rooms (kind, key) VALUES ('general', 'general') ON CONFLICT (kind, key) DO UPDATE SET key = excluded.key RETURNING id)
+		INSERT INTO messages (id, room_id, author_person, kind, body, created_at, expires_at)
+		SELECT gen_random_uuid(), id, 'olga', 'note', 'heron general', now(), now() + interval '1 day' FROM room RETURNING id`).
+		Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
 
 func TestPostWithoutRoom(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice := unjoined(t, r, "dev:alice:acme-devs", "acme/api")
-	bob := unjoined(t, r, "dev:bob:acme-devs", "acme/api")
-	carol := unjoined(t, r, "dev:carol", "secret/vault")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
+	carol := startActor(t, r, "dev:carol", "secret/vault")
 	repo := repoScope("acme/api")
 
 	for name, req := range map[string]api.PostMessageRequest{
@@ -394,7 +381,7 @@ func TestPostWithoutRoom(t *testing.T) {
 		t.Errorf("refusal %q", e.Message)
 	}
 
-	nowhere := unjoined(t, r, "dev:dan:acme-devs", "")
+	nowhere := startActor(t, r, "dev:dan:acme-devs", "")
 	alert := api.Scope{Kind: api.ScopeAlert, Key: "HighLatency"}
 	if e := nowhere.rejected(http.StatusBadRequest, api.PostMessageRequest{Kind: api.KindNote, Body: "x", Scope: &alert}); !strings.Contains(e.Message, "repository") {
 		t.Errorf("alert without repository: %q", e.Message)
@@ -406,8 +393,8 @@ func TestPostWithoutRoom(t *testing.T) {
 // and settles it by answering, which wakes the asker.
 func TestMentionWithoutMembership(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice := unjoined(t, r, "dev:alice:acme-devs", "acme/api")
-	bob := unjoined(t, r, "dev:bob:acme-devs", "acme/web")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/web")
 	aliceEvents, _, _ := alice.stream("")
 	bobEvents, _, _ := bob.stream("")
 	repo := repoScope("acme/api")
@@ -454,35 +441,13 @@ func TestMentionWithoutMembership(t *testing.T) {
 	}
 }
 
-// TestHelpersWithRoomsReachSessionsWithout checks that what a helper before
-// 0.18.0 posts with a room_id reaches the sessions that joined nothing: those
-// it mentions and the asker it answers.
-func TestHelpersWithRoomsReachSessionsWithout(t *testing.T) {
-	r := newCluster(t, 1, nil)[0]
-	alice := unjoined(t, r, "dev:alice:acme-devs", "acme/api")
-	old := join(t, r, "dev:bob:acme-devs", "acme/api")
-	carol := unjoined(t, r, "dev:carol", "secret/vault")
-	repo := repoScope("acme/api")
-	q := alice.write(api.PostMessageRequest{Kind: api.KindQuestion, Body: "who?", Scope: &repo})
-	a := old.post(api.PostMessageRequest{SessionID: old.id, RoomID: q.RoomID, ThreadID: q.ID, Kind: api.KindAnswer, Body: "me"})
-	want(t, "asker", delivered(t, r, a.ID, alice.id), "wake answer")
-	// an unreadable mention stays left out, as before
-	n := old.post(api.PostMessageRequest{SessionID: old.id, RoomID: q.RoomID, Kind: api.KindNote, Body: "hi",
-		Mentions: []string{alice.id, carol.id}})
-	want(t, "mentioned", delivered(t, r, n.ID, alice.id), "wake mention")
-	want(t, "unreadable", delivered(t, r, n.ID, carol.id))
-	old.post(api.PostMessageRequest{SessionID: old.id, RoomID: q.RoomID, Kind: api.KindQuestion, Body: "you?",
-		Mentions: []string{carol.id}})
-	want(t, "unreadable inbox", carol.asked(r))
-}
-
 func TestDirectConversationThreads(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice := unjoined(t, r, "dev:alice:acme-devs", "acme/api")
-	bob := unjoined(t, r, "dev:bob:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
 	// another session of bob's person reads the conversation, but is not in it
-	other := unjoined(t, r, "dev:bob:acme-devs", "acme/web")
-	dan := unjoined(t, r, "dev:dan:acme-devs", "acme/api")
+	other := startActor(t, r, "dev:bob:acme-devs", "acme/web")
+	dan := startActor(t, r, "dev:dan:acme-devs", "acme/api")
 	q := alice.write(api.PostMessageRequest{Kind: api.KindQuestion, Body: "psst", ToSessionID: bob.id})
 	a := bob.write(api.PostMessageRequest{Kind: api.KindAnswer, Body: "yes", ThreadID: q.ID})
 	if a.RoomID != q.RoomID || !a.Direct {
@@ -501,9 +466,9 @@ func TestDirectConversationThreads(t *testing.T) {
 func TestTicketMessages(t *testing.T) {
 	done := &doneTasks{}
 	r := newClusterWith(t, 1, nil, func(d *Deps) { done.TaskProvider, d.Tasks = d.Tasks, done })[0]
-	alice := unjoined(t, r, "dev:alice:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
 	// as joining, posting needs a repository to link or a linked one
-	carol := unjoined(t, r, "dev:carol", "")
+	carol := startActor(t, r, "dev:carol", "")
 	first := alice.write(api.PostMessageRequest{Kind: api.KindQuestion, Body: "why?", Scope: new(ticketScope("PROJ-1"))})
 	carol.rejected(http.StatusForbidden, api.PostMessageRequest{Kind: api.KindNote, Body: "x", Scope: new(ticketScope("PROJ-1"))})
 
@@ -543,8 +508,8 @@ func (d *doneTasks) Lookup(ctx context.Context, key string) (providers.Task, err
 // repository is linked.
 func TestStandingTicketLinksTheRepository(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice := unjoined(t, r, "dev:alice:acme-devs", "acme/api")
-	carol := unjoined(t, r, "dev:carol", "secret/vault")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	carol := startActor(t, r, "dev:carol", "secret/vault")
 	q := alice.write(api.PostMessageRequest{Kind: api.KindQuestion, Body: "why?", Scope: new(ticketScope("PROJ-1"))})
 	carol.must(http.StatusNotFound, "GET", "/api/v1/messages/"+q.ID, nil, nil)
 
@@ -553,7 +518,7 @@ func TestStandingTicketLinksTheRepository(t *testing.T) {
 	want(t, "online on the ticket", carol.presence("ticket=PROJ-1"), carol.id)
 
 	// without a repository, or with chat off, nothing is linked
-	off := unjoined(t, r, "dev:erin:acme-devs", "secret/vault")
+	off := startActor(t, r, "dev:erin:acme-devs", "secret/vault")
 	off.must(http.StatusOK, "PUT", "/api/v1/me/preferences", api.Preferences{Chat: api.PreferenceOff}, nil)
 	off.show(r, ticketScope("PROJ-9"))
 	var n int
@@ -564,8 +529,8 @@ func TestStandingTicketLinksTheRepository(t *testing.T) {
 
 func TestMentionOfAPersonWithChatOff(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice := unjoined(t, r, "dev:alice:acme-devs", "acme/api")
-	bob := unjoined(t, r, "dev:bob:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
 	bob.must(http.StatusOK, "PUT", "/api/v1/me/preferences", api.Preferences{Chat: api.PreferenceOff}, nil)
 	repo := repoScope("acme/api")
 	e := alice.rejected(http.StatusNotFound, api.PostMessageRequest{Kind: api.KindQuestion, Body: "?", Scope: &repo,

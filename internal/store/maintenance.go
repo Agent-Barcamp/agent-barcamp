@@ -7,8 +7,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 )
 
 func monthStart(t time.Time) time.Time {
@@ -110,7 +108,8 @@ func (s *Store) DeleteExpiredMessages(ctx context.Context) (int64, error) {
 }
 
 // Prune removes events, deliveries and idempotency keys older than
-// eventAge, dismissals of messages that are gone, and tombstones older
+// eventAge (whom a pruned delivery reached is kept in scope_seen, as deleting
+// the message must still tell them), dismissals of messages that are gone, and tombstones older
 // than tombstoneAge. Pruned events move the
 // event horizon, below which cursors have expired.
 func (s *Store) Prune(ctx context.Context, eventAge, tombstoneAge time.Duration) error {
@@ -121,7 +120,9 @@ func (s *Store) Prune(ctx context.Context, eventAge, tombstoneAge time.Duration)
 		}{
 			{`WITH d AS (DELETE FROM events WHERE at < now() - $1::interval RETURNING seq)
 				UPDATE event_horizon SET pruned_through = GREATEST(pruned_through, COALESCE((SELECT max(seq) FROM d), 0))`, eventAge},
-			{`DELETE FROM deliveries WHERE created_at < now() - $1::interval`, eventAge},
+			{`WITH d AS (DELETE FROM deliveries WHERE created_at < now() - $1::interval
+				RETURNING session_id, message_id, created_at)
+				INSERT INTO scope_seen (session_id, item_id, seen_at) SELECT * FROM d ON CONFLICT DO NOTHING`, eventAge},
 			{`DELETE FROM idempotency_keys WHERE created_at < now() - $1::interval`, eventAge},
 			{`DELETE FROM inbox_dismissals d WHERE d.dismissed_at < now() - $1::interval
 				AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = d.message_id)`, eventAge},
@@ -155,9 +156,8 @@ func (s *Store) ReopenRoom(ctx context.Context, roomID string) (Room, error) {
 		WHERE r.id = $1 RETURNING `+roomColumns, roomID))
 }
 
-// CloseRoom closes a room, fixes the expiry of its messages to retention
-// after now and emits room.closed. It reports false if the room was closed
-// already.
+// CloseRoom closes a room and fixes the expiry of its messages to retention
+// after now. It reports false if the room was closed already.
 func (s *Store) CloseRoom(ctx context.Context, roomID string, retention time.Duration) (bool, error) {
 	closed := false
 	err := s.tx(ctx, func(tx pgx.Tx) error {
@@ -170,8 +170,7 @@ func (s *Store) CloseRoom(ctx context.Context, roomID string, retention time.Dur
 			return err
 		}
 		closed = true
-		_, err = s.insertEvent(ctx, tx, api.Event{Type: api.EventRoomClosed, RoomID: roomID}, eventRef{RoomID: roomID})
-		return err
+		return nil
 	})
 	return closed, err
 }

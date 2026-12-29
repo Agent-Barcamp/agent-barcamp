@@ -96,10 +96,10 @@ func TestSearchTool(t *testing.T) {
 	long := strings.Repeat("lorem ipsum ", 100) + "the **broker** moved " + strings.Repeat("dolor sit ", 100)
 	h, callTool := stubTools(t, map[string]any{
 		"/v1/search?format=page&harness=codex&limit=5&q=broker&repo=acme%2Fapi&since=2026-11-01T00%3A00%3A00Z": []api.SearchHit{
-			{Type: "message", ID: "m1", SessionID: "s1", RoomID: "r1", About: &api.Scope{Kind: api.ScopeRepo, Repo: "acme/api"}, Repo: "acme/api", Owner: api.Principal{Person: "bob", DisplayName: "Bob"}, Snippet: "the **broker** moved", At: at, PeerContent: true},
+			{Type: "message", ID: "m1", SessionID: "s1", About: &api.Scope{Kind: api.ScopeRepo, Repo: "acme/api"}, Repo: "acme/api", Owner: api.Principal{Person: "bob", DisplayName: "Bob"}, Snippet: "the **broker** moved", At: at, PeerContent: true},
 			{Type: "turn", ID: "t1", SessionID: "s1", Repo: "acme/api", Owner: api.Principal{Person: "bob"}, Snippet: long, At: at, TurnSeq: 3, PeerContent: true,
 				Chunk: "s1/3/2", Partial: true},
-			{Type: "message", ID: "m2", RoomID: "r-direct", Direct: true, Owner: api.Principal{Person: "carl"}, Snippet: "**broker**\ncreds", At: at},
+			{Type: "message", ID: "m2", Direct: true, Owner: api.Principal{Person: "carl"}, Snippet: "**broker**\ncreds", At: at},
 		},
 		"/v1/search?format=page&limit=10&q=x&since=2026-09-12T00%3A00%3A00Z":                                                []api.SearchHit{},
 		"/v1/search?attribute=ticket%3DPROJ-1&attribute=team%3Dpay&format=page&limit=10&q=x&since=2026-09-12T00%3A00%3A00Z": []api.SearchHit{},
@@ -268,9 +268,9 @@ func sessionAnswers(at time.Time) map[string]any {
 		"/v1/sessions/s1/turns?from=2&limit=51": turns[1:],
 		"/v1/sessions/s1/turns?from=2&limit=2":  turns[1:3],
 		"/v1/sessions/s1/turns?from=3&limit=2":  turns[2:],
-		"/v1/messages/m1":                       api.Message{ID: "m1", RoomID: "r1", About: &api.Scope{Kind: api.ScopeRepo, Repo: "acme/api"}, Author: api.Principal{Person: "bob", SessionID: "s1"}, CreatedAt: msgAt},
+		"/v1/messages/m1":                       api.Message{ID: "m1", About: &api.Scope{Kind: api.ScopeRepo, Repo: "acme/api"}, Author: api.Principal{Person: "bob", SessionID: "s1"}, CreatedAt: msgAt},
 		"/v1/sessions/s1/turns?at=" + url.QueryEscape(msgAt.Format(time.RFC3339Nano)) + "&limit=1": turns[1:2],
-		"/v1/messages/m-person": api.Message{ID: "m-person", RoomID: "r1", Author: api.Principal{Person: "bob"}, CreatedAt: msgAt},
+		"/v1/messages/m-person": api.Message{ID: "m-person", Author: api.Principal{Person: "bob"}, CreatedAt: msgAt},
 	}
 }
 
@@ -488,7 +488,7 @@ func TestWebLinks(t *testing.T) {
 	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	answers := sessionAnswers(at)
 	answers["/v1/status"] = api.Status{Server: "https://barcamp.example.org"}
-	answers["/v1/messages/m1/thread?limit=20&mark_read="+sessID] = api.MessagePage{Messages: []api.Message{{ID: "m1", RoomID: "r1", Body: "the broker moved"}}}
+	answers["/v1/messages/m1/thread?limit=20&mark_read="+sessID] = api.MessagePage{Messages: []api.Message{{ID: "m1", Body: "the broker moved"}}}
 	answers["/v1/sessions/resolve?pids="] = api.HelperSession{SessionID: sessID, HarnessSessionID: "h-me"}
 	h, callTool := stubTools(t, answers)
 	const site = "https://barcamp.example.org"

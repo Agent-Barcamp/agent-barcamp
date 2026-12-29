@@ -333,7 +333,14 @@ func (w *Web) Handler() http.Handler {
 	}
 	moved("GET /rooms", func(*http.Request) string { return "/responsibilities" })
 	moved("GET /rooms/{id}/threads/{msg}", func(r *http.Request) string { return messageLink(r.PathValue("msg")) })
-	page("GET /rooms/{id}", w.handleOldRoom)
+	// The room is not looked up, so the link tells nobody whether there was
+	// one.
+	moved("GET /rooms/{id}", func(r *http.Request) string {
+		if msg := r.URL.Query().Get("thread"); msg != "" {
+			return messageLink(msg)
+		}
+		return "/responsibilities"
+	})
 	page("GET /presence", w.handlePresence)
 	page("GET /events", w.handleEvents)
 	pages.HandleFunc("GET /auth/state", w.handleSignInState)

@@ -50,7 +50,7 @@ func TestPostNeedsARecipient(t *testing.T) {
 			t.Fatalf("%s: %q", name, text)
 		}
 		req := h.bodies["POST /v1/messages"].(api.PostMessageRequest)
-		if req.RoomID != "" || req.Scope != nil || args["thread"] != nil && req.ThreadID != rootID {
+		if req.Scope != nil || args["thread"] != nil && req.ThreadID != rootID {
 			t.Fatalf("%s: request %+v", name, req)
 		}
 	}

@@ -12,11 +12,11 @@ import (
 // plain text wherever it draws the message, and nothing for one without.
 func TestSubjectShown(t *testing.T) {
 	a := newApp(t, options{})
-	mine, room := a.repoRoom("dev:alice:acme-devs", "a1", "acme/api")
-	peer, _ := a.repoRoom("dev:bob:acme-devs", "b1", "acme/api")
+	mine, here := a.inRepo("dev:alice:acme-devs", "a1", "acme/api")
+	peer, _ := a.inRepo("dev:bob:acme-devs", "b1", "acme/api")
 	alice := a.login("alice", "acme-devs")
 
-	plain := a.postAs(bobDev, api.PostMessageRequest{SessionID: peer.ID, Kind: api.KindNote, RoomID: room.ID, Body: "no gist"})
+	plain := a.postAs(bobDev, api.PostMessageRequest{SessionID: peer.ID, Kind: api.KindNote, Scope: &here, Body: "no gist"})
 	_, body, _ := alice.get("/messages/" + plain.ID)
 	if strings.Contains(body, `class="subject"`) {
 		t.Errorf("a message without a subject got one: %s", body)
@@ -24,7 +24,7 @@ func TestSubjectShown(t *testing.T) {
 
 	const subject = `**keep** <img src=x onerror=alert(1)>`
 	const shown = `class="subject">**keep** &lt;img src=x onerror=alert(1)&gt;</`
-	m := a.postAs(bobDev, api.PostMessageRequest{SessionID: peer.ID, Kind: api.KindQuestion, RoomID: room.ID,
+	m := a.postAs(bobDev, api.PostMessageRequest{SessionID: peer.ID, Kind: api.KindQuestion, Scope: &here,
 		Mentions: []string{mine.ID}, Subject: subject, Body: "details"})
 	for name, path := range map[string]string{
 		"thread": "/messages/" + m.ID,

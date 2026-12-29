@@ -51,13 +51,7 @@ func loadCorpus(t *testing.T, r *replica, sessions []searcheval.Session) corpusI
 			c.must(http.StatusNoContent, "PUT", turnPath(res.Session.ID, turn.Seq), turnBody(turn.Seq, turn.Entries...), nil)
 		}
 		for _, m := range s.Messages {
-			var room string
-			for _, rm := range res.Rooms {
-				if rm.Kind == api.RoomRepo {
-					room = rm.ID
-				}
-			}
-			msg := c.post(api.PostMessageRequest{SessionID: res.Session.ID, RoomID: room, Kind: m.Kind, Body: m.Body})
+			msg := c.post(api.PostMessageRequest{SessionID: res.Session.ID, Scope: new(repoScope(s.Repo)), Kind: m.Kind, Body: m.Body})
 			ids.messages[msg.ID] = m.Label
 		}
 		if s.Summary != "" {

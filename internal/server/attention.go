@@ -3,7 +3,6 @@ package server
 import (
 	"cmp"
 	"context"
-	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -15,8 +14,7 @@ import (
 	"github.com/Agent-Barcamp/agent-barcamp/internal/transcript"
 )
 
-// What waits for the caller: the inbox, read markers and the activity
-// feed. Each applies the permission rule to what the store selects.
+// What waits for the caller: the inbox and the activity feed. Each applies the permission rule to what the store selects.
 
 const (
 	// inboxCandidates bounds the questions one inbox reads before the
@@ -39,11 +37,6 @@ func (s *Server) registerAttentionRoutes(authed func(string, func(http.ResponseW
 	authed("POST /api/v1/me/inbox/{id}/restore", s.handleRestore)
 	authed("GET /api/v1/me/activity", s.handleActivity)
 	authed("GET /api/v1/sessions/{id}/exchanges", s.handleExchanges)
-	authed("POST /api/v1/rooms/{id}/read", s.handleRead)
-}
-
-func roomLink(r store.Room) *api.RoomLink {
-	return &api.RoomLink{ID: r.ID, Kind: r.Kind, Key: r.Key}
 }
 
 // An empty session selects the overview of all active sessions.
@@ -87,8 +80,8 @@ func (s *Server) inbox(ctx context.Context, id auth.Identity, scope inboxScope) 
 			thread = q.ID
 		}
 		items = append(items, api.InboxItem{ID: q.ID, Type: api.InboxQuestion, CreatedAt: q.CreatedAt, Reason: api.ReasonAskedSession,
-			DismissedAt: q.DismissedAt, StoppedUntil: q.StoppedUntil, Room: roomLink(q.Room), ThreadID: thread, Author: q.Author, Body: q.Body,
-			Subject: q.Subject, NeedsDecision: q.NeedsDecision, About: q.About, Direct: q.Direct,
+			DismissedAt: q.DismissedAt, StoppedUntil: q.StoppedUntil, ThreadID: thread, Author: q.Author, Body: q.Body,
+			Subject: q.Subject, NeedsDecision: q.NeedsDecision, About: aboutOr(q.About, q.Room), Direct: q.Direct,
 			ToSessionID: q.ToSessionID})
 	}
 	for _, h := range held {
@@ -175,43 +168,31 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request, id auth.I
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// handleRead moves the caller's read marker of a room they may read.
-func (s *Server) handleRead(w http.ResponseWriter, r *http.Request, id auth.Identity) {
-	room, ok := s.readableRoom(w, r, id, r.PathValue("id"))
-	if !ok {
-		return
+// scopeParam reads the scope query parameter of the activity feed: joined,
+// or all (the default). It answers the request itself when it returns false.
+func scopeParam(w http.ResponseWriter, r *http.Request) (all, ok bool) {
+	switch r.URL.Query().Get("scope") {
+	case "joined":
+		return false, true
+	case "", "all":
+		return true, true
 	}
-	var req api.ReadRequest
-	if !decode(w, r, &req) {
-		return
+	writeError(w, http.StatusBadRequest, "bad_request", "scope must be joined or all")
+	return false, false
+}
+
+// scopedRooms returns the rooms the caller may read; unless all is set, only
+// those of them that are theirs (api.JoinedWindow).
+func (s *Server) scopedRooms(ctx context.Context, id auth.Identity, all bool) ([]store.Room, error) {
+	readable, err := s.readableRooms(ctx, id)
+	if err != nil || all {
+		return readable, err
 	}
-	if req.Seq < 0 {
-		writeError(w, http.StatusBadRequest, "bad_request", "seq must be a message seq")
-		return
+	joined, err := s.Store.JoinedRooms(ctx, id.Person, time.Now().Add(-api.JoinedWindow))
+	if err != nil {
+		return nil, err
 	}
-	if req.MessageID != "" {
-		var (
-			msg store.Message
-			err = store.ErrNotFound
-		)
-		if validID(req.MessageID) {
-			msg, err = s.Store.GetMessage(r.Context(), req.MessageID)
-		}
-		if errors.Is(err, store.ErrNotFound) || err == nil && msg.RoomID != room.ID {
-			writeError(w, http.StatusNotFound, "not_found", "no such message in this room")
-			return
-		}
-		if err != nil {
-			s.fail(w, r, err)
-			return
-		}
-		req.Seq = max(req.Seq, msg.Seq)
-	}
-	if err := s.Store.MarkRead(r.Context(), id.Person, room.ID, req.Seq); err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	return slices.DeleteFunc(readable, func(r store.Room) bool { return !joined[r.ID] }), nil
 }
 
 // readableRooms returns the rooms the caller may read.
@@ -283,9 +264,9 @@ func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request, id auth.
 	}
 	items := []api.ActivityItem{}
 	for _, m := range msgs {
-		items = append(items, api.ActivityItem{Type: api.ActivityMessage, At: m.CreatedAt, Room: roomLink(byID[m.RoomID]),
+		items = append(items, api.ActivityItem{Type: api.ActivityMessage, At: m.CreatedAt,
 			ID: m.ID, ThreadID: m.ThreadID, Kind: m.Kind, Author: m.Author, Excerpt: transcript.FirstLine(m.Body, excerptRunes), Subject: m.Subject,
-			Replies: m.Replies, About: m.About, Direct: m.Direct, SessionID: m.Author.SessionID, SessionHandle: m.Author.SessionHandle, SessionName: m.Author.SessionName})
+			Replies: m.Replies, About: aboutOr(m.About, byID[m.RoomID]), Direct: m.Direct, SessionID: m.Author.SessionID, SessionHandle: m.Author.SessionHandle, SessionName: m.Author.SessionName})
 	}
 	if messagesOnly {
 		writeJSON(w, http.StatusOK, api.Activity{Items: items})
@@ -318,35 +299,6 @@ func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request, id auth.
 	}
 	slices.SortStableFunc(items, func(a, b api.ActivityItem) int { return b.At.Compare(a.At) })
 	writeJSON(w, http.StatusOK, api.Activity{Items: items[:min(len(items), limit)]})
-}
-
-// withActivity adds the caller's unread counts and the time of the newest
-// message to rooms and orders them by it, newest first.
-func (s *Server) withActivity(ctx context.Context, id auth.Identity, rooms []api.Room) error {
-	ids := make([]string, len(rooms))
-	for i, r := range rooms {
-		ids[i] = r.ID
-	}
-	acts, err := s.Store.RoomActivities(ctx, id.Person, ids)
-	if err != nil {
-		return err
-	}
-	for i := range rooms {
-		a := acts[rooms[i].ID]
-		rooms[i].Unread, rooms[i].LastMessageAt = a.Unread, a.LastMessageAt
-	}
-	slices.SortStableFunc(rooms, func(a, b api.Room) int {
-		switch {
-		case a.LastMessageAt == nil && b.LastMessageAt == nil:
-			return 0
-		case a.LastMessageAt == nil:
-			return 1
-		case b.LastMessageAt == nil:
-			return -1
-		}
-		return b.LastMessageAt.Compare(*a.LastMessageAt)
-	})
-	return nil
 }
 
 // labelHits names the sessions that wrote search hits and their states,
@@ -415,9 +367,8 @@ func (s *Server) handleExchanges(w http.ResponseWriter, r *http.Request, id auth
 			continue
 		}
 		x := row.Item
-		x.Room = *roomLink(row.Room)
 		key := x.RoomID
-		if x.Room.Kind == api.RoomDirect && x.PeerID != "" {
+		if row.Room.Kind == api.RoomDirect && x.PeerID != "" {
 			key = x.PeerID
 		}
 		seen[key] = true

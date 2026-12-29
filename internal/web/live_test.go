@@ -86,9 +86,9 @@ func (s *stream) next(event string) map[string]any {
 // messages as HTML.
 func TestLiveUpdates(t *testing.T) {
 	a := newApp(t, options{})
-	aSess, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
+	aSess, here := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
 	bSess, _ := a.register(bobDev, "b1", "acme/api", "Metrics")
-	first := a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, RoomID: room.ID, Kind: api.KindNote, Body: "first"})
+	first := a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, Scope: &here, Kind: api.KindNote, Body: "first"})
 	alice := a.login("alice", "acme-devs")
 
 	_, body, _ := alice.get("/messages/" + first.ID)
@@ -105,7 +105,7 @@ func TestLiveUpdates(t *testing.T) {
 		t.Fatalf("first thread seq %v, want %d", seq, first.Seq)
 	}
 
-	warning := a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, RoomID: room.ID, ThreadID: first.ID, Kind: api.KindWarning, Body: "LIVE breaking change"})
+	warning := a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, ThreadID: first.ID, Kind: api.KindWarning, Body: "LIVE breaking change"})
 	if seq := s.next("thread")["seq"]; seq != float64(warning.Seq) {
 		t.Fatalf("thread seq after a reply %v, want %d", seq, warning.Seq)
 	}
@@ -129,7 +129,7 @@ func TestLiveUpdates(t *testing.T) {
 		t.Fatalf("sign-in state while signed in: %d", s)
 	}
 	alice.expire()
-	a.postAs(bobDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "after expiry"})
+	a.postAs(bobDev, api.PostMessageRequest{Scope: &here, Kind: api.KindNote, Body: "after expiry"})
 	if st := s.next("signin")["state"]; st != "expired" {
 		t.Fatalf("signin event %v", st)
 	}
@@ -166,7 +166,7 @@ func rewrite(next http.Handler, edit func(r *http.Request, v any) any) http.Hand
 // one of them. It tells nothing to who may not read the scope.
 func TestScopeLiveUpdates(t *testing.T) {
 	a := newApp(t, options{})
-	_, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
+	_, _ = a.register(aliceDev, "a1", "acme/api", "Rate limiter")
 	bSess, _ := a.register(bobDev, "b1", "acme/api", "Metrics")
 	alice := a.login("alice", "acme-devs")
 	sc := api.Scope{Kind: api.ScopeRepo, Repo: "acme/api"}
@@ -187,12 +187,12 @@ func TestScopeLiveUpdates(t *testing.T) {
 	if v := s.next("scope")["version"]; v != before {
 		t.Fatalf("first version %v, page has %s", v, before)
 	}
-	m := a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, RoomID: room.ID, Kind: api.KindQuestion, Body: "LIVE on the repository", Scope: &sc})
+	m := a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, Kind: api.KindQuestion, Body: "LIVE on the repository", Scope: &sc})
 	posted := s.next("scope")["version"]
 	if posted == before || posted != version() {
 		t.Fatalf("version after a post %v, page has %s", posted, version())
 	}
-	a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, RoomID: room.ID, ThreadID: m.ID, Kind: api.KindNote, Body: "more"})
+	a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, ThreadID: m.ID, Kind: api.KindNote, Body: "more"})
 	if v := s.next("scope")["version"]; v == posted {
 		t.Fatalf("a reply changes nothing")
 	}
@@ -203,7 +203,7 @@ func TestScopeLiveUpdates(t *testing.T) {
 
 	frank := a.login("frank", "newbies").stream("/events?scope=repo%3Aacme%2Fapi")
 	seen := frank.next("scope")["version"]
-	a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, RoomID: room.ID, Kind: api.KindQuestion, Body: "unseen", Scope: &sc})
+	a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, Kind: api.KindQuestion, Body: "unseen", Scope: &sc})
 	s.next("scope")
 	select {
 	case ev := <-frank.events:
@@ -232,9 +232,9 @@ func TestLaterCanBeUndone(t *testing.T) {
 			}
 		})
 	}})
-	aSess, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
+	aSess, here := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
 	bSess, _ := a.register(bobDev, "b1", "acme/api", "Metrics")
-	q := a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, RoomID: room.ID, Kind: api.KindQuestion, Body: "Who owns refill?", Mentions: []string{aSess.ID}})
+	q := a.postAs(bobDev, api.PostMessageRequest{SessionID: bSess.ID, Scope: &here, Kind: api.KindQuestion, Body: "Who owns refill?", Mentions: []string{aSess.ID}})
 	alice := a.login("alice", "acme-devs")
 	_, body, _ := alice.get("/")
 	forYou := section(t, body, "for-you-h")
@@ -258,13 +258,13 @@ func TestLaterCanBeUndone(t *testing.T) {
 		t.Fatalf("undo: %d %s %v", s, loc, restored)
 	}
 	// Put-aside questions are listed to take back.
-	aside = []api.InboxItem{{ID: q.ID, Type: api.InboxQuestion, Room: &api.RoomLink{ID: room.ID, Kind: api.RoomRepo, Key: "acme/api"},
+	aside = []api.InboxItem{{ID: q.ID, Type: api.InboxQuestion, About: &here,
 		ThreadID: q.ID, Author: api.Principal{Person: "bob"}, Body: "Who owns refill?"}}
 	_, body, _ = alice.get("/")
 	if !strings.Contains(body, "Put aside (1)") || !strings.Contains(body, "Back to the list") {
 		t.Errorf("no put-aside list: %s", section(t, body, "for-you-h"))
 	}
 
-	a.postAs(aliceDev, api.PostMessageRequest{SessionID: aSess.ID, RoomID: room.ID, Kind: api.KindAnswer, ThreadID: q.ID, Body: "yes"})
+	a.postAs(aliceDev, api.PostMessageRequest{SessionID: aSess.ID, Kind: api.KindAnswer, ThreadID: q.ID, Body: "yes"})
 
 }

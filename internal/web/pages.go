@@ -54,20 +54,6 @@ func scopeName(s api.Scope) string {
 	return string(s.Kind) + ":" + s.Key
 }
 
-// subjectOf is what to show for a message that may name what it is about:
-// else the repository or ticket it was posted for, if any.
-func subjectOf(about *api.Scope, room *api.RoomLink) *api.Scope {
-	switch {
-	case about != nil || room == nil:
-		return about
-	case room.Kind == api.RoomRepo:
-		return &api.Scope{Kind: api.ScopeRepo, Repo: room.Key}
-	case room.Kind == api.RoomTask:
-		return &api.Scope{Kind: api.ScopeTicket, Key: room.Key}
-	}
-	return nil
-}
-
 func (v *viewer) messages(msgs []api.Message) []messageView {
 	out := make([]messageView, len(msgs))
 	for i, m := range msgs {

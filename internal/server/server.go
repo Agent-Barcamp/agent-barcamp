@@ -39,7 +39,7 @@ const (
 	keepAlive = 15 * time.Second
 	// maxBody limits request bodies.
 	maxBody = 1 << 20
-	// maxHistoryBytes caps the messages of one page of a room's history.
+	// maxHistoryBytes caps the messages of one page of a thread.
 	maxHistoryBytes = 32 << 10
 	// postRate is how many messages a session posts per minute at most.
 	postRate = 20
@@ -151,12 +151,12 @@ func (s *Server) Handler() http.Handler {
 	authed("POST /api/v1/sessions/{id}/end", s.handleEndSession)
 	authed("GET /api/v1/sessions/{id}", s.handleGetSession)
 
-	authed("GET /api/v1/rooms", s.handleListRooms)
-	authed("POST /api/v1/rooms/join", s.handleJoin)
-	authed("POST /api/v1/rooms/{id}/leave", s.handleLeave)
-	authed("GET /api/v1/rooms/{id}/messages", s.handleListMessages)
-	authed("GET /api/v1/rooms/{id}/presence", s.handlePresence)
-	authed("GET /api/v1/rooms/{id}/participants", s.handleParticipants)
+	// Helpers before 0.18.0 call these; the answer says what to do.
+	rooms := func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusNotFound, "not_found", "rooms were removed: "+needsUpdate)
+	}
+	handle("/api/v1/rooms", rooms)
+	handle("/api/v1/rooms/", rooms)
 
 	authed("POST /api/v1/messages", s.handlePostMessage)
 	authed("GET /api/v1/messages/{id}", s.handleGetMessage)
@@ -257,12 +257,19 @@ func (s *Server) identify(r *http.Request) (auth.Identity, error) {
 }
 
 // identityOf is the identity of a workstation, with its groups only while
-// they are fresh.
+// they are fresh, and for an in-cluster agent's with its service as it is
+// configured now.
 func (s *Server) identityOf(ws store.Workstation) auth.Identity {
-	return auth.Identity{
+	id := auth.Identity{
 		Person: ws.Person, DisplayName: ws.DisplayName, WorkstationID: ws.ID,
 		Groups: s.cfg.Freshness().Groups(ws.Groups, ws.GroupsRefreshedAt, time.Now()),
 	}
+	if name, ok := strings.CutPrefix(ws.Name, store.ServiceWorkstationPrefix); ok && strings.HasPrefix(ws.Person, auth.TeamPrefix) {
+		// a service no longer configured is the empty one, which reads nothing
+		svc, _ := s.ServiceAccounts.Service(name)
+		id.Service = &svc
+	}
+	return id
 }
 
 func (s *Server) isAdmin(id auth.Identity) bool    { return id.Subject().InGroup(s.cfg.AdminsGroup) }

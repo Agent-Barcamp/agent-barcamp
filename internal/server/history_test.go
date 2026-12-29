@@ -48,10 +48,10 @@ func sorted(ids ...string) []string {
 
 func TestScopeHistoryMessages(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
-	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
-	carol := join(t, r, "dev:carol", "secret/x")
-	erin := join(t, r, "dev:erin:acme-devs", "secret/x")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
+	carol := startActor(t, r, "dev:carol", "secret/x")
+	erin := startActor(t, r, "dev:erin:acme-devs", "secret/x")
 	whole, dir, file := repoScope("acme/api"), pathScope("acme/api", "ci"), pathScope("acme/api", "ci/a.yml")
 	branch := api.Scope{Kind: api.ScopeBranch, Repo: "acme/api", Key: "feat/x"}
 
@@ -63,7 +63,7 @@ func TestScopeHistoryMessages(t *testing.T) {
 	gone := alice.say(api.KindNote, "deleted", file)
 	alice.must(http.StatusNoContent, "DELETE", "/api/v1/messages/"+gone.ID, nil, nil)
 	// about this repository, but in a room bob may not read
-	erin.say(api.KindNote, "in the secret room", file)
+	postedElsewhere(t, r, "secret/x", "erin", api.KindNote, "in the secret room", file)
 
 	all := []string{"on the branch", "on a sibling", "on the file", "on the directory", "on the repository"}
 	want(t, "a repository, with everything in it", noticeBodies(bob.history(whole).Messages), all...)
@@ -73,14 +73,14 @@ func TestScopeHistoryMessages(t *testing.T) {
 	want(t, "a branch", noticeBodies(bob.history(branch).Messages), "on the branch", "on the repository")
 	want(t, "who reads the other room too", noticeBodies(erin.history(file).Messages),
 		"in the secret room", "on the file", "on the directory", "on the repository")
-	if m := bob.history(file).Messages[0]; m.Room.Key != "acme/api" || m.Author.SessionID != alice.id {
+	if m := bob.history(file).Messages[0]; m.Author.SessionID != alice.id {
 		t.Fatalf("message %+v", m)
 	}
 
 	// pages hold only what the caller reads, however much is hidden between
 	r.srv.scopePage = 2
 	for range 3 {
-		erin.say(api.KindNote, "more in the secret room", file)
+		postedElsewhere(t, r, "secret/x", "erin", api.KindNote, "more in the secret room", file)
 	}
 	var got []string
 	before := ""
@@ -146,9 +146,9 @@ func TestScopeHistoryMessages(t *testing.T) {
 func TestScopeHeldBefore(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
 	ctx := context.Background()
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
-	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
-	dave := join(t, r, "dev:dave:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
+	dave := startActor(t, r, "dev:dave:acme-devs", "acme/api")
 	file, dir := pathScope("acme/api", "ci/a.yml"), pathScope("acme/api", "ci")
 
 	release := func(a actor, sc api.Scope) {
@@ -194,7 +194,7 @@ func TestScopeHeldBefore(t *testing.T) {
 		want(t, "after private="+strconv.FormatBool(private), pastHolders(bob.history(file)), sorted(bob.id, dave.id)...)
 	}
 	// nor does one that is private
-	carol := join(t, r, "dev:erin:acme-devs", "acme/api")
+	carol := startActor(t, r, "dev:erin:acme-devs", "acme/api")
 	carol.must(http.StatusOK, "PATCH", "/api/v1/sessions/"+carol.id, map[string]any{"private": true}, nil)
 	release(carol, file)
 	want(t, "private", pastHolders(bob.history(file)), sorted(bob.id, dave.id)...)
@@ -207,7 +207,7 @@ func TestScopeHeldBefore(t *testing.T) {
 
 	// a server without the history, during a rolling update, records none:
 	// it would not forget it on a purge
-	frank := join(t, r, "dev:frank:acme-devs", "acme/api")
+	frank := startActor(t, r, "dev:frank:acme-devs", "acme/api")
 	frank.declare(api.Claims, file)
 	conn, err := r.pool.Acquire(ctx)
 	if err != nil {
@@ -222,7 +222,7 @@ func TestScopeHeldBefore(t *testing.T) {
 	want(t, "deleted by an older server", pastHolders(alice.history(file)))
 
 	// and it is kept no longer than a responsibility may last
-	grace := join(t, r, "dev:grace:acme-devs", "acme/api")
+	grace := startActor(t, r, "dev:grace:acme-devs", "acme/api")
 	release(grace, file)
 	want(t, "recorded", pastHolders(alice.history(file)), grace.id)
 	sql(t, r, `UPDATE past_responsibilities SET ended_at = now() - interval '31 days'`)

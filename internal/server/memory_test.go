@@ -206,15 +206,7 @@ func TestSearchPermissions(t *testing.T) {
 	carol := r.client(t, "dev:carol").enrol("laptop")
 	secret := carol.register("h2", "secret/vault", "main").Session
 
-	var rooms []api.Room
-	alice.must(http.StatusOK, "GET", "/api/v1/rooms", nil, &rooms)
-	var repoRoom string
-	for _, room := range rooms {
-		if room.Kind == api.RoomRepo {
-			repoRoom = room.ID
-		}
-	}
-	alice.post(api.PostMessageRequest{SessionID: sess.ID, RoomID: repoRoom, Kind: api.KindNote, Body: "rotating the ingress certificate"})
+	alice.post(api.PostMessageRequest{SessionID: sess.ID, Scope: new(repoScope("acme/api")), Kind: api.KindNote, Body: "rotating the ingress certificate"})
 	alice.must(http.StatusNoContent, "PUT", turnPath(sess.ID, 1), turnBody(1, te("a", "renewed the ingress certificate with the new issuer")), nil)
 	carol.must(http.StatusNoContent, "PUT", turnPath(secret.ID, 1), turnBody(1, te("a", "vault ingress certificate")), nil)
 
@@ -302,6 +294,9 @@ func TestSearchSkipsUnreadableRepositories(t *testing.T) {
 	carol := r.client(t, "dev:carol").enrol("laptop")
 	vault := carol.register("h2", "secret/vault", "main").Session
 	keys := carol.register("h3", "secret/keys", "main").Session
+	for _, repo := range []string{"secret/vault", "secret/keys"} {
+		carol.fixturePost(api.PostMessageRequest{Scope: new(repoScope(repo)), Kind: api.KindNote, Body: "hello"})
+	}
 	for seq := int64(1); seq <= 3; seq++ {
 		alice.must(http.StatusNoContent, "PUT", turnPath(open.ID, seq), turnBody(seq, te("a", "rotating the signing key")), nil)
 	}
@@ -340,17 +335,17 @@ func TestSearchSkipsUnreadableRepositories(t *testing.T) {
 		}
 	}
 
-	// Room listing asks once per repository and hides unreadable rooms.
-	var rooms []api.Room
-	bob.must(http.StatusOK, "GET", "/api/v1/rooms", nil, &rooms)
-	for _, room := range rooms {
-		if strings.HasPrefix(room.Key, "secret/") {
-			t.Fatalf("bob lists %+v", room)
+	// The activity feed asks once per repository and hides unreadable ones.
+	var feed api.Activity
+	bob.must(http.StatusOK, "GET", "/api/v1/me/activity?type=message", nil, &feed)
+	for _, it := range feed.Items {
+		if it.About != nil && strings.HasPrefix(it.About.Repo, "secret/") {
+			t.Fatalf("bob sees %+v", it)
 		}
 	}
 	for _, repo := range []string{"secret/vault", "secret/keys"} {
 		if n := access.count("bob", repo); n != 2 {
-			t.Fatalf("CanRead(bob, %s) asked %d times after listing rooms", repo, n)
+			t.Fatalf("CanRead(bob, %s) asked %d times after the feed", repo, n)
 		}
 	}
 }
@@ -526,11 +521,9 @@ func TestPurge(t *testing.T) {
 	alice := r.client(t, "dev:alice:acme-devs").enrol("laptop")
 	s1 := alice.register("h1", "acme/api", "main").Session
 	s2 := alice.register("h2", "acme/api", "main").Session
-	var rooms []api.Room
-	alice.must(http.StatusOK, "GET", "/api/v1/rooms", nil, &rooms)
 	for _, s := range []api.Session{s1, s2} {
 		alice.must(http.StatusNoContent, "PUT", turnPath(s.ID, 1), turnBody(1, te("a", "x")), nil)
-		alice.post(api.PostMessageRequest{SessionID: s.ID, RoomID: rooms[0].ID, Kind: api.KindNote, Body: "hello"})
+		alice.post(api.PostMessageRequest{SessionID: s.ID, Scope: new(repoScope("acme/api")), Kind: api.KindNote, Body: "hello"})
 	}
 	bob := r.client(t, "dev:bob:acme-devs")
 	admin := r.client(t, "dev:root:admins")
@@ -556,7 +549,7 @@ func TestPurge(t *testing.T) {
 		t.Fatalf("person purge %+v", res)
 	}
 	var msgs []api.Message
-	alice.must(http.StatusOK, "GET", "/api/v1/rooms/"+rooms[0].ID+"/messages", nil, &msgs)
+	alice.must(http.StatusOK, "GET", "/api/v1/me/messages", nil, &msgs)
 	if len(msgs) != 0 {
 		t.Fatalf("messages left %+v", msgs)
 	}

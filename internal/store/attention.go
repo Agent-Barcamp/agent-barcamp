@@ -10,7 +10,7 @@ import (
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 )
 
-// What waits for a person: inboxes, read markers and the activity feed.
+// What waits for a person: inboxes and the activity feed.
 // The store selects candidates; the server applies the permission rule.
 
 // inboxChanged tells the people whose inbox a new or deleted message
@@ -205,89 +205,27 @@ func (s *Store) Restore(ctx context.Context, person, messageID string) error {
 	})
 }
 
-// markReadSQL moves a person's read marker of a room forward.
-const markReadSQL = `INSERT INTO read_markers AS k (person, room_id, seq) VALUES ($1, $2, $3)
-	ON CONFLICT (person, room_id) DO UPDATE SET seq = GREATEST(k.seq, excluded.seq), updated_at = now()`
-
-// MarkRead moves a person's read marker of a room forward to seq.
-func (s *Store) MarkRead(ctx context.Context, person, roomID string, seq int64) error {
-	_, err := s.pool.Exec(ctx, markReadSQL, person, roomID, seq)
-	return err
-}
-
-// MarkReadBySession records that a session of person read a room's
-// messages up to seq through its history: the person's read marker moves
-// forward and the session got them (ackRead).
-func (s *Store) MarkReadBySession(ctx context.Context, person, sessionID, roomID string, seq int64) error {
-	return s.tx(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, markReadSQL, person, roomID, seq); err != nil {
-			return err
-		}
-		return s.ackRead(ctx, tx, person, sessionID, roomID, `m.room_id = $2 AND m.seq <= $3`, roomID, seq)
-	})
-}
-
 // MarkDelivered records that a session of person got messages of a room by
-// reading their thread (ackRead).
+// reading their thread: its deliveries of them are acknowledged, so that they
+// are not delivered again, and a messages.read event tells the person's
+// workstations which messages those were.
 func (s *Store) MarkDelivered(ctx context.Context, person, sessionID, roomID string, ids []string) error {
 	return s.tx(ctx, func(tx pgx.Tx) error {
-		return s.ackRead(ctx, tx, person, sessionID, roomID, `m.id = ANY($2::uuid[])`, ids)
-	})
-}
-
-// ackRead acknowledges the session's deliveries of the messages m that match
-// cond, whose parameters follow the session as $2 on, so that they are not
-// delivered again, and tells the person's workstations in a messages.read
-// event which messages those were.
-func (s *Store) ackRead(ctx context.Context, tx pgx.Tx, person, sessionID, roomID, cond string, args ...any) error {
-	rows, err := tx.Query(ctx, `UPDATE deliveries d SET acked_at = now()
-		FROM messages m
-		WHERE d.session_id = $1 AND d.acked_at IS NULL AND m.id = d.message_id AND `+cond+`
-		RETURNING d.message_id::text`, append([]any{sessionID}, args...)...)
-	if err != nil {
+		rows, err := tx.Query(ctx, `UPDATE deliveries SET acked_at = now()
+			WHERE session_id = $1 AND acked_at IS NULL AND message_id = ANY($2::uuid[])
+			RETURNING message_id::text`, sessionID, ids)
+		if err != nil {
+			return err
+		}
+		acked, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil || len(acked) == 0 {
+			return err
+		}
+		slices.Sort(acked)
+		_, err = s.insertEvent(ctx, tx, api.Event{Type: api.EventMessagesRead, SessionID: sessionID, RoomID: roomID, MessageIDs: acked},
+			eventRef{Person: person})
 		return err
-	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil || len(ids) == 0 {
-		return err
-	}
-	slices.Sort(ids)
-	_, err = s.insertEvent(ctx, tx, api.Event{Type: api.EventMessagesRead, SessionID: sessionID, RoomID: roomID, MessageIDs: ids},
-		eventRef{Person: person})
-	return err
-}
-
-// RoomActivity is what a person has not read in a room, and when the
-// room's newest message was written.
-type RoomActivity struct {
-	Unread        int
-	LastMessageAt *time.Time
-}
-
-// RoomActivities returns per room the messages others than person wrote
-// after the person's read marker, up to api.MaxUnread, and the time of the
-// newest message.
-func (s *Store) RoomActivities(ctx context.Context, person string, roomIDs []string) (map[string]RoomActivity, error) {
-	rows, err := s.pool.Query(ctx, `SELECT r.id,
-			(SELECT count(*) FROM (SELECT 1 FROM messages m WHERE m.room_id = r.id AND m.retracted_at IS NULL
-				AND m.author_person <> $1 AND m.seq > COALESCE(k.seq, 0) LIMIT $3) u),
-			(SELECT m.created_at FROM messages m WHERE m.room_id = r.id AND m.retracted_at IS NULL
-				ORDER BY m.seq DESC LIMIT 1)
-		FROM unnest($2::uuid[]) AS r(id)
-		LEFT JOIN read_markers k ON k.person = $1 AND k.room_id = r.id`, person, roomIDs, api.MaxUnread)
-	if err != nil {
-		return nil, err
-	}
-	out := map[string]RoomActivity{}
-	var (
-		id string
-		a  RoomActivity
-	)
-	_, err = pgx.ForEachRow(rows, []any{&id, &a.Unread, &a.LastMessageAt}, func() error {
-		out[id] = a
-		return nil
 	})
-	return out, err
 }
 
 // RecentMessages returns the newest limit messages of the rooms, newest
@@ -326,17 +264,6 @@ func (s *Store) JoinedRooms(ctx context.Context, person string, since time.Time)
 		out[id] = true
 	}
 	return out, err
-}
-
-// RecentWarnings returns, newest first, up to limit warnings of the rooms
-// written since since. A warning pinned to a scope is not for the whole room,
-// nor one about something in its repository.
-func (s *Store) RecentWarnings(ctx context.Context, roomIDs []string, since time.Time, limit int) ([]Message, error) {
-	return collectMessages(s.pool.Query(ctx, `SELECT `+messageColumns+` FROM messages
-		WHERE room_id = ANY($1::uuid[]) AND kind = 'warning'
-			AND (scope_kind IS NULL OR scope_kind IN ('repo', 'ticket') AND NOT pinned)
-			AND retracted_at IS NULL AND created_at >= $2
-		ORDER BY seq DESC LIMIT $3`, roomIDs, since, limit))
 }
 
 // EndedSessions returns, most recently ended first, up to limit sessions

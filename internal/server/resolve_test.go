@@ -104,7 +104,7 @@ func ticket(key string) api.Scope { return api.Scope{Kind: api.ScopeTicket, Key:
 
 func TestScopesAreResolved(t *testing.T) {
 	r, _ := resolvingCluster(t)
-	alice, bob := join(t, r, "dev:alice:acme-devs", "acme/api"), join(t, r, "dev:bob:acme-devs", "acme/api")
+	alice, bob := startActor(t, r, "dev:alice:acme-devs", "acme/api"), startActor(t, r, "dev:bob:acme-devs", "acme/api")
 	declare := "/api/v1/sessions/" + alice.id + "/responsibilities"
 	declaring := func(sc api.Scope) api.DeclareRequest {
 		return api.DeclareRequest{Kind: api.Claims, Scopes: []api.Scope{sc}}
@@ -126,16 +126,14 @@ func TestScopesAreResolved(t *testing.T) {
 	// what the provider does not know is refused, naming the closest
 	mr := api.Scope{Kind: api.ScopeMergeRequest, Repo: "acme/api", Key: "21"}
 	alice.refused(http.StatusNotFound, "POST", declare, declaring(mr), "merge_request", "closest match is merge_request:acme/api:12")
-	alice.refused(http.StatusNotFound, "POST", "/api/v1/messages", api.PostMessageRequest{SessionID: alice.id, RoomID: alice.room.ID,
-		Kind: api.KindNote, Body: "x", Scope: &mr}, "closest match")
+	alice.refused(http.StatusNotFound, "POST", "/api/v1/messages", api.PostMessageRequest{SessionID: alice.id, Kind: api.KindNote, Body: "x", Scope: &mr}, "closest match")
 	if status, _ := bob.whoIs(mr); status != http.StatusNotFound {
 		t.Fatalf("who of an unknown merge request: %d", status)
 	}
 	if status, out := bob.whoIs(api.Scope{Kind: api.ScopeMergeRequest, Repo: "acme/api", Key: "012"}); status != http.StatusOK || out.Scope.Key != "12" {
 		t.Fatalf("leading zero: %d %+v", status, out)
 	}
-	alice.refused(http.StatusNotFound, "POST", "/api/v1/messages", api.PostMessageRequest{SessionID: alice.id, RoomID: alice.room.ID,
-		Kind: api.KindNote, Body: "x", Scope: &api.Scope{Kind: api.ScopeTicket, Key: "PROJ-9"}}, "does not know this ticket")
+	alice.refused(http.StatusNotFound, "POST", "/api/v1/messages", api.PostMessageRequest{SessionID: alice.id, Kind: api.KindNote, Body: "x", Scope: &api.Scope{Kind: api.ScopeTicket, Key: "PROJ-9"}}, "does not know this ticket")
 	if status, _ := bob.whoIs(ticket("PROJ-9")); status != http.StatusNotFound {
 		t.Fatalf("who of an unknown ticket: %d", status)
 	}
@@ -146,7 +144,10 @@ func TestScopesAreResolved(t *testing.T) {
 		if status, _ := bob.whoIs(sc, "checks"); status != http.StatusOK {
 			t.Fatalf("who of ended %+v: %d", sc, status)
 		}
-		alice.say(api.KindWarning, "gone", sc)
+		// nothing is posted about a done ticket
+		if sc.Kind == api.ScopeBranch {
+			alice.say(api.KindWarning, "gone", sc)
+		}
 	}
 
 	// branches: the name is case-sensitive, and only a caller that looked in
@@ -169,7 +170,7 @@ func TestScopesAreResolved(t *testing.T) {
 
 func TestScopesDuringAProviderOutage(t *testing.T) {
 	r, down := resolvingCluster(t)
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
 	down.Store(true)
 	mr := api.Scope{Kind: api.ScopeMergeRequest, Repo: "acme/api", Key: "99"}
 	for _, sc := range []api.Scope{ticket("PROJ-9"), mr, branch("anything")} {
@@ -177,7 +178,10 @@ func TestScopesDuringAProviderOutage(t *testing.T) {
 		if status != http.StatusOK || !out.Unverified {
 			t.Fatalf("who %+v: %d %+v", sc, status, out)
 		}
-		alice.say(api.KindWarning, "careful", sc)
+		// a post about a ticket needs its provider
+		if sc.Kind != api.ScopeTicket {
+			alice.say(api.KindWarning, "careful", sc)
+		}
 		alice.declare(api.Claims, sc)
 	}
 	// the form is still checked
@@ -190,17 +194,16 @@ func TestScopesDuringAProviderOutage(t *testing.T) {
 // suggestion names it.
 func TestScopeRefusalsRevealNothing(t *testing.T) {
 	r, _ := resolvingCluster(t)
-	carol := join(t, r, "dev:carol", "secret/vault")
+	carol := startActor(t, r, "dev:carol", "secret/vault")
 	carol.declare(api.Claims, api.Scope{Kind: api.ScopeBranch, Repo: "secret/vault", Key: "main"}, pathScope("secret/vault", "key"))
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
 	declare := "/api/v1/sessions/" + alice.id + "/responsibilities"
 	answer := func(repo string) string {
 		t.Helper()
 		sc := pathScope(repo, "key")
 		alice.must(http.StatusForbidden, "POST", declare, api.DeclareRequest{Kind: api.Claims, Scopes: []api.Scope{sc}}, nil)
 		declared := alice.lastErr.Message
-		alice.must(http.StatusForbidden, "POST", "/api/v1/messages", api.PostMessageRequest{SessionID: alice.id, RoomID: alice.room.ID,
-			Kind: api.KindNote, Body: "x", Scope: &sc}, nil)
+		alice.must(http.StatusForbidden, "POST", "/api/v1/messages", api.PostMessageRequest{SessionID: alice.id, Kind: api.KindNote, Body: "x", Scope: &sc}, nil)
 		posted := alice.lastErr.Message
 		status, _ := alice.whoIs(api.Scope{Kind: api.ScopeRepo, Repo: repo}, "checks")
 		if status != http.StatusForbidden || declared != posted || posted != alice.lastErr.Message {
@@ -222,7 +225,7 @@ func TestScopeRefusalsRevealNothing(t *testing.T) {
 
 	// a ticket whose room the caller may not join answers as before, known
 	// or not
-	dave := join(t, r, "dev:dave", "none/none")
+	dave := startActor(t, r, "dev:dave", "none/none")
 	for _, key := range []string{"PROJ-1", "PROJ-9"} {
 		if status, out := dave.whoIs(ticket(key)); status != http.StatusOK || out.Unverified || len(out.Responsibilities) != 0 {
 			t.Fatalf("%s: %d %+v", key, status, out)
@@ -233,7 +236,7 @@ func TestScopeRefusalsRevealNothing(t *testing.T) {
 // Every held branch is suggested, not one of a repository's responsibilities.
 func TestSuggestionsNameAnyHeldBranch(t *testing.T) {
 	r, _ := resolvingCluster(t)
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
 	names := []string{"fix/parser-crash", "feat/dark-mode", "chore/bump-deps", "spike/new-cache"}
 	alice.declare(api.Claims, pathScope("acme/api", "a.go"), pathScope("acme/api", "b.go"), pathScope("acme/api", "c.go"))
 	for _, name := range names {
@@ -250,7 +253,7 @@ func TestSuggestionsNameAnyHeldBranch(t *testing.T) {
 // Nobody reads why a touch was refused, so it looks for no suggestion.
 func TestRefusedTouchSuggestsNothing(t *testing.T) {
 	r, _ := resolvingCluster(t)
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
 	alice.declare(api.Claims, ticket("PROJ-1"))
 	got := alice.touch(false, pathScope("acm/api", "a.go"), ticket("PROJ-9"))
 	want(t, "reasons", []string{got.Refused[0].Reason, got.Refused[1].Reason},

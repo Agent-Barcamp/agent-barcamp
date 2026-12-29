@@ -30,8 +30,6 @@ config:
   oidcGroupsClaim: groups
   operatorsGroup: ""
   adminsGroup: ""
-  generalRoom: general
-  roomLimit: 10
   # Comma-separated scope kinds of responsibilities; empty takes all.
   scopeKinds: ""
   responsibilityMaxTerm: 30d
@@ -103,9 +101,9 @@ tasks:
       name: ""
       key: token
 
-# Session attributes and room rules the server publishes to helpers
-# (docs/session-attributes.md). It may only declare attributes, switch
-# built-in derivations and set room rules; the server refuses commands,
+# Session attributes the server publishes to helpers
+# (docs/session-attributes.md). It may only declare attributes and switch
+# built-in derivations; the server refuses commands,
 # environment variables and git configuration as sources. Empty publishes
 # nothing, so helpers use their defaults.
 sessionConfig: {}
@@ -114,9 +112,6 @@ sessionConfig: {}
 #     - {name: branch, label: Branch, source: {type: git_branch}}
 #     - {name: ticket, label: Ticket, source: {type: branch_regex, pattern: "[A-Z][A-Z0-9]+-\\d+"}}
 #     - {name: workstation, label: Workstation, source: {type: workstation}}
-#   rooms:
-#     rules:
-#       - {kind: task, attribute: ticket}
 
 # In-cluster agents authenticate with projected service-account tokens, which
 # the server checks with the Kubernetes TokenReview API. Enabling this (or the
@@ -126,7 +121,7 @@ inClusterAgents:
   # Audience the agents' projected tokens must carry.
   audience: agent-barcamp
   # Services in-cluster agents act as, keyed by service account. A service
-  # reads only the rooms listed here, and transcripts only with readTranscripts,
+  # reads only the repositories and tickets listed here, and transcripts only with readTranscripts,
   # without tool calls and their output with proseOnly.
   # The connector's own service is added from connector.service.
   services: []
@@ -134,9 +129,8 @@ inClusterAgents:
   #   serviceAccount: my-agent
   #   name: my-agent
   #   team: platform
-  #   rooms:
-  #     - {kind: repo, key: acme/api}
-  #     - {kind: general}
+  #   repositories: [acme/api]
+  #   tickets: [PROJ-7]
   #   readTranscripts: false
   #   proseOnly: false
 
@@ -144,7 +138,7 @@ inClusterAgents:
 # one replica with its own ServiceAccount and projected tokens.
 connector:
   enabled: false
-  # The service the connector acts as; its rooms are the participants' rooms.
+  # The service the connector acts as; it reads what the participants name.
   service:
     name: a2a-connector
     # Team that owns everything the agents write (required).
@@ -159,8 +153,8 @@ connector:
   # - name: k8s-agent
   #   endpoint: http://kagent-controller.kagent:8083/agents/kagent/k8s-agent
   #   protocol: "1.0"
-  #   rooms:
-  #     - {kind: repo, key: acme/api}
+  #   repositories: [acme/api]
+  #   tickets: [PROJ-7]
   #   triggers: [mention]
   #   timeout: 10m
   #   concurrency: 2

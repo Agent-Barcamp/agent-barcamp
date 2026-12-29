@@ -29,11 +29,11 @@ func TestHeldTurnHidesSessionName(t *testing.T) {
 	var res api.RegisterSessionResponse
 	alice.must(http.StatusOK, "POST", "/api/v1/sessions", api.RegisterSessionRequest{
 		Harness: api.HarnessClaudeCode, HarnessSessionID: "a1", Repo: "acme/api", Attributes: attrs,
-		AutoJoin: []api.RoomRef{{Kind: api.RoomRepo, Key: "acme/api"}},
 	}, &res)
-	a, room := res.Session.ID, roomOf(t, res, api.RoomRepo)
+	a := res.Session.ID
 	bob.registerWorkingOn("b1", "acme/api", "Metrics")
-	msg := alice.post(api.PostMessageRequest{SessionID: a, RoomID: room.ID, Kind: api.KindNote, Body: "hi"})
+	settle(r)
+	msg := alice.post(api.PostMessageRequest{SessionID: a, Scope: new(repoScope("acme/api")), Kind: api.KindNote, Body: "hi"})
 
 	alice.must(http.StatusNoContent, "PUT", turnPath(a, 1), turnBody(1, te("x", leaky)), nil)
 	if more, err := r.srv.scanOnce(ctx); err != nil || !more {
@@ -44,7 +44,7 @@ func TestHeldTurnHidesSessionName(t *testing.T) {
 		t.Helper()
 		out := map[string]string{}
 		var ps []api.Presence
-		c.must(http.StatusOK, "GET", "/api/v1/rooms/"+room.ID+"/presence", nil, &ps)
+		c.must(http.StatusOK, "GET", "/api/v1/presence?repo=acme/api", nil, &ps)
 		for _, p := range ps {
 			if p.Session.ID == a {
 				out["presence"] = p.Session.SessionName

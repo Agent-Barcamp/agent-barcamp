@@ -125,8 +125,8 @@ func (t sessionTitles) first() string {
 }
 
 // transcriptFacts picks what transcript-derived attributes may show of a
-// session's turns, oldest first. Every session in the session's rooms sees
-// these values, so nothing comes from a turn that is held (by the person or
+// session's turns, oldest first. Other sessions see these
+// values, so nothing comes from a turn that is held (by the person or
 // for review after the server's scan), a prompt only from a turn the server
 // took, and the harness's and the person's titles, which repeat what the
 // prompts said, only while no turn is held and one was taken. What the

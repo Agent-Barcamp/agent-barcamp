@@ -11,10 +11,9 @@ import (
 	"github.com/Agent-Barcamp/agent-barcamp/internal/store"
 )
 
-// registerListRoutes adds the endpoints that browse rooms, sessions and a
-// person's own messages, as the web UI needs them.
+// registerListRoutes adds the endpoints that browse sessions and a person's
+// own messages, as the web UI needs them.
 func (s *Server) registerListRoutes(authed func(string, func(http.ResponseWriter, *http.Request, auth.Identity))) {
-	authed("GET /api/v1/rooms/{id}", s.handleGetRoom)
 	authed("GET /api/v1/sessions", s.handleListSessions)
 	authed("GET /api/v1/sessions/count", s.handleCountSessions)
 	authed("GET /api/v1/me/messages", s.handleMyMessages)
@@ -82,19 +81,6 @@ func apiMessages(msgs []store.Message) []api.Message {
 		out[i] = m.Message
 	}
 	return out
-}
-
-func (s *Server) handleGetRoom(w http.ResponseWriter, r *http.Request, id auth.Identity) {
-	room, ok := s.readableRoom(w, r, id, r.PathValue("id"))
-	if !ok {
-		return
-	}
-	rooms, err := s.withOnline(r.Context(), []store.Room{room})
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, rooms[0])
 }
 
 // sessionFilter reads the query parameters that select sessions. It answers

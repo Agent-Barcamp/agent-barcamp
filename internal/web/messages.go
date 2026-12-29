@@ -92,7 +92,7 @@ func (w *Web) handleThread(rw http.ResponseWriter, r *http.Request, v *viewer) {
 		p.Older = strconv.FormatInt(replies.NextBefore, 10)
 	}
 	slices.Reverse(msgs) // a thread reads from its start
-	p.About = subjectOf(m.About, m.Room)
+	p.About = m.About
 	p.Direct = m.Direct
 	if root != nil && root.About != nil {
 		p.About = root.About
@@ -183,32 +183,4 @@ func (w *Web) handleSince(rw http.ResponseWriter, r *http.Request, v *viewer) {
 		views[i].InThread, views[i].ShowDirect, views[i].Shows = true, false, views[i].Scope
 	}
 	w.execute(rw, r, http.StatusOK, "thread", "messages", messagesCtx{Messages: views, CSRF: v.CSRF, Return: safeReturn(r.URL.Query().Get("return"), messageLink(id))})
-}
-
-// handleOldRoom sends a link to a room of the UI before 0.18.0 to what took
-// its place. It tells nobody whether there is such a room: one the viewer
-// may not read leads where one that never was does.
-func (w *Web) handleOldRoom(rw http.ResponseWriter, r *http.Request, v *viewer) {
-	if msg := r.URL.Query().Get("thread"); msg != "" {
-		http.Redirect(rw, r, messageLink(msg), http.StatusSeeOther)
-		return
-	}
-	var room api.Room
-	err := w.api(v).do(r.Context(), "GET", "/api/v1/rooms/"+url.PathEscape(r.PathValue("id")), nil, nil, &room)
-	switch statusOf(err) {
-	case 0:
-		if err != nil {
-			w.fail(rw, r, v, err)
-			return
-		}
-	case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound:
-	default:
-		w.fail(rw, r, v, err)
-		return
-	}
-	target := "/"
-	if sc := subjectOf(nil, &api.RoomLink{Kind: room.Kind, Key: room.Key}); sc != nil {
-		target = scopeLink(*sc)
-	}
-	http.Redirect(rw, r, target, http.StatusSeeOther)
 }

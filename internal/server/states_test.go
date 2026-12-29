@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
@@ -79,19 +80,15 @@ func TestAwaySessions(t *testing.T) {
 	alice.must(http.StatusBadRequest, "GET", "/api/v1/sessions?state=stopped", nil, nil)
 	alice.must(http.StatusBadRequest, "GET", "/api/v1/sessions/count?state=away&state=gone", nil, nil)
 
-	var rooms []api.Room
-	alice.must(http.StatusOK, "GET", "/api/v1/rooms", nil, &rooms)
-	var participants []api.Participant
-	alice.must(http.StatusOK, "GET", "/api/v1/rooms/"+rooms[0].ID+"/participants", nil, &participants)
-	for _, p := range participants {
-		if p.SessionID == quiet.ID && (p.State != api.StateAway || p.Online) {
-			t.Errorf("participant %+v", p)
-		}
+	var online []api.Presence
+	alice.must(http.StatusOK, "GET", "/api/v1/presence?repo=acme/api", nil, &online)
+	if slices.ContainsFunc(online, func(p api.Presence) bool { return p.Session.ID == quiet.ID }) {
+		t.Errorf("away session online: %+v", online)
 	}
 
 	// search names the writing session's state
 	alice.must(http.StatusOK, "PATCH", "/api/v1/sessions/"+quiet.ID, api.UpdateSessionRequest{}, nil)
-	alice.post(api.PostMessageRequest{SessionID: quiet.ID, RoomID: rooms[0].ID, Kind: api.KindNote, Body: "kumquat"})
+	alice.post(api.PostMessageRequest{SessionID: quiet.ID, Scope: new(repoScope("acme/api")), Kind: api.KindNote, Body: "kumquat"})
 	silence(t, r, quiet.ID, "4 minutes")
 	var hits []api.SearchHit
 	alice.must(http.StatusOK, "GET", "/api/v1/search?q=kumquat", nil, &hits)

@@ -34,7 +34,7 @@ type NewMessage struct {
 	Pin, PinTracked bool
 	// Resolve, with Scope, decides whom the scope reaches, among the
 	// responsibilities covering it as the transaction of the post sees them.
-	Resolve func(list []Responsibility, members []Session) ([]api.Delivery, error)
+	Resolve func(list []Responsibility) ([]api.Delivery, error)
 	// Also are sessions that the delivery rules consider besides the room's
 	// members, such as those it mentions that did not join.
 	Also []string
@@ -206,7 +206,7 @@ func (s *Store) PostMessage(ctx context.Context, n NewMessage, deliver DeliveryF
 			if err != nil {
 				return err
 			}
-			reached, err := n.Resolve(list, members)
+			reached, err := n.Resolve(list)
 			if err != nil {
 				return err
 			}
@@ -316,18 +316,6 @@ func (s *Store) PostRetryAfter(ctx context.Context, sessionID string, limit int,
 func (s *Store) GetMessage(ctx context.Context, id string) (Message, error) {
 	return scanMessage(s.pool.QueryRow(ctx, `SELECT `+messageColumns+` FROM messages
 		WHERE id = $1 AND retracted_at IS NULL`, id))
-}
-
-// ListMessages returns up to limit messages of a room, newest first, with a
-// seq below before (0 for the newest) and above after.
-func (s *Store) ListMessages(ctx context.Context, roomID string, before, after int64, limit int) ([]Message, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+messageColumns+` FROM messages
-		WHERE room_id = $1 AND retracted_at IS NULL AND ($2 = 0 OR seq < $2) AND seq > $4 ORDER BY seq DESC LIMIT $3`,
-		roomID, before, limit, after)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Message, error) { return scanMessage(r) })
 }
 
 // DeleteMessage deletes a message: its deliveries, its message.created

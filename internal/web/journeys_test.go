@@ -70,18 +70,12 @@ func TestExpiredSignInKeepsTheText(t *testing.T) {
 	}
 }
 
-// Links to rooms from before 0.18.0 lead to what took their place, and tell
-// nobody who may not read a room that there is one.
+// Links to rooms from before 0.18.0 lead to what took their place, without
+// looking the room up: nobody learns from them whether there was one.
 func TestOldRoomLinksRedirect(t *testing.T) {
 	a := newApp(t, options{})
-	mine, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
-	peer, _ := a.register(bobDev, "b1", "acme/api", "Metrics")
-	q := a.postAs(aliceDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindQuestion, Body: "old question"})
-	direct := a.postAs(bobDev, api.PostMessageRequest{SessionID: peer.ID, ToSessionID: mine.ID, Kind: api.KindNote, Body: "hi"})
-	var joined api.JoinRoomResponse
-	if s := a.apiAs(aliceDev, "POST", "/api/v1/rooms/join", api.JoinRoomRequest{SessionID: mine.ID, Kind: api.RoomTask, Key: "ABC-1"}, &joined); s != http.StatusOK {
-		t.Fatalf("join: %d", s)
-	}
+	mine, here := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
+	q := a.postAs(aliceDev, api.PostMessageRequest{SessionID: mine.ID, Scope: &here, Kind: api.KindQuestion, Body: "old question"})
 	alice := a.login("alice", "acme-devs")
 	stranger := a.login("frank", "newbies")
 	location := func(b *browser, path string) string {
@@ -92,37 +86,32 @@ func TestOldRoomLinksRedirect(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusSeeOther && resp.StatusCode != http.StatusMovedPermanently {
+		if resp.StatusCode != http.StatusMovedPermanently {
 			t.Fatalf("%s: %d", path, resp.StatusCode)
 		}
 		return resp.Header.Get("Location")
 	}
-	const unknown = "/rooms/00000000-0000-0000-0000-000000000000"
+	room := "/rooms/" + q.RoomID
 	for path, want := range map[string]string{
-		"/rooms":                                 "/responsibilities",
-		"/rooms/" + room.ID:                      "/responsibilities?scope=repo%3Aacme%2Fapi",
-		"/rooms/" + room.ID + "?before=9":        "/responsibilities?scope=repo%3Aacme%2Fapi",
-		"/rooms/" + joined.ID:                    "/responsibilities?scope=ticket%3AABC-1",
-		"/rooms/" + direct.RoomID:                "/",
-		"/rooms/" + room.ID + "?thread=" + q.ID:  "/messages/" + q.ID,
-		"/rooms/" + room.ID + "/threads/" + q.ID: "/messages/" + q.ID,
-		unknown:                                  "/",
-		"/rooms/nonsense":                        "/",
+		"/rooms":                  "/responsibilities",
+		room:                      "/responsibilities",
+		room + "?before=9":        "/responsibilities",
+		"/rooms/nonsense":         "/responsibilities",
+		room + "?thread=" + q.ID:  "/messages/" + q.ID,
+		room + "/threads/" + q.ID: "/messages/" + q.ID,
 	} {
 		if got := location(alice, path); got != want {
 			t.Errorf("%s leads to %q, want %q", path, got, want)
 		}
-	}
-	for _, path := range []string{"/rooms/" + room.ID, "/rooms/" + joined.ID, unknown} {
-		if got := location(stranger, path); got != "/" {
-			t.Errorf("a stranger's %s leads to %q", path, got)
+		if got := location(stranger, path); got != want {
+			t.Errorf("a stranger's %s leads to %q, want %q", path, got, want)
 		}
 	}
 	// A link with a message leads to it whoever asks; the page decides.
-	if s, body, _ := stranger.get("/rooms/" + room.ID + "?thread=" + q.ID); s != http.StatusNotFound || strings.Contains(body, "old question") {
+	if s, body, _ := stranger.get(room + "?thread=" + q.ID); s != http.StatusNotFound || strings.Contains(body, "old question") {
 		t.Errorf("a stranger's old message link: %d", s)
 	}
-	if _, body, _ := alice.get("/rooms/" + room.ID + "?thread=" + q.ID); !strings.Contains(body, "old question") {
+	if _, body, _ := alice.get(room + "?thread=" + q.ID); !strings.Contains(body, "old question") {
 		t.Error("the old link does not open the thread")
 	}
 }

@@ -36,8 +36,8 @@ func (a actor) ask(to actor, needsDecision bool) api.Message {
 
 func TestQuestionLeavesWhenAskerStops(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
-	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
 	q, decision := alice.ask(bob, false), alice.ask(bob, true)
 	if !bob.waits(q.ID) || !bob.waits(decision.ID) {
 		t.Fatal("questions of a running session wait")
@@ -72,11 +72,11 @@ func TestQuestionLeavesWhenAskerStops(t *testing.T) {
 // session is back.
 func TestQuestionToAStoppedSessionCountsWhenItIsBack(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
-	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
 	bob.end()
 	direct := alice.ask(bob, false)
-	mention := alice.post(api.PostMessageRequest{SessionID: alice.id, RoomID: alice.room.ID, Kind: api.KindQuestion, Body: "?",
+	mention := alice.post(api.PostMessageRequest{SessionID: alice.id, Scope: new(repoScope(alice.repo)), Kind: api.KindQuestion, Body: "?",
 		Mentions: []string{bob.id}})
 	bob.register("bobacme/api", "acme/api", "")
 	if !bob.waits(direct.ID) || !bob.waits(mention.ID) {
@@ -90,8 +90,8 @@ func TestQuestionExpiresAfterADay(t *testing.T) {
 	if err := r.srv.Store.EnsurePartitions(context.Background(), time.Now().AddDate(0, 0, -2), 1); err != nil {
 		t.Fatal(err)
 	}
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
-	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
 	young, old, decision := alice.ask(bob, false), alice.ask(bob, false), alice.ask(bob, true)
 	age(t, r, young.ID, 23*time.Hour)
 	age(t, r, old.ID, 25*time.Hour)
@@ -109,8 +109,8 @@ func TestQuestionExpiresAfterADay(t *testing.T) {
 
 func TestQuestionSentWhileStopped(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
-	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
 	resume := func() { bob.register("bobacme/api", "acme/api", "") }
 	// until is what the inbox and the message say alike
 	until := func(q api.Message) *time.Time {
@@ -176,10 +176,10 @@ func TestQuestionSentWhileStopped(t *testing.T) {
 
 func TestQuestionToStoppedSessionTellsTheAsker(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
-	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
-	erin := join(t, r, "dev:erin:acme-devs", "acme/api")
-	carol := join(t, r, "dev:carol:acme-devs", "secret/vault")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
+	erin := startActor(t, r, "dev:erin:acme-devs", "acme/api")
+	carol := startActor(t, r, "dev:carol:acme-devs", "secret/vault")
 	bob.end()
 	carol.end()
 	send := func(req api.PostMessageRequest) *api.ScopeReach {
@@ -204,10 +204,10 @@ func TestQuestionToStoppedSessionTellsTheAsker(t *testing.T) {
 	}
 	got := send(api.PostMessageRequest{ToSessionID: bob.id, Kind: api.KindQuestion})
 	want(t, "to a session", stopped(got), bob.id)
-	got = send(api.PostMessageRequest{RoomID: alice.room.ID, Kind: api.KindQuestion, Mentions: []string{bob.id, erin.id, bob.id}})
+	got = send(api.PostMessageRequest{Scope: new(repoScope(alice.repo)), Kind: api.KindQuestion, Mentions: []string{bob.id, erin.id, bob.id}})
 	want(t, "mentions", stopped(got), bob.id)
 	// a session the asker may not read stays unknown to them
-	got = send(api.PostMessageRequest{RoomID: alice.room.ID, Kind: api.KindQuestion, Mentions: []string{carol.id}})
+	got = send(api.PostMessageRequest{Scope: new(repoScope(alice.repo)), Kind: api.KindQuestion, Mentions: []string{carol.id}})
 	want(t, "unreadable", stopped(got))
 	if got := send(api.PostMessageRequest{ToSessionID: bob.id, Kind: api.KindNote}); got != nil {
 		t.Fatalf("a note: %+v", got)

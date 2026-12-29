@@ -14,41 +14,39 @@ import (
 	"github.com/Agent-Barcamp/agent-barcamp/internal/client/fake"
 )
 
-func TestSessionsRoomsMessages(t *testing.T) {
+func TestSessionsAndMessages(t *testing.T) {
 	srv := fake.New(t)
 	c := client.New(srv.URL, srv.Enrol("alice", "laptop"))
 	ctx := context.Background()
 
 	reg, err := c.RegisterSession(ctx, api.RegisterSessionRequest{Harness: api.HarnessClaudeCode, HarnessSessionID: "h1", Repo: "acme/api",
-		Attributes: []api.Attribute{{Name: "ticket", Value: "PROJ-1"}},
-		AutoJoin:   []api.RoomRef{{Kind: api.RoomRepo, Key: "acme/api"}, {Kind: api.RoomTask, Key: "PROJ-1"}, {Kind: api.RoomGeneral}}})
+		Attributes: []api.Attribute{{Name: "ticket", Value: "PROJ-1"}}})
 	if err != nil {
 		t.Fatal(err)
-	}
-	if len(reg.Rooms) != 3 {
-		t.Fatalf("rooms = %+v, want repo, task and general", reg.Rooms)
 	}
 	busy := api.StateBusy
 	if s, err := c.UpdateSession(ctx, reg.Session.ID, api.UpdateSessionRequest{State: &busy}); err != nil || s.State != api.StateBusy {
 		t.Fatalf("update = %+v, %v", s, err)
 	}
-	m, err := c.PostMessage(ctx, api.PostMessageRequest{SessionID: reg.Session.ID, RoomID: reg.Rooms[0].ID, Kind: api.KindNote, Body: "hi"}, "k1")
+	note := api.PostMessageRequest{SessionID: reg.Session.ID, Kind: api.KindNote, Body: "hi", Scope: &api.Scope{Kind: api.ScopeRepo, Repo: "acme/api"}}
+	m, err := c.PostMessage(ctx, note, "k1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := c.PostMessage(ctx, api.PostMessageRequest{SessionID: reg.Session.ID, RoomID: reg.Rooms[0].ID, Kind: api.KindNote, Body: "hi"}, "k1")
+	again, err := c.PostMessage(ctx, note, "k1")
 	if err != nil || again.ID != m.ID {
 		t.Fatalf("idempotent repost = %v, %v; want %s", again.ID, err, m.ID)
 	}
-	msgs, err := c.Messages(ctx, reg.Rooms[0].ID, 0, 10)
-	if err != nil || len(msgs) != 1 {
-		t.Fatalf("messages = %+v, %v", msgs, err)
+	page, err := c.Thread(ctx, m.ID, 0, 10, "")
+	if err != nil || len(page.Messages) != 1 {
+		t.Fatalf("thread = %+v, %v", page, err)
 	}
 	if err := c.DeleteMessage(ctx, m.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.JoinRoom(ctx, api.JoinRoomRequest{SessionID: reg.Session.ID, Kind: api.RoomRepo, Key: "forbidden/x"}); client.StatusOf(err) != 403 || client.CodeOf(err) != "forbidden" {
-		t.Fatalf("join forbidden = %v", err)
+	note.Scope = &api.Scope{Kind: api.ScopeRepo, Repo: "forbidden/x"}
+	if _, err := c.PostMessage(ctx, note, ""); client.StatusOf(err) != 403 || client.CodeOf(err) != "forbidden" {
+		t.Fatalf("post forbidden = %v", err)
 	}
 	if _, err := c.EndSession(ctx, reg.Session.ID); err != nil {
 		t.Fatal(err)
@@ -60,7 +58,7 @@ func TestErrorWithoutBody(t *testing.T) {
 		http.Error(w, "boom", http.StatusBadGateway)
 	}))
 	defer srv.Close()
-	_, err := client.New(srv.URL, "x").Rooms(context.Background())
+	_, err := client.New(srv.URL, "x").InboxCount(context.Background())
 	if client.StatusOf(err) != 502 || client.CodeOf(err) != "bad_gateway" {
 		t.Fatalf("err = %v", err)
 	}
@@ -119,7 +117,7 @@ func TestStreamResumesWithLastEventID(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv.DropStreams()
-	m2 := srv.Post(other.Owner, api.PostMessageRequest{SessionID: other.ID, RoomID: m1.RoomID, Kind: api.KindNote, Body: "two"})
+	m2 := srv.Post(other.Owner, api.PostMessageRequest{SessionID: other.ID, ToSessionID: reg.Session.ID, Kind: api.KindNote, Body: "two"})
 	if ev := col.next(t); ev.Message == nil || ev.Message.ID != m2.ID {
 		t.Fatalf("after reconnect got %+v, want %s", ev, m2.ID)
 	}
@@ -207,22 +205,22 @@ func TestFakeThreadsAndInbox(t *testing.T) {
 	c := client.New(srv.URL, srv.Enrol("alice", "laptop"))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	reg, err := c.RegisterSession(ctx, api.RegisterSessionRequest{Harness: api.HarnessCodex, HarnessSessionID: "h1", Repo: "acme/api",
-		AutoJoin: []api.RoomRef{{Kind: api.RoomRepo, Key: "acme/api"}}})
+	reg, err := c.RegisterSession(ctx, api.RegisterSessionRequest{Harness: api.HarnessCodex, HarnessSessionID: "h1", Repo: "acme/api"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, room := reg.Session.ID, reg.Rooms[0].ID
+	a := reg.Session.ID
 	bob := srv.AddSession("bob", api.HarnessClaudeCode, "acme/api")
 	col := newCollector()
 	go func() { _ = c.Stream(ctx, client.StreamOptions{OnEvent: col.on, MinBackoff: 10 * time.Millisecond}) }()
 
-	q, err := c.PostMessage(ctx, api.PostMessageRequest{SessionID: a, RoomID: room, Kind: api.KindQuestion, Body: "who?"}, "")
+	q, err := c.PostMessage(ctx, api.PostMessageRequest{SessionID: a, Kind: api.KindQuestion, Body: "who?",
+		Scope: &api.Scope{Kind: api.ScopeRepo, Repo: "acme/api"}}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	reply := srv.Post(bob.Owner, api.PostMessageRequest{SessionID: bob.ID, RoomID: room, ThreadID: q.ID, Kind: api.KindNote, Body: "hm"})
-	answer := srv.Post(bob.Owner, api.PostMessageRequest{SessionID: bob.ID, RoomID: room, ThreadID: reply.ID, Kind: api.KindAnswer, Body: "me"})
+	reply := srv.Post(bob.Owner, api.PostMessageRequest{SessionID: bob.ID, ThreadID: q.ID, Kind: api.KindNote, Body: "hm"})
+	answer := srv.Post(bob.Owner, api.PostMessageRequest{SessionID: bob.ID, ThreadID: reply.ID, Kind: api.KindAnswer, Body: "me"})
 	if answer.ThreadID != q.ID {
 		t.Fatalf("answer thread %s, want %s", answer.ThreadID, q.ID)
 	}
@@ -237,7 +235,8 @@ func TestFakeThreadsAndInbox(t *testing.T) {
 		break
 	}
 
-	ask := srv.Post(bob.Owner, api.PostMessageRequest{SessionID: bob.ID, RoomID: room, Kind: api.KindQuestion, Body: "limits?", Mentions: []string{a}})
+	ask := srv.Post(bob.Owner, api.PostMessageRequest{SessionID: bob.ID, Kind: api.KindQuestion, Body: "limits?", Mentions: []string{a},
+		Scope: &api.Scope{Kind: api.ScopeRepo, Repo: "acme/api"}})
 	var in api.Inbox
 	if err := c.Do(ctx, http.MethodGet, "/api/v1/me/inbox", nil, &in, nil); err != nil || len(in.Items) != 1 {
 		t.Fatalf("open question to a session: %+v %v", in, err)

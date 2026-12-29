@@ -144,8 +144,7 @@ func TestSessionWithoutRepoLaterTouchingOne(t *testing.T) {
 	repo := "acme/api"
 	var updated api.Session
 	alice.must(http.StatusOK, "PATCH", "/api/v1/sessions/"+sess.ID, api.UpdateSessionRequest{
-		Repo: &repo, AutoJoin: []api.RoomRef{{Kind: api.RoomRepo, Key: repo}},
-	}, &updated)
+		Repo: &repo}, &updated)
 	if updated.Repo != "acme/api" {
 		t.Fatalf("current repository %q", updated.Repo)
 	}
@@ -169,17 +168,7 @@ func TestSessionWithoutRepoLaterTouchingOne(t *testing.T) {
 	if len(listed) != 1 || listed[0].ID != sess.ID {
 		t.Errorf("bob lists %+v", listed)
 	}
-	rooms, err := r.srv.Store.SessionRooms(context.Background(), sess.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	joined := false
-	for _, room := range rooms {
-		joined = joined || (room.Kind == api.RoomRepo && room.Key == "acme/api")
-	}
-	if !joined {
-		t.Errorf("session rooms %+v", rooms)
-	}
+
 }
 
 // TestTurnWithoutReposKeepsTheSessionRepo checks the upload of a client
