@@ -82,7 +82,7 @@ func (s *Server) setStanding(ctx context.Context, sessionID string, req *standin
 	if err != nil {
 		return err
 	}
-	st := store.Standing{Repo: sess.Repo, Reported: req.scopes != nil}
+	st := store.Standing{Repo: sess.Repo, Reported: req.scopes != nil, TouchTerm: s.touchTerm()}
 	off, err := s.chatOff(ctx, req.id.Person)
 	if err != nil {
 		return err

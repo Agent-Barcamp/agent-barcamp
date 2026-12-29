@@ -21,8 +21,8 @@ import (
 const (
 	// defaultMaxTerm ends a responsibility when none is configured.
 	defaultMaxTerm = 30 * 24 * time.Hour
-	// derivedPathTerm is how long a touched path stays a session's.
-	derivedPathTerm = time.Hour
+	// touchTerm is how long a touched path or branch stays a session's.
+	touchTerm = time.Hour
 	// activeEdit is how recently a derived responsibility was recorded for
 	// its session to be at it now.
 	activeEdit = 15 * time.Minute
@@ -299,6 +299,8 @@ func (s *Server) subjectState(ctx context.Context, sc api.Scope) (providers.Subj
 }
 
 func (s *Server) maxTerm() time.Duration { return cmp.Or(s.cfg.ResponsibilityMaxTerm, defaultMaxTerm) }
+
+func (s *Server) touchTerm() time.Duration { return min(touchTerm, s.maxTerm()) }
 
 // term applies a declared term to a responsibility. It answers the request
 // itself when it returns false.
@@ -760,8 +762,9 @@ func (s *Server) derived(ctx context.Context, sess store.Session, sc api.Scope) 
 	n := store.NewResponsibility{Scope: sc, Kind: api.WorkingOn, Origin: api.OriginDerived, LinkedRepo: sess.Repo,
 		ExpiresAt: now.Add(s.maxTerm()), WhileSession: true}
 	switch sc.Kind {
-	case api.ScopePath:
-		n.ExpiresAt, n.WhileSession = now.Add(min(derivedPathTerm, s.maxTerm())), false
+	// the branch checked out also stands (SetStanding)
+	case api.ScopePath, api.ScopeBranch:
+		n.ExpiresAt, n.WhileSession = now.Add(s.touchTerm()), false
 	case api.ScopeMergeRequest:
 		// a provider that fails or does not know it leaves it to the session
 		state, _, err := s.subjectState(ctx, sc)

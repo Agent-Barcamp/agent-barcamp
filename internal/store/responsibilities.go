@@ -235,12 +235,17 @@ type Standing struct {
 	// Reported says that Add and Keep cover what the attributes show; without
 	// it only the repository's own row is in question.
 	Reported bool
+	// TouchTerm is how long a touched branch counts: servers before stored
+	// it for as long as the session runs.
+	TouchTerm time.Duration
 }
 
 // SetStanding makes a session's standing responsibilities those of st. A
 // declared one on the same scope is left as it is, and a private or ended
-// session loses all it has, which a server without them leaves behind. It
-// returns the scopes the session did not hold before.
+// session loses all it has, which a server without them leaves behind. What
+// ran out goes too, so that standing on it again is new, and touched
+// branches past their TouchTerm. It returns the scopes the session did not
+// hold before.
 func (s *Store) SetStanding(ctx context.Context, sessionID string, st Standing) ([]api.Scope, error) {
 	tableKey := func(sc api.Scope) string {
 		if sc.Kind == api.ScopeRepo {
@@ -273,9 +278,11 @@ func (s *Store) SetStanding(ctx context.Context, sessionID string, st Standing) 
 		if repo != st.Repo {
 			return nil
 		}
-		if _, err := tx.Exec(ctx, `DELETE FROM responsibilities WHERE session_id = $1 AND origin = 'standing'
-			AND (scope_kind = 'repo' OR $2) AND (scope_kind, lower(scope_repo), scope_key) NOT IN
-				(SELECT k, lower(r), y FROM unnest($3::text[], $4::text[], $5::text[]) t(k, r, y))`, sessionID, st.Reported, kinds, repos, keys); err != nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM responsibilities WHERE session_id = $1 AND (expires_at <= now()
+			OR origin = 'derived' AND scope_kind = 'branch' AND updated_at < now() - $6::interval
+			OR origin = 'standing' AND (scope_kind = 'repo' OR $2) AND (scope_kind, lower(scope_repo), scope_key) NOT IN
+				(SELECT k, lower(r), y FROM unnest($3::text[], $4::text[], $5::text[]) t(k, r, y)))`,
+			sessionID, st.Reported, kinds, repos, keys, st.TouchTerm); err != nil {
 			return err
 		}
 		for _, n := range st.Add {
