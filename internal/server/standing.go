@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -19,7 +20,8 @@ import (
 //
 // They are recorded after the request is answered, so that no provider
 // delays or fails a registration or heartbeat; every heartbeat records them
-// again, which makes up for what one could not.
+// again, which makes up for what one could not. What the session is given
+// for holding something new (cameToHold) follows there.
 
 // standingTimeout bounds the recording of one session's standing
 // responsibilities.
@@ -31,18 +33,24 @@ type standingRequest struct {
 	id auth.Identity
 	// scopes are those the helper reported, nil when it reported none.
 	scopes *[]api.Scope
+	// returned is set for a session that registers, or was stopped or away:
+	// what it held before counts again.
+	returned bool
 }
 
 // recordStanding records a session's standing responsibilities in the
 // background. One recording runs per session at a time, so that the last
 // report wins.
-func (s *Server) recordStanding(ctx context.Context, id auth.Identity, sessionID string, scopes *[]api.Scope) {
+func (s *Server) recordStanding(ctx context.Context, id auth.Identity, sessionID string, scopes *[]api.Scope, returned bool) {
 	s.standingMu.Lock()
 	defer s.standingMu.Unlock()
-	next := &standingRequest{id: id, scopes: scopes}
+	next := &standingRequest{id: id, scopes: scopes, returned: returned}
 	waiting, running := s.standing[sessionID]
-	if waiting != nil && scopes == nil {
-		next.scopes = waiting.scopes
+	if waiting != nil {
+		next.returned = returned || waiting.returned
+		if scopes == nil {
+			next.scopes = waiting.scopes
+		}
 	}
 	s.standing[sessionID] = next
 	if running {
@@ -82,7 +90,8 @@ func (s *Server) setStanding(ctx context.Context, sessionID string, req *standin
 	// with chat off a person holds nothing
 	if off {
 		st.Reported = true
-		return s.Store.SetStanding(ctx, sessionID, st)
+		_, err := s.Store.SetStanding(ctx, sessionID, st)
+		return err
 	}
 	var scopes []api.Scope
 	if sess.Repo != "" {
@@ -116,7 +125,22 @@ func (s *Server) setStanding(ctx context.Context, sessionID string, req *standin
 				ExpiresAt: time.Now().Add(s.maxTerm())})
 		}
 	}
-	return s.Store.SetStanding(ctx, sessionID, st)
+	added, err := s.Store.SetStanding(ctx, sessionID, st)
+	if err != nil {
+		return err
+	}
+	holds := added
+	if req.returned {
+		list, err := s.Store.SessionResponsibilities(ctx, sessionID)
+		if err != nil {
+			return err
+		}
+		holds = nil
+		for _, r := range list {
+			holds = append(holds, r.Scope)
+		}
+	}
+	return errors.Join(s.handOutWaiting(ctx, sessionID, holds), s.tellPins(rd, sess, added))
 }
 
 // spelled writes a scope the session may take as its provider does, which
@@ -136,5 +160,6 @@ func (s *Server) spelled(ctx context.Context, sc api.Scope) api.Scope {
 }
 
 // WaitStanding returns once the standing responsibilities of the requests
-// answered so far are recorded.
+// answered so far are recorded, and what sessions came to hold is followed
+// up.
 func (s *Server) WaitStanding() { s.standingJobs.Wait() }

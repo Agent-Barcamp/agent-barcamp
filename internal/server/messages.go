@@ -228,6 +228,23 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request, id au
 	if !existing {
 		s.Metrics.messagesPosted.Inc()
 	}
+	// a repeated key may come without the scope the first had
+	if msg.Waits && len(msg.ScopedTo) == 0 && reach != nil {
+		var reached *api.ReachedSession
+		if !existing {
+			// a session may have come to hold the scope while the message was
+			// stored, too late to be reached and too early to find it
+			reached, err = s.handOut(r.Context(), s.reader(r.Context(), id), store.RoomMessage{Message: msg, Room: room}, "")
+			if err != nil {
+				s.Log.Warn("post: handing out", "err", err)
+			}
+		}
+		if reached != nil {
+			reach.Sessions, reach.NobodyResponsible = []api.ReachedSession{*reached}, false
+		} else {
+			reach.Waiting = true
+		}
+	}
 	if msg.Kind == api.KindQuestion {
 		// the message is posted: a failure here must not make the client retry
 		if reach, err = s.reachStopped(r.Context(), id, msg, reach); err != nil {

@@ -373,6 +373,10 @@ type ScopeReach struct {
 	// NobodyResponsible is set for a question or warning when both lists
 	// are empty.
 	NobodyResponsible bool `json:"nobody_responsible,omitempty"`
+	// Waiting is set for a question that reached no running session: it
+	// waits for the next session that comes to hold the scope, as long as
+	// the asking session runs.
+	Waiting bool `json:"waiting,omitempty"`
 	// Pinned is set for a note or warning pinned to its scope.
 	Pinned bool `json:"pinned,omitempty"`
 }

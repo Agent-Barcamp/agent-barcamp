@@ -411,6 +411,7 @@ func (s *Server) handleDeclare(w http.ResponseWriter, r *http.Request, id auth.I
 		s.fail(w, r, err)
 		return
 	}
+	s.cameToHold(ctx, sess.ID, scopes)
 	all, err := s.Store.ScopedResponsibilities(ctx, scopes)
 	if err == nil {
 		all, err = rd.visible(all)
@@ -705,26 +706,33 @@ func (s *Server) readableGroups(rd *reader, out *api.ResponsibilityOverview) ([]
 	return access, nil
 }
 
-// overviewPins adds the live pins of the selection from rooms the caller may
-// read. The rooms are checked first, so that pins of others never crowd out
-// readable ones.
-func (s *Server) overviewPins(rd *reader, p store.PinScopes, out *api.ResponsibilityOverview) error {
+// readablePinRooms returns the rooms the caller may read with a live pin of
+// the selection.
+func (s *Server) readablePinRooms(rd *reader, p store.PinScopes) ([]string, error) {
 	rooms, err := s.Store.PinRooms(rd.ctx, p)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var readable []string
 	for _, room := range rooms {
 		ok, err := rd.room(room)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if ok {
 			readable = append(readable, room.ID)
 		}
 	}
-	if len(readable) == 0 {
-		return nil
+	return readable, nil
+}
+
+// overviewPins adds the live pins of the selection from rooms the caller may
+// read. The rooms are checked first, so that pins of others never crowd out
+// readable ones.
+func (s *Server) overviewPins(rd *reader, p store.PinScopes, out *api.ResponsibilityOverview) error {
+	readable, err := s.readablePinRooms(rd, p)
+	if err != nil || len(readable) == 0 {
+		return err
 	}
 	pins, err := s.Store.LivePins(rd.ctx, p, readable, overviewPins+1)
 	if err != nil {
@@ -740,7 +748,7 @@ func (s *Server) overviewPins(rd *reader, p store.PinScopes, out *api.Responsibi
 }
 
 // scopeNotice is a pinned message as an answer carries it, its body cut.
-func scopeNotice(p store.Pinned) api.ScopeNotice {
+func scopeNotice(p store.RoomMessage) api.ScopeNotice {
 	msg := p.Message.Message
 	cutBody(&msg)
 	return api.ScopeNotice{Message: msg, Room: *roomLink(p.Room)}
@@ -826,6 +834,11 @@ func (s *Server) handleTouch(w http.ResponseWriter, r *http.Request, id auth.Ide
 			s.fail(w, r, err)
 			return
 		}
+		touched := make([]api.Scope, len(record))
+		for i, n := range record {
+			touched[i] = n.Scope
+		}
+		s.cameToHold(ctx, sess.ID, touched)
 	}
 	if len(scopes) > 0 {
 		if err := s.tell(rd, sess, scopes, &out); err != nil {
@@ -843,7 +856,7 @@ func (s *Server) tell(rd *reader, sess store.Session, scopes []api.Scope, out *a
 	if err != nil {
 		return err
 	}
-	var readable []store.Pinned
+	var readable []store.RoomMessage
 	var ids []string
 	for _, p := range pins {
 		ok, err := rd.room(p.Room)
@@ -906,6 +919,11 @@ type scopeReader struct {
 	reach api.ScopeReach
 }
 
+func (s *Server) scopeReader(sender *reader, room store.Room, kind api.MessageKind, author string, sc api.Scope) *scopeReader {
+	return &scopeReader{s: s, sender: sender, room: room, kind: kind, author: author, whole: sc.Kind == api.ScopeRepo,
+		seen: map[string]bool{}, may: map[string]bool{}}
+}
+
 // mayRead reports whether a session's person may read the room. An
 // in-cluster agent's service is only known while it calls, so its sessions
 // read the rooms they joined.
@@ -941,7 +959,8 @@ func (p *scopeReader) sees(r store.Responsibility) (bool, error) {
 // resolve applies the table of docs/api.md: a question wakes the claimants,
 // or else those working on the scope now; a warning reaches claimants and
 // those at it now or in the last hour; a note reaches nobody. A question
-// about a whole repository wakes only who claims it as a whole.
+// about a whole repository wakes only who claims it as a whole, or else who
+// declared to work on it.
 func (p *scopeReader) resolve(list []store.Responsibility, members []store.Session) ([]api.Delivery, error) {
 	p.reach = api.ScopeReach{Pinned: p.reach.Pinned}
 	if p.kind == api.KindNote {
@@ -954,7 +973,8 @@ func (p *scopeReader) resolve(list []store.Responsibility, members []store.Sessi
 		if r.Session.ID == p.author || r.Session.EndedAt != nil && r.Kind != api.Claims {
 			continue
 		}
-		if p.whole && p.kind == api.KindQuestion && (r.Kind != api.Claims || r.Scope.Kind != api.ScopeRepo) {
+		if p.whole && p.kind == api.KindQuestion && (r.Scope.Kind != api.ScopeRepo ||
+			r.Kind != api.Claims && (r.Kind != api.WorkingOn || r.Origin != api.OriginDeclared)) {
 			continue
 		}
 		act := activity(r, now)
@@ -1047,8 +1067,7 @@ func (s *Server) addressScope(w http.ResponseWriter, r *http.Request, id auth.Id
 		writeError(w, no.status, no.code, no.reason)
 		return nil, false
 	}
-	p := &scopeReader{s: s, sender: rd, room: room, kind: post.Kind, author: post.Author.SessionID,
-		whole: sc.Kind == api.ScopeRepo, seen: map[string]bool{}, may: map[string]bool{}}
+	p := s.scopeReader(rd, room, post.Kind, post.Author.SessionID, sc)
 	post.Scope, post.Resolve = &sc, p.resolve
 	if post.Kind == api.KindNote || post.Kind == api.KindWarning {
 		state, known, err := s.subjectState(ctx, sc)

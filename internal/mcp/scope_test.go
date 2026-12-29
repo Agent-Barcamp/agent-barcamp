@@ -48,6 +48,14 @@ func TestPostWithScopeSaysWhomItReached(t *testing.T) {
 	if text = post("question"); !strings.Contains(text, "Nobody is responsible") {
 		t.Fatalf("nobody: %q", text)
 	}
+	answer(&api.ScopeReach{NobodyResponsible: true, Waiting: true}, &scope)
+	if text = post("question"); !strings.Contains(text, "Nobody holds ci/pipeline yet") || !strings.Contains(text, "as long as this session runs") {
+		t.Fatalf("waiting: %q", text)
+	}
+	answer(&api.ScopeReach{Waiting: true, Stopped: []api.ReachedSession{{Principal: holder, Kind: api.Claims}}}, &scope)
+	if text = post("question"); !strings.Contains(text, "waits") || strings.Contains(text, "instead of waiting") {
+		t.Fatalf("waiting beside a stopped claimant: %q", text)
+	}
 	answer(&api.ScopeReach{Pinned: true}, &scope)
 	if text = post("note"); !strings.Contains(text, "Pinned to ci/pipeline") {
 		t.Fatalf("pinned: %q", text)

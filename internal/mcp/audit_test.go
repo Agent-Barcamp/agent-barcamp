@@ -148,7 +148,7 @@ func mustURL(t *testing.T, s string) *url.URL {
 // TestPostSaysWhoSeesIt checks the delivery facts of a post.
 func TestPostSaysWhoSeesIt(t *testing.T) {
 	h, callTool := stubTools(t, auditAnswers())
-	text := must(t, callTool, "barcamp_post", map[string]any{"subject": "gist", "kind": "question", "room": "#platform", "body": "anyone?"})
+	text := must(t, callTool, "barcamp_post", map[string]any{"subject": "gist", "kind": "question", "room": "#platform", "thread": rootID, "body": "anyone?"})
 	if !strings.Contains(text, "Nobody is woken") {
 		t.Fatalf("room question without mentions: %q", text)
 	}
@@ -359,7 +359,7 @@ func TestBarcampOff(t *testing.T) {
 	answers := auditAnswers()
 	answers["/v1/sessions/resolve?pids="] = &agent.LocalError{Status: 503, Body: api.Error{Code: "barcamp_off", Message: "off"}}
 	_, callTool := stubTools(t, answers)
-	if text, isErr := callTool("barcamp_post", map[string]any{"subject": "gist", "kind": "note", "room": "platform", "body": "x"}); !isErr ||
+	if text, isErr := callTool("barcamp_post", map[string]any{"subject": "gist", "kind": "note", "room": "platform", "mentions": []string{otherID}, "body": "x"}); !isErr ||
 		!strings.Contains(text, "/barcamp on") {
 		t.Fatalf("post while off: %q", text)
 	}
@@ -371,7 +371,7 @@ func TestAmbiguousSessionIsNamed(t *testing.T) {
 	answers := auditAnswers()
 	answers["/v1/sessions/resolve?pids="] = api.HelperSession{SessionID: sessID, HarnessSessionID: "h-me", Ambiguous: true}
 	_, callTool := stubTools(t, answers)
-	if text := must(t, callTool, "barcamp_post", map[string]any{"subject": "gist", "kind": "note", "room": "platform", "body": "x"}); !strings.Contains(text, "acted as session "+sessID) {
+	if text := must(t, callTool, "barcamp_post", map[string]any{"subject": "gist", "kind": "note", "room": "platform", "mentions": []string{otherID}, "body": "x"}); !strings.Contains(text, "acted as session "+sessID) {
 		t.Fatalf("post %q", text)
 	}
 }

@@ -43,6 +43,9 @@ type Message struct {
 	ToSessionID string
 	// ScopedTo are the sessions a question's scope reached.
 	ScopedTo []string
+	// Waits is set for a question that reached no running session when it
+	// was posted.
+	Waits bool
 }
 
 // messageColumns select a message of the table messages, with the
@@ -57,7 +60,7 @@ const messageColumns = `messages.id, messages.seq, messages.room_id, messages.au
  JOIN session_handles h ON h.session_id=CASE WHEN mention.value ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' THEN mention.value::uuid END
  ORDER BY mention.ord),
 	(SELECT count(*) FROM messages r WHERE r.thread_id = messages.id AND r.retracted_at IS NULL),
-	messages.scope_kind, messages.scope_repo, messages.scope_key, messages.scoped_to`
+	messages.scope_kind, messages.scope_repo, messages.scope_key, messages.scoped_to, messages.scope_waits`
 
 // messageRow holds the scan targets of messageColumns.
 type messageRow struct {
@@ -71,7 +74,7 @@ func (r *messageRow) fields() []any {
 	m := &r.m
 	return []any{&m.ID, &m.Seq, &m.RoomID, &m.Author.Person, &m.Author.DisplayName, &r.authorSession,
 		&m.Kind, &m.Body, &m.Subject, &m.NeedsDecision, &r.thread, &m.Mentions, &r.to, &m.CreatedAt, &m.ExpiresAt, &m.Author.SessionHandle, &r.attrs, &m.MentionHandles, &m.Replies,
-		&r.scope[0], &r.scope[1], &r.scope[2], &m.ScopedTo}
+		&r.scope[0], &r.scope[1], &r.scope[2], &m.ScopedTo, &m.Waits}
 }
 
 // message completes the scanned message.
@@ -197,6 +200,14 @@ func (s *Store) PostMessage(ctx context.Context, n NewMessage, deliver DeliveryF
 					return err
 				}
 				out.ScopedTo = scoped
+			}
+		}
+		if n.Kind == api.KindQuestion && n.Scope != nil && n.Resolve != nil && len(scoped) == 0 {
+			// it waits unless a mention took it to a running session
+			if err := tx.QueryRow(ctx, `UPDATE messages SET scope_waits = NOT EXISTS (SELECT FROM sessions
+				WHERE id::text = ANY(mentions) AND id IS DISTINCT FROM author_session AND ended_at IS NULL)
+				WHERE id = $1 RETURNING scope_waits`, id).Scan(&out.Waits); err != nil {
+				return err
 			}
 		}
 		seq, err := s.insertEvent(ctx, tx, api.Event{Type: api.EventMessageCreated, Message: &out.Message, RoomID: n.RoomID},
