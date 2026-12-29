@@ -57,10 +57,10 @@ func (a actor) held(r *replica) []string {
 // reports no scopes, and that counts only for the repository as a whole.
 func TestDerivedRepositoryCountsForTheWholeRepositoryOnly(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
-	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
-	dave := join(t, r, "dev:dave:acme-devs", "acme/api")
-	erin := join(t, r, "dev:erin:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
+	dave := startActor(t, r, "dev:dave:acme-devs", "acme/api")
+	erin := startActor(t, r, "dev:erin:acme-devs", "acme/api")
 	settle(r)
 	want(t, "held from the start", bob.held(r), "working_on repo:acme/api derived")
 
@@ -104,8 +104,8 @@ func TestDerivedRepositoryCountsForTheWholeRepositoryOnly(t *testing.T) {
 
 func TestDerivedRepositoriesDoNotCrowdOutOthers(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
-	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
 	settle(r)
 	sql(t, r, `WITH s AS (INSERT INTO sessions (person, display_name, workstation_id, harness, harness_session_id, repo, attributes)
 			SELECT person, display_name, workstation_id, harness, 'many' || i, repo, attributes
@@ -124,8 +124,8 @@ func TestDerivedRepositoriesDoNotCrowdOutOthers(t *testing.T) {
 
 func TestStandingResponsibilitiesFollowTheSession(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
-	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
 	alice.show(r, branchScope("acme/api", "ACME-1"), ticketScope("ACME-1"), mrScope("acme/api", "7"))
 	want(t, "from the start", alice.held(r), "working_on branch:acme/api:ACME-1 derived",
 		"working_on merge_request:acme/api:7 derived", "working_on repo:acme/api derived", "working_on ticket:ACME-1 derived")
@@ -164,7 +164,7 @@ func TestStandingResponsibilitiesFollowTheSession(t *testing.T) {
 
 func TestPrivateAndChatOffHoldNothingStanding(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
 	alice.show(r, branchScope("acme/api", "x"))
 	yes, no := true, false
 	alice.update(r, api.UpdateSessionRequest{Private: &yes})
@@ -184,11 +184,11 @@ func TestPrivateAndChatOffHoldNothingStanding(t *testing.T) {
 
 func TestStandingScopesKeepToKindsAndPermissions(t *testing.T) {
 	r := newCluster(t, 1, func(c *Config) { c.ScopeKinds = "branch,ticket,path" })[0]
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
 	alice.show(r, branchScope("acme/api", "x"), mrScope("acme/api", "7"), branchScope("secret/x", "main"))
 	want(t, "held", alice.held(r), "working_on branch:acme/api:x derived")
 	// an unreadable repository of the session gives nothing
-	bob := join(t, r, "dev:bob:acme-devs", "secret/x")
+	bob := startActor(t, r, "dev:bob:acme-devs", "secret/x")
 	bob.show(r, branchScope("secret/x", "main"), ticketScope("ACME-2"))
 	want(t, "an unreadable repository", bob.held(r))
 }
@@ -241,9 +241,9 @@ func (s slowTasks) Lookup(ctx context.Context, _ string) (providers.Task, error)
 // that touches the path.
 func TestStandingLeavesPinsForTheTouch(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
 	alice.say(api.KindNote, "generated file, do not edit", pathScope("acme/api", "gen/a.go"))
-	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
 	bob.show(r, branchScope("acme/api", "x"))
 	if got := bob.touch(true, pathScope("acme/api", "gen/a.go")).Notices; len(got) != 1 {
 		t.Fatalf("notices %+v", got)
@@ -254,8 +254,8 @@ func TestStandingLeavesPinsForTheTouch(t *testing.T) {
 // resolved scope would match them.
 func TestStandingRowsAreSpelledAsTheProviderDoes(t *testing.T) {
 	r, _ := resolvingCluster(t)
-	alice := join(t, r, "dev:alice:acme-devs", "Acme/API")
-	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "Acme/API")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
 	alice.show(r, branchScope("Acme/API", "feat/mine"))
 	want(t, "held", alice.held(r), "working_on branch:acme/api:feat/mine derived", "working_on repo:acme/api derived")
 	// an unpushed branch a peer stands on is one somebody heard of
@@ -274,7 +274,7 @@ func TestStandingRowsAreSpelledAsTheProviderDoes(t *testing.T) {
 // by its standing row, and one the session left does not pile up.
 func TestTouchedBranchEndsLikeAPath(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
 	current, left := branchScope("acme/api", "current"), branchScope("acme/api", "left")
 	alice.show(r, current)
 	alice.touch(true, current, left)
@@ -292,7 +292,7 @@ func TestTouchedBranchEndsLikeAPath(t *testing.T) {
 // the next heartbeat ends those not touched for an hour, and nothing else.
 func TestHeartbeatEndsBranchesTouchedLongAgo(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
 	alice.show(r, branchScope("acme/api", "current"))
 	alice.touch(true, branchScope("acme/api", "old"), branchScope("acme/api", "fresh"), mrScope("acme/api", "7"),
 		ticketScope("ACME-1"))
@@ -311,8 +311,8 @@ func TestHeartbeatEndsBranchesTouchedLongAgo(t *testing.T) {
 // Switching to a branch whose touched row ran out is coming to hold it anew.
 func TestSwitchingBackToABranchThatRanOut(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
-	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
 	branch := branchScope("acme/api", "x")
 	bob.touch(true, branch)
 	sql(t, r, `UPDATE responsibilities SET expires_at = now() WHERE session_id = $1 AND scope_kind = 'branch'`, bob.id)

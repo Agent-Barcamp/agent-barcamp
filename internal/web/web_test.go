@@ -89,7 +89,7 @@ func newApp(t *testing.T, o options) *app {
 		RedirectURL: base + "/auth/callback", Scopes: []string{"openid", "profile", "offline_access"},
 	})
 	cfg := server.Config{
-		DevAuth: true, AdminsGroup: "admins", OperatorsGroup: "ops", GeneralRoom: "general", RoomLimit: 10,
+		DevAuth: true, AdminsGroup: "admins", OperatorsGroup: "ops",
 		TaskIdleClose: 14 * 24 * time.Hour, TaskRetention: 30 * 24 * time.Hour, RepoRetention: 90 * 24 * time.Hour,
 		DirectRetention: 30 * 24 * time.Hour, TombstoneRetention: 365 * 24 * time.Hour, MaintenanceInterval: time.Hour,
 		TurnRetention: 90 * 24 * time.Hour, SummaryRetention: 365 * 24 * time.Hour, AccessLogRetention: 365 * 24 * time.Hour,
@@ -232,25 +232,18 @@ func (a *app) apiAs(token, method, path string, body, out any) int {
 	return resp.StatusCode
 }
 
-// repoRoom registers a session of the person in a repository and returns
-// the session and the repository's room.
-func (a *app) repoRoom(devToken, harnessID, repo string) (api.Session, api.Room) {
+// inRepo registers a session of the person in a repository and returns
+// the session and the repository's scope.
+func (a *app) inRepo(devToken, harnessID, repo string) (api.Session, api.Scope) {
 	a.t.Helper()
 	var res api.RegisterSessionResponse
 	if s := a.apiAs(devToken, "POST", "/api/v1/sessions", api.RegisterSessionRequest{
 		Harness: api.HarnessClaudeCode, HarnessSessionID: harnessID, Repo: repo,
-		Attributes: []api.Attribute{{Name: "ticket", Label: "Ticket", Value: "ABC-1"}, {Name: "note", Label: "Note", Value: "**owner only** <b>x</b>", Visibility: api.VisibleToOwner}},
-		AutoJoin:   []api.RoomRef{{Kind: api.RoomRepo, Key: repo}}}, &res); s != http.StatusOK {
+		Attributes: []api.Attribute{{Name: "ticket", Label: "Ticket", Value: "ABC-1"}, {Name: "note", Label: "Note", Value: "**owner only** <b>x</b>", Visibility: api.VisibleToOwner}}}, &res); s != http.StatusOK {
 		a.t.Fatalf("register: %d", s)
 	}
 	a.srv.WaitStanding()
-	for _, r := range res.Rooms {
-		if r.Kind == api.RoomRepo {
-			return res.Session, r
-		}
-	}
-	a.t.Fatalf("no repo room in %+v", res.Rooms)
-	return api.Session{}, api.Room{}
+	return res.Session, api.Scope{Kind: api.ScopeRepo, Repo: repo}
 }
 
 func TestLoginFlowAndLogout(t *testing.T) {
@@ -357,8 +350,8 @@ func TestWebGroup(t *testing.T) {
 
 func TestCSRFRejected(t *testing.T) {
 	a := newApp(t, options{})
-	sess, room := a.repoRoom("dev:alice:acme-devs", "a1", "acme/api")
-	m := a.postAs(aliceDev, api.PostMessageRequest{SessionID: sess.ID, RoomID: room.ID, Kind: api.KindNote, Body: "hi"})
+	sess, here := a.inRepo("dev:alice:acme-devs", "a1", "acme/api")
+	m := a.postAs(aliceDev, api.PostMessageRequest{SessionID: sess.ID, Scope: &here, Kind: api.KindNote, Body: "hi"})
 	b := a.login("alice", "acme-devs")
 	path := "/messages/" + m.ID + "/delete"
 	form := url.Values{}
@@ -385,14 +378,14 @@ func TestCSRFRejected(t *testing.T) {
 
 func TestPermissions(t *testing.T) {
 	a := newApp(t, options{})
-	_, room := a.repoRoom("dev:alice:acme-devs", "a1", "acme/api")
+	_, here := a.inRepo("dev:alice:acme-devs", "a1", "acme/api")
 	alice := a.login("alice", "acme-devs")
 	bob := a.login("bob")
 
-	a.postAs(aliceDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindWarning, Body: "<script>alert(1)</script> **bold**"})
+	a.postAs(aliceDev, api.PostMessageRequest{Scope: &here, Kind: api.KindWarning, Body: "<script>alert(1)</script> **bold**"})
 
 	var msgs []api.Message
-	a.apiAs("dev:alice:acme-devs", "GET", "/api/v1/rooms/"+room.ID+"/messages", nil, &msgs)
+	a.apiAs("dev:alice:acme-devs", "GET", "/api/v1/me/messages", nil, &msgs)
 	if len(msgs) != 1 {
 		t.Fatalf("resubmitted form posted %d messages", len(msgs))
 	}
@@ -426,7 +419,7 @@ func TestPermissions(t *testing.T) {
 	if s, _, _ := carol.post("/messages/"+msgs[0].ID+"/delete", url.Values{"csrf": {carol.csrf()}}); s != http.StatusNotFound {
 		t.Fatalf("carol deletes alice's message: %d", s)
 	}
-	a.apiAs("dev:alice:acme-devs", "GET", "/api/v1/rooms/"+room.ID+"/messages", nil, &msgs)
+	a.apiAs("dev:alice:acme-devs", "GET", "/api/v1/me/messages", nil, &msgs)
 	if len(msgs) != 1 {
 		t.Fatal("someone else deleted alice's message")
 	}
@@ -443,12 +436,12 @@ func TestPermissions(t *testing.T) {
 
 func TestPages(t *testing.T) {
 	a := newApp(t, options{})
-	sess, room := a.repoRoom("dev:alice:acme-devs", "a1", "acme/api")
+	sess, here := a.inRepo("dev:alice:acme-devs", "a1", "acme/api")
 	alice := a.login("alice", "acme-devs")
 	token := alice.csrf()
-	a.postAs(aliceDev, api.PostMessageRequest{SessionID: sess.ID, RoomID: room.ID, Kind: api.KindQuestion, Body: "why?"})
+	a.postAs(aliceDev, api.PostMessageRequest{SessionID: sess.ID, Scope: &here, Kind: api.KindQuestion, Body: "why?"})
 	var msgs []api.Message
-	a.apiAs("dev:alice:acme-devs", "GET", "/api/v1/rooms/"+room.ID+"/messages", nil, &msgs)
+	a.apiAs("dev:alice:acme-devs", "GET", "/api/v1/me/messages", nil, &msgs)
 	root := msgs[0]
 
 	// The scope's page says who is there; the thread has its replies.
@@ -462,7 +455,7 @@ func TestPages(t *testing.T) {
 	if s != http.StatusOK || strings.Contains(frag, "<html") || !strings.Contains(frag, "/sessions/"+sess.ID) {
 		t.Fatalf("presence fragment: %d %s", s, frag)
 	}
-	a.postAs(aliceDev, api.PostMessageRequest{SessionID: sess.ID, RoomID: room.ID, Kind: api.KindAnswer, Body: "because", ThreadID: root.ID})
+	a.postAs(aliceDev, api.PostMessageRequest{SessionID: sess.ID, Kind: api.KindAnswer, Body: "because", ThreadID: root.ID})
 
 	_, body, _ = alice.get("/messages/" + root.ID)
 	if i, j := strings.Index(body, "why?"), strings.Index(body, "because"); i < 0 || j < i {
@@ -526,10 +519,10 @@ func TestPages(t *testing.T) {
 // Chat messages render as sanitized Markdown.
 func TestThreadMarkdown(t *testing.T) {
 	a := newApp(t, options{})
-	_, room := a.repoRoom("dev:alice:acme-devs", "a1", "acme/api")
+	_, here := a.inRepo("dev:alice:acme-devs", "a1", "acme/api")
 	alice := a.login("alice", "acme-devs")
 	body := "Use `make test`:\n\n1. **build**\n2. run\n\n<img src=x onerror=alert(1)> [x](javascript:alert(1)) https://example.org"
-	m := a.postAs(aliceDev, api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: body})
+	m := a.postAs(aliceDev, api.PostMessageRequest{Scope: &here, Kind: api.KindNote, Body: body})
 	_, html, _ := alice.get("/messages/" + m.ID)
 	for _, want := range []string{
 		`<div class="body md">`, "Use <code>make test</code>:", "<li><strong>build</strong></li>",
@@ -578,7 +571,7 @@ func TestStaticAndHeaders(t *testing.T) {
 		t.Fatalf("headers %v", resp.Header)
 	}
 	// The API stays reachable through the same handler.
-	if s := a.apiAs("dev:alice", "GET", "/api/v1/rooms", nil, nil); s != http.StatusOK {
+	if s := a.apiAs("dev:alice", "GET", "/api/v1/sessions", nil, nil); s != http.StatusOK {
 		t.Fatalf("API through the web handler: %d", s)
 	}
 	if s, _, _ := b.get("/no-such-page"); s != http.StatusNotFound {

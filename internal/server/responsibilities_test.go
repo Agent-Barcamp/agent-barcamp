@@ -25,23 +25,17 @@ func pathScope(repo, key string) api.Scope {
 type actor struct {
 	*client
 	id   string
-	room api.Room
+	repo string
 }
 
-// join registers a session in repo for a person of the groups.
-func join(t *testing.T, r *replica, token, repo string) actor {
+// startActor registers a session in repo for a person of the groups.
+func startActor(t *testing.T, r *replica, token, repo string) actor {
 	t.Helper()
 	person := strings.Split(strings.TrimPrefix(token, "dev:"), ":")[0]
 	c := r.client(t, token).enrol(person + "-" + strings.ReplaceAll(repo, "/", "-"))
 	res := c.register(person+repo, repo, "")
-	a := actor{client: c, id: res.Session.ID}
-	for _, room := range res.Rooms {
-		if room.Kind == api.RoomRepo {
-			a.room = room
-		}
-	}
 	settle(r)
-	return a
+	return actor{client: c, id: res.Session.ID, repo: repo}
 }
 
 func (a actor) declare(kind api.ResponsibilityKind, scopes ...api.Scope) api.DeclareResponse {
@@ -69,7 +63,7 @@ func (a actor) lookup(sc api.Scope) []api.Responsibility {
 func (a actor) say(kind api.MessageKind, body string, sc api.Scope, mentions ...string) api.PostMessageResponse {
 	a.t.Helper()
 	var out api.PostMessageResponse
-	a.must(http.StatusOK, "POST", "/api/v1/messages", api.PostMessageRequest{SessionID: a.id, RoomID: a.room.ID, Kind: kind,
+	a.must(http.StatusOK, "POST", "/api/v1/messages", api.PostMessageRequest{SessionID: a.id, Kind: kind,
 		Body: body, Scope: &sc, Mentions: mentions}, &out)
 	return out
 }
@@ -109,9 +103,9 @@ func want[T comparable](t *testing.T, what string, got []T, expected ...T) {
 
 func TestResponsibilityPrefixAndRanking(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
-	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
-	dave := join(t, r, "dev:dave:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
+	dave := startActor(t, r, "dev:dave:acme-devs", "acme/api")
 
 	bob.touch(true, pathScope("acme/api", "ci/pipeline/a.yml"))
 	claim := alice.declare(api.Claims, pathScope("acme/api", "ci/pipeline/"))
@@ -152,9 +146,9 @@ func TestResponsibilityPrefixAndRanking(t *testing.T) {
 
 func TestResponsibilityAccess(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	carol := join(t, r, "dev:carol", "secret/x")
-	erin := join(t, r, "dev:erin:acme-devs", "secret/x")
-	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
+	carol := startActor(t, r, "dev:carol", "secret/x")
+	erin := startActor(t, r, "dev:erin:acme-devs", "secret/x")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
 
 	secret := pathScope("secret/x", "k")
 	alert := api.Scope{Kind: api.ScopeAlert, Key: "DiskFull"}
@@ -175,7 +169,7 @@ func TestResponsibilityAccess(t *testing.T) {
 	if got := bob.declare(api.Claims, alert); len(got.Overlaps) != 0 {
 		t.Fatalf("overlaps %+v", got.Overlaps)
 	}
-	// neither does posting: carol is in no room bob can post to
+	// neither does posting: carol does not read what bob posts about
 	if got := bob.say(api.KindQuestion, "who has it?", alert); !got.Reach.NobodyResponsible || len(got.Reach.Sessions) != 0 {
 		t.Fatalf("reach %+v", got.Reach)
 	}
@@ -184,7 +178,7 @@ func TestResponsibilityAccess(t *testing.T) {
 	bob.must(http.StatusForbidden, "POST", "/api/v1/sessions/"+bob.id+"/responsibilities",
 		api.DeclareRequest{Kind: api.Claims, Scopes: []api.Scope{secret}}, nil)
 	bob.must(http.StatusForbidden, "POST", "/api/v1/messages",
-		api.PostMessageRequest{SessionID: bob.id, RoomID: bob.room.ID, Kind: api.KindNote, Body: "x", Scope: &secret}, nil)
+		api.PostMessageRequest{SessionID: bob.id, Kind: api.KindNote, Body: "x", Scope: &secret}, nil)
 	if got := bob.touch(true, secret); len(got.Claims) != 0 || len(got.Refused) != 1 {
 		t.Fatalf("touch %+v", got)
 	}
@@ -202,17 +196,17 @@ func TestResponsibilityAccess(t *testing.T) {
 	erin.say(api.KindWarning, "in the secret room", alert)
 	got := erin.say(api.KindQuestion, "who?", alert)
 	want(t, "claimants who read the room", reached(got.Reach), carol.id+" wake")
-	posted := actor{client: erin.client, id: erin.id, room: bob.room}.say(api.KindQuestion, "who, in acme?", alert)
-	// carol claims it too, but does not read this room
+	posted := startActor(t, r, "dev:erin:acme-devs", "acme/api").say(api.KindQuestion, "who, in acme?", alert)
+	// carol claims it too, but does not read acme/api
 	want(t, "claimants who do not read the room", reached(posted.Reach), bob.id+" wake")
 }
 
 func TestScopedDelivery(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
-	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
-	dave := join(t, r, "dev:dave:acme-devs", "acme/web") // not in alice's room
-	frank := join(t, r, "dev:frank:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
+	dave := startActor(t, r, "dev:dave:acme-devs", "acme/web") // works elsewhere
+	frank := startActor(t, r, "dev:frank:acme-devs", "acme/api")
 	file := pathScope("acme/api", "Makefile")
 
 	got := alice.say(api.KindQuestion, "who owns it?", file)
@@ -256,8 +250,7 @@ func TestScopedDelivery(t *testing.T) {
 	}
 
 	// nobody has a person to decide for a scope
-	alice.must(http.StatusBadRequest, "POST", "/api/v1/messages", api.PostMessageRequest{SessionID: alice.id, RoomID: alice.room.ID,
-		Kind: api.KindQuestion, Body: "may I?", Scope: &file, NeedsDecision: true}, nil)
+	alice.must(http.StatusBadRequest, "POST", "/api/v1/messages", api.PostMessageRequest{SessionID: alice.id, Kind: api.KindQuestion, Body: "may I?", Scope: &file, NeedsDecision: true}, nil)
 	if !strings.Contains(alice.lastErr.Message, "needs_decision") {
 		t.Fatalf("needs_decision with a scope: %+v", alice.lastErr)
 	}
@@ -267,11 +260,6 @@ func TestScopedDelivery(t *testing.T) {
 	if err := r.pool.QueryRow(context.Background(), `SELECT count(*) FROM deliveries WHERE message_id = $1
 		AND session_id = $2`, warn.ID, frank.id).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("a scoped warning reached the room: %d %v", n, err)
-	}
-	var join api.JoinRoomResponse
-	frank.must(http.StatusOK, "POST", "/api/v1/rooms/join", api.JoinRoomRequest{SessionID: frank.id, Kind: api.RoomRepo, Key: "acme/api"}, &join)
-	if len(join.RecentWarnings) != 0 {
-		t.Fatalf("recent warnings %+v", join.RecentWarnings)
 	}
 	// what was delivered is not told again, others see it on touch
 	if got := bob.touch(false, file); len(got.Notices) != 0 {
@@ -296,7 +284,7 @@ func TestScopedDelivery(t *testing.T) {
 	}
 
 	for name, req := range map[string]api.PostMessageRequest{
-		"answer": {SessionID: alice.id, RoomID: alice.room.ID, Kind: api.KindAnswer, Body: "x", Scope: &file},
+		"answer": {SessionID: alice.id, Kind: api.KindAnswer, Body: "x", Scope: &file},
 		"direct": {SessionID: alice.id, ToSessionID: bob.id, Kind: api.KindNote, Body: "x", Scope: &file},
 	} {
 		if code := alice.do("POST", "/api/v1/messages", req, nil); code != http.StatusBadRequest {
@@ -313,12 +301,12 @@ func repoScope(repo string) api.Scope {
 // covers it.
 func TestRepositoryScope(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
-	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
-	dave := join(t, r, "dev:dave:acme-devs", "acme/api")
-	erin := join(t, r, "dev:erin:acme-devs", "acme/api")
-	frank := join(t, r, "dev:frank:acme-devs", "acme/apix") // starts the same
-	grace := join(t, r, "dev:grace:acme-devs", "acme/web")  // same group
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
+	dave := startActor(t, r, "dev:dave:acme-devs", "acme/api")
+	erin := startActor(t, r, "dev:erin:acme-devs", "acme/api")
+	frank := startActor(t, r, "dev:frank:acme-devs", "acme/apix") // starts the same
+	grace := startActor(t, r, "dev:grace:acme-devs", "acme/web")  // same group
 	whole, file := repoScope("acme/api"), pathScope("acme/api", "cmd/main.go")
 	branch := api.Scope{Kind: api.ScopeBranch, Repo: "acme/api", Key: "feat/x"}
 	mr := api.Scope{Kind: api.ScopeMergeRequest, Repo: "acme/api", Key: "7"}
@@ -352,7 +340,7 @@ func TestRepositoryScope(t *testing.T) {
 	note := alice.say(api.KindNote, "2.0 is out", whole)
 	for i, sc := range []api.Scope{pathScope("acme/api", "docs/x.md"), branch, mr} {
 		// from elsewhere: one that starts in the repository is told then
-		late := join(t, r, "dev:late"+strconv.Itoa(i)+":acme-devs", "acme/web")
+		late := startActor(t, r, "dev:late"+strconv.Itoa(i)+":acme-devs", "acme/web")
 		var ids []string
 		for _, n := range late.touch(false, sc).Notices {
 			ids = append(ids, n.ID)
@@ -401,9 +389,9 @@ func TestRepositoryScope(t *testing.T) {
 // repository.
 func TestRepositoryClaimantIsNotCrowdedOut(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
-	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
-	dave := join(t, r, "dev:dave:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
+	dave := startActor(t, r, "dev:dave:acme-devs", "acme/api")
 	sql(t, r, `INSERT INTO responsibilities (session_id, scope_kind, scope_repo, scope_key, kind, origin, expires_at, created_at)
 		SELECT $1, 'path', 'acme/api', 'f' || i, 'claims', 'declared', now() + interval '1 day', now() - interval '1 day'
 		FROM generate_series(1, 600) i`, bob.id)
@@ -415,15 +403,15 @@ func TestRepositoryClaimantIsNotCrowdedOut(t *testing.T) {
 // A repository is one only its readers may claim or post about.
 func TestRepositoryScopeAccess(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	carol := join(t, r, "dev:carol", "secret/x")
-	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
+	carol := startActor(t, r, "dev:carol", "secret/x")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
 	secret := repoScope("secret/x")
 	carol.declare(api.Claims, secret, pathScope("secret/x", "k"))
 	want(t, "another sees nothing", holders(bob.lookup(secret)))
 	bob.must(http.StatusForbidden, "POST", "/api/v1/sessions/"+bob.id+"/responsibilities",
 		api.DeclareRequest{Kind: api.Claims, Scopes: []api.Scope{secret}}, nil)
 	bob.must(http.StatusForbidden, "POST", "/api/v1/messages",
-		api.PostMessageRequest{SessionID: bob.id, RoomID: bob.room.ID, Kind: api.KindNote, Body: "x", Scope: &secret}, nil)
+		api.PostMessageRequest{SessionID: bob.id, Kind: api.KindNote, Body: "x", Scope: &secret}, nil)
 	if got := bob.touch(false, secret); len(got.Claims) != 0 || len(got.Refused) != 1 {
 		t.Fatalf("touch %+v", got)
 	}
@@ -433,8 +421,8 @@ func TestRepositoryScopeAccess(t *testing.T) {
 // warned, and the post says it is away.
 func TestAwayClaimantIsReached(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
-	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
 	file := pathScope("acme/api", "Makefile")
 	bob.declare(api.Claims, file)
 	sql(t, r, `UPDATE sessions SET last_seen_at = now() - interval '2 hours' WHERE id = $1`, bob.id)
@@ -449,8 +437,8 @@ func TestAwayClaimantIsReached(t *testing.T) {
 
 func TestPrivateSessionKeepsNothingDerived(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
-	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
 	a, b := pathScope("acme/api", "a"), pathScope("acme/api", "b")
 	alice.touch(true, a)
 	alice.declare(api.WorkingOn, b)
@@ -474,8 +462,8 @@ func TestResponsibilityTerms(t *testing.T) {
 		}
 	})[0]
 	ctx := context.Background()
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
-	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
 	path := "/api/v1/sessions/" + alice.id + "/responsibilities"
 	mr := api.Scope{Kind: api.ScopeMergeRequest, Repo: "acme/api", Key: "463"}
 	alert := api.Scope{Kind: api.ScopeAlert, Key: "a"}
@@ -548,9 +536,9 @@ func TestPinnedNotes(t *testing.T) {
 			}),
 		}
 	})[0]
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
-	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
-	carol := join(t, r, "dev:carol", "secret/x")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
+	carol := startActor(t, r, "dev:carol", "secret/x")
 	dir := pathScope("acme/api", "deploy")
 
 	note := alice.say(api.KindNote, "take 2.8.10 next "+strings.Repeat("x", 600), dir)
@@ -578,7 +566,7 @@ func TestPinnedNotes(t *testing.T) {
 			bob.client.do("POST", "/api/v1/sessions/"+bob.id+"/touch",
 				api.TouchRequest{Scopes: []api.Scope{pathScope("acme/api", "deploy/values.yaml")}}, &out)
 			for _, n := range out.Notices {
-				if n.ID == note.ID && n.Truncated && len(n.Body) <= api.RecentWarningBody && n.Room.Key == "acme/api" {
+				if n.ID == note.ID && n.Truncated && len(n.Body) <= api.MaxNoticeBody {
 					told.Add(1)
 				}
 			}
@@ -590,15 +578,13 @@ func TestPinnedNotes(t *testing.T) {
 	}
 
 	// retraction removes the pin, and reaches the sessions told of it
-	stream, _, _ := bob.stream("")
 	second := alice.say(api.KindNote, "a note that is taken back again", dir)
-	dave := join(t, r, "dev:dave:acme-devs", "acme/web")
+	dave := startActor(t, r, "dev:dave:acme-devs", "acme/web")
 	daveStream, _, _ := dave.stream("")
 	if got := dave.touch(false, dir); len(got.Notices) != 2 {
 		t.Fatalf("notices %+v", got.Notices)
 	}
 	alice.must(http.StatusNoContent, "DELETE", "/api/v1/messages/"+second.ID, nil, nil)
-	stream.next(api.EventMessageRetracted)
 	if ev := daveStream.next(api.EventMessageRetracted); ev.Event.MessageID != second.ID {
 		t.Fatalf("retraction %+v", ev.Event)
 	}
@@ -607,7 +593,7 @@ func TestPinnedNotes(t *testing.T) {
 	}
 
 	// an expired message is no pin, an ended subject ends it
-	eve := join(t, r, "dev:eve:acme-devs", "acme/api")
+	eve := startActor(t, r, "dev:eve:acme-devs", "acme/api")
 	sql(t, r, `UPDATE messages SET expires_at = now() - interval '1 second' WHERE id = $1`, note.ID)
 	if got := eve.touch(false, dir); len(got.Notices) != 0 {
 		t.Fatalf("an expired pin %+v", got.Notices)
@@ -628,8 +614,8 @@ func TestPinnedNotes(t *testing.T) {
 
 func TestResponsibilityLimitsAndOptOut(t *testing.T) {
 	r := newCluster(t, 1, func(c *Config) { c.ScopeKinds = "path, alert" })[0]
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
-	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
 	if alice.do("POST", "/api/v1/sessions/"+alice.id+"/responsibilities", api.DeclareRequest{Kind: api.Claims,
 		Scopes: []api.Scope{{Kind: api.ScopeIncident, Key: "1"}}}, nil); alice.lastErr.Code != "scope_kind" {
 		t.Fatalf("disabled kind %+v", alice.lastErr)
@@ -707,8 +693,8 @@ var (
 // claimed another merge request until it merges.
 func working(t *testing.T, r *replica) (alice, bob actor) {
 	t.Helper()
-	alice = join(t, r, "dev:alice:acme-devs", "acme/api")
-	bob = join(t, r, "dev:bob:acme-devs", "acme/api")
+	alice = startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob = startActor(t, r, "dev:bob:acme-devs", "acme/api")
 	alice.touch(true, derivedFile, derivedBranch, derivedMR)
 	alice.must(http.StatusOK, "POST", "/api/v1/sessions/"+alice.id+"/responsibilities", api.DeclareRequest{
 		Kind: api.Claims, Scopes: []api.Scope{claimedMR}, Term: api.Term{UntilSubjectEnds: true}}, nil)
@@ -786,8 +772,8 @@ func TestDerivedRowsOfTheReleasedServer(t *testing.T) {
 
 func TestDeclaredAndDerivedOfOneScope(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
-	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
 	before, after := pathScope("acme/api", "declared-first"), pathScope("acme/api", "touched-first")
 	declare := func(sc api.Scope) {
 		alice.must(http.StatusOK, "POST", "/api/v1/sessions/"+alice.id+"/responsibilities", api.DeclareRequest{

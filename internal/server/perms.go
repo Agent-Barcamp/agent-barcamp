@@ -5,14 +5,10 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"strconv"
-	"strings"
 	"sync"
-	"time"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/auth"
-	"github.com/Agent-Barcamp/agent-barcamp/internal/providers"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/store"
 )
 
@@ -99,7 +95,8 @@ func (rd *reader) unreadable() []string {
 
 // room applies the permission rule to a room: repo rooms follow their
 // repository, task rooms the repositories linked to them plus the operators
-// group, the general room the operators group, and direct rooms their
+// group, the general room, which holds old messages only, the operators
+// group, and direct rooms their
 // participants. An in-cluster agent reads only the repo, task and general
 // rooms its service names, and the direct rooms it takes part in.
 func (rd *reader) room(room store.Room) (bool, error) {
@@ -124,17 +121,12 @@ func (rd *reader) room(room store.Room) (bool, error) {
 		}
 		return false, nil
 	case api.RoomGeneral:
-		return rd.general(), nil
+		return rd.s.isOperator(rd.id), nil
 	case api.RoomDirect:
 		people, err := rd.s.Store.DirectParticipants(rd.ctx, room.ID)
 		return slices.Contains(people, rd.id.Person), err
 	}
 	return false, nil
-}
-
-// general reports whether the caller may read the general room.
-func (rd *reader) general() bool {
-	return rd.s.isOperator(rd.id) || rd.id.Service.Allows(api.RoomGeneral, rd.s.cfg.GeneralRoom)
 }
 
 // session reports whether the caller may read a session's metadata: their
@@ -213,59 +205,13 @@ func ownsSession(id auth.Identity, sess store.Session) bool {
 	return sess.Owner.Person == id.Person && (id.Service == nil || sess.WorkstationID == id.WorkstationID)
 }
 
-// Join refusals.
+// Why a session may not take a ticket (taskRoom).
 var (
 	errForbidden = errors.New("forbidden")
 	errUnknown   = errors.New("unknown to the provider")
-	errBadKind   = errors.New("rooms of this kind cannot be joined")
 )
 
-// joinRoom joins a session to the room of kind and key after checking that
-// the provider knows the key and the session's person may read the room.
-func (s *Server) joinRoom(ctx context.Context, rd *reader, sess store.Session, kind api.RoomKind, key string) (store.Room, error) {
-	var room store.Room
-	switch kind {
-	case api.RoomRepo:
-		ok, err := rd.repo(key)
-		if err != nil {
-			return room, err
-		}
-		if !ok {
-			exists, err := s.Access.RepoExists(ctx, key)
-			if err != nil {
-				return room, err
-			}
-			if !exists {
-				return room, errUnknown
-			}
-			return room, errForbidden
-		}
-		if room, err = s.Store.EnsureRoom(ctx, api.RoomRepo, key, ""); err != nil {
-			return room, err
-		}
-	case api.RoomTask:
-		var err error
-		if room, err = s.taskRoom(ctx, rd, sess, key); err != nil {
-			return room, err
-		}
-	case api.RoomGeneral:
-		if key != s.cfg.GeneralRoom {
-			return room, errUnknown
-		}
-		if !rd.general() {
-			return room, errForbidden
-		}
-		var err error
-		if room, err = s.Store.EnsureRoom(ctx, api.RoomGeneral, s.cfg.GeneralRoom, ""); err != nil {
-			return room, err
-		}
-	default:
-		return room, errBadKind
-	}
-	return room, s.Store.Join(ctx, room, sess, s.cfg.RoomLimit)
-}
-
-// taskRoom returns the open room of a ticket the session may join. A room
+// taskRoom returns the open room of a ticket the session may post about. A room
 // closed for idleness reopens while its ticket is not done; the room of a
 // done ticket closes.
 func (s *Server) taskRoom(ctx context.Context, rd *reader, sess store.Session, key string) (store.Room, error) {
@@ -309,79 +255,4 @@ func (s *Server) taskRoom(ctx context.Context, rd *reader, sess store.Session, k
 		return s.Store.ReopenRoom(ctx, room.ID)
 	}
 	return room, nil
-}
-
-// joinRefusal explains why joining the room of kind and key failed with
-// err: the HTTP status, an error code and a reason for people. ok is false
-// for errors that are not refusals.
-func (s *Server) joinRefusal(kind api.RoomKind, key string, err error) (status int, code, reason string, ok bool) {
-	switch {
-	case errors.Is(err, errBadKind):
-		return http.StatusBadRequest, "bad_request", "rooms of kind " + strconv.Quote(string(kind)) +
-			" cannot be joined; kind must be repo, task or general", true
-	case errors.Is(err, errForbidden):
-		return http.StatusForbidden, "forbidden", "you may not read this " + string(kind), true
-	case errors.Is(err, errUnknown) && kind == api.RoomTask && !providers.ValidKey(s.Tasks, key):
-		return http.StatusNotFound, "not_found", "the server's task provider takes keys matching " +
-			s.Tasks.KeyPattern().String() + ", and " + strconv.Quote(key) + " does not", true
-	case errors.Is(err, errUnknown):
-		return http.StatusNotFound, "not_found", "the provider does not know this " + string(kind), true
-	case errors.Is(err, store.ErrRoomLimit):
-		return http.StatusTooManyRequests, "room_limit",
-			"the session joined " + strconv.Itoa(s.cfg.RoomLimit) + " repo and task rooms; leave one first", true
-	case errors.Is(err, store.ErrRoomClosed):
-		return http.StatusConflict, "room_closed", "the ticket is done and its room closed", true
-	}
-	return 0, "", "", false
-}
-
-// autoJoin joins a session to the rooms its helper proposes, as far as
-// the server's providers know their keys and permissions allow, and
-// returns the refused ones. Rooms with an empty key are skipped, except
-// general, whose key defaults to the configured name. Provider failures
-// are logged and skipped: registration must not fail because a provider
-// is down.
-func (s *Server) autoJoin(ctx context.Context, rd *reader, sess store.Session, rooms []api.RoomRef) []api.RefusedRoom {
-	var refused []api.RefusedRoom
-	for _, ref := range rooms {
-		key := strings.TrimSpace(ref.Key)
-		switch {
-		case ref.Kind == api.RoomGeneral && key == "":
-			key = s.cfg.GeneralRoom
-			if !rd.general() {
-				// general is for its group; others skip it silently
-				continue
-			}
-		case key == "":
-			continue
-		}
-		_, err := s.joinRoom(ctx, rd, sess, ref.Kind, key)
-		if err == nil {
-			continue
-		}
-		if _, code, reason, ok := s.joinRefusal(ref.Kind, key, err); ok {
-			refused = append(refused, api.RefusedRoom{RoomRef: api.RoomRef{Kind: ref.Kind, Key: key}, Code: code, Reason: reason})
-			continue
-		}
-		s.Log.Warn("automatic room join failed", "session", sess.ID, "kind", ref.Kind, "key", key, "err", err)
-	}
-	return refused
-}
-
-// withOnline turns stored rooms into API rooms with their online counts.
-func (s *Server) withOnline(ctx context.Context, rooms []store.Room) ([]api.Room, error) {
-	ids := make([]string, len(rooms))
-	for i, r := range rooms {
-		ids[i] = r.ID
-	}
-	counts, err := s.Store.OnlineCounts(ctx, ids, time.Now().Add(-offlineAfter))
-	if err != nil {
-		return nil, err
-	}
-	out := make([]api.Room, len(rooms))
-	for i, r := range rooms {
-		out[i] = r.Room
-		out[i].Online = counts[r.ID]
-	}
-	return out, nil
 }

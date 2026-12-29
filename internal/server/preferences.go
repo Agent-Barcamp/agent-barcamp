@@ -67,4 +67,4 @@ func (s *Server) chatOff(ctx context.Context, person string) (bool, error) {
 	return !p.Chat, err
 }
 
-const chatOffReason = "the person turned chat off (preferences): their sessions join no rooms and receive no messages"
+const chatOffReason = "the person turned chat off (preferences): their sessions receive no messages"

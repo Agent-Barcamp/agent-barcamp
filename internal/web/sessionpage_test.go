@@ -36,7 +36,7 @@ func openTurns(body string) []string {
 func TestSessionPageStructure(t *testing.T) {
 	a := newApp(t, options{})
 	const alice = "dev:alice:acme-devs"
-	sess, _ := a.repoRoom(alice, "a1", "acme/api")
+	sess, _ := a.inRepo(alice, "a1", "acme/api")
 	t0 := time.Now().UTC().Add(-time.Hour)
 	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
 	a.putTurn(alice, sess.ID, 1, api.TranscriptEntry{At: at(0), Role: "user", Content: "set up the repository"})
@@ -89,7 +89,7 @@ func TestSessionPageStructure(t *testing.T) {
 func TestSessionPagePagination(t *testing.T) {
 	a := newApp(t, options{})
 	const alice = "dev:alice:acme-devs"
-	sess, _ := a.repoRoom(alice, "a1", "acme/api")
+	sess, _ := a.inRepo(alice, "a1", "acme/api")
 	t0 := time.Now().UTC().Add(-time.Hour)
 	for seq := 1; seq <= 30; seq++ {
 		a.putTurn(alice, sess.ID, seq, api.TranscriptEntry{At: t0.Add(time.Duration(seq) * time.Minute), Role: "user", Content: fmt.Sprintf("prompt number %02d", seq)})
@@ -134,7 +134,7 @@ func TestSessionPagePagination(t *testing.T) {
 func TestSessionPageMarkdown(t *testing.T) {
 	a := newApp(t, options{})
 	const alice = "dev:alice:acme-devs"
-	sess, _ := a.repoRoom(alice, "a1", "acme/api")
+	sess, _ := a.inRepo(alice, "a1", "acme/api")
 	at := time.Now().UTC().Add(-time.Hour)
 	a.putTurn(alice, sess.ID, 1,
 		api.TranscriptEntry{At: at, Role: "user", Content: "Please **fix** the [docs](javascript:alert(1)) <script>alert(1)</script>"},

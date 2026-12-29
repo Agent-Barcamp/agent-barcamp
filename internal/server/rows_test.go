@@ -40,9 +40,8 @@ func TestDeliveryReasons(t *testing.T) {
 	aRes := alice.register("a", "acme/api", "")
 	a := aRes.Session.ID
 	b := bob.register("b", "acme/api", "").Session.ID
-	room := roomOf(t, aRes, api.RoomRepo)
 	st, _, _ := bob.stream("")
-	q := alice.post(api.PostMessageRequest{SessionID: a, RoomID: room.ID, Kind: api.KindQuestion, Body: "mine?"})
+	q := alice.post(api.PostMessageRequest{SessionID: a, Scope: new(repoScope("acme/api")), Kind: api.KindQuestion, Body: "mine?"})
 	for _, c := range []struct {
 		name string
 		from *client
@@ -52,9 +51,9 @@ func TestDeliveryReasons(t *testing.T) {
 	}{
 		{"question to a session", alice, api.PostMessageRequest{SessionID: a, ToSessionID: b, Kind: api.KindQuestion}, b, api.ReasonQuestion},
 		{"direct note", alice, api.PostMessageRequest{SessionID: a, ToSessionID: b, Kind: api.KindNote}, b, api.ReasonDirect},
-		{"mention", alice, api.PostMessageRequest{SessionID: a, RoomID: room.ID, Kind: api.KindQuestion, Mentions: []string{b}}, b, api.ReasonMention},
-		{"warning", alice, api.PostMessageRequest{SessionID: a, RoomID: room.ID, Kind: api.KindWarning}, b, api.ReasonWarning},
-		{"answer to the session's question", bob, api.PostMessageRequest{SessionID: b, RoomID: room.ID, Kind: api.KindAnswer, ThreadID: q.ID}, a, api.ReasonAnswer},
+		{"mention", alice, api.PostMessageRequest{SessionID: a, Scope: new(repoScope("acme/api")), Kind: api.KindQuestion, Mentions: []string{b}}, b, api.ReasonMention},
+		{"warning", alice, api.PostMessageRequest{SessionID: a, Scope: new(repoScope("acme/api")), Kind: api.KindWarning}, b, api.ReasonScope},
+		{"answer to the session's question", bob, api.PostMessageRequest{SessionID: b, Kind: api.KindAnswer, ThreadID: q.ID}, a, api.ReasonAnswer},
 	} {
 		c.req.Body = c.name
 		m := c.from.post(c.req)
@@ -76,8 +75,7 @@ func TestSubject(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
 	alice := r.client(t, "dev:alice:acme-devs").enrol("laptop")
 	aRes := alice.register("a", "acme/api", "")
-	room := roomOf(t, aRes, api.RoomRepo)
-	req := api.PostMessageRequest{SessionID: aRes.Session.ID, RoomID: room.ID, Kind: api.KindNote, Body: "the details"}
+	req := api.PostMessageRequest{SessionID: aRes.Session.ID, Scope: new(repoScope("acme/api")), Kind: api.KindNote, Body: "the details"}
 	for _, bad := range []string{strings.Repeat("ü", api.MaxSubject+1), "two\nlines", "bell\a"} {
 		req.Subject = bad
 		var e api.Error
@@ -109,10 +107,9 @@ func TestNeedsDecision(t *testing.T) {
 	a := aRes.Session.ID
 	b := bob.register("b", "acme/api", "").Session.ID
 	e := erin.register("e", "acme/api", "").Session.ID
-	room := roomOf(t, aRes, api.RoomRepo)
 	for _, bad := range []api.PostMessageRequest{
-		{SessionID: a, RoomID: room.ID, Kind: api.KindQuestion},
-		{SessionID: a, RoomID: room.ID, Kind: api.KindQuestion, Mentions: []string{a}},
+		{SessionID: a, Scope: new(repoScope("acme/api")), Kind: api.KindQuestion},
+		{SessionID: a, Scope: new(repoScope("acme/api")), Kind: api.KindQuestion, Mentions: []string{a}},
 		{SessionID: a, ToSessionID: b, Kind: api.KindWarning},
 	} {
 		bad.Body, bad.NeedsDecision = "may I?", true
@@ -123,7 +120,7 @@ func TestNeedsDecision(t *testing.T) {
 		}
 	}
 
-	q := alice.post(api.PostMessageRequest{SessionID: a, RoomID: room.ID, Kind: api.KindQuestion,
+	q := alice.post(api.PostMessageRequest{SessionID: a, Scope: new(repoScope("acme/api")), Kind: api.KindQuestion,
 		Body: "may I force-push?", Subject: "Force-push?", Mentions: []string{b}, NeedsDecision: true})
 	open := func(want bool) {
 		t.Helper()
@@ -149,9 +146,9 @@ func TestNeedsDecision(t *testing.T) {
 	bob.must(http.StatusNoContent, "POST", "/api/v1/me/inbox/"+q.ID+"/dismiss", nil, nil)
 	open(true)
 	// nor does an answer from a session that was not asked
-	erin.post(api.PostMessageRequest{SessionID: e, RoomID: room.ID, ThreadID: q.ID, Kind: api.KindAnswer, Body: "sure"})
+	erin.post(api.PostMessageRequest{SessionID: e, ThreadID: q.ID, Kind: api.KindAnswer, Body: "sure"})
 	open(true)
-	bob.post(api.PostMessageRequest{SessionID: b, RoomID: room.ID, ThreadID: q.ID, Kind: api.KindAnswer, Body: "no"})
+	bob.post(api.PostMessageRequest{SessionID: b, ThreadID: q.ID, Kind: api.KindAnswer, Body: "no"})
 	open(false)
 }
 

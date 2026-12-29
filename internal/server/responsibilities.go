@@ -15,6 +15,7 @@ import (
 	"github.com/Agent-Barcamp/agent-barcamp/internal/auth"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/providers"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/store"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/transcript"
 )
 
 // Timing and limits of responsibilities.
@@ -789,7 +790,15 @@ func (s *Server) overviewPins(rd *reader, p store.PinScopes, out *api.Responsibi
 func scopeNotice(p store.RoomMessage) api.ScopeNotice {
 	msg := p.Message.Message
 	cutBody(&msg)
-	return api.ScopeNotice{Message: msg, Room: *roomLink(p.Room)}
+	return api.ScopeNotice{Message: msg}
+}
+
+// cutBody cuts the body of a message a session is told of unasked to
+// api.MaxNoticeBody bytes and marks it truncated.
+func cutBody(m *api.Message) {
+	if cut, n := transcript.Cut(m.Body, api.MaxNoticeBody); n > 0 {
+		m.Body, m.Truncated = cut, true
+	}
 }
 
 // derived records the touched scopes of a session as working_on.

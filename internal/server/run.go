@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/auth"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/fanout"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/store"
@@ -55,9 +54,6 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 		}
 	}
 	if err := st.EnsurePartitions(ctx, time.Now(), partitionsAhead); err != nil {
-		return err
-	}
-	if _, err := st.EnsureRoom(ctx, api.RoomGeneral, cfg.GeneralRoom, ""); err != nil {
 		return err
 	}
 	var enrol auth.TokenVerifier

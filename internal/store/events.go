@@ -19,7 +19,8 @@ type eventRef struct {
 	MessageID string
 	// Person addresses the event to every workstation of a person only.
 	Person string
-	// Sessions adds the workstations of these sessions to those of the room.
+	// Sessions adds the workstations of these sessions to those in the
+	// direct conversation.
 	Sessions []string
 }
 
@@ -52,26 +53,22 @@ func (s *Store) insertEvent(ctx context.Context, tx pgx.Tx, ev api.Event, ref ev
 }
 
 // EventsFor returns up to limit events in (after, upTo] that concern the sessions
-// of a workstation: events of rooms its open sessions joined, of messages
-// delivered to one of them, joined or not, presence of
-// sessions sharing a room with them, events of its own sessions, and events
-// addressed to its person. Deliveries are filtered to the workstation's
+// of a workstation: events of direct conversations its open sessions take part
+// in, of messages delivered to one of them, presence of its own sessions, and
+// events addressed to its person. Deliveries are filtered to the workstation's
 // sessions.
 func (s *Store) EventsFor(ctx context.Context, workstationID string, after, upTo int64, limit int) ([]api.Event, error) {
 	rows, err := s.pool.Query(ctx, `SELECT e.seq, e.at, e.payload FROM events e
 		WHERE e.seq > $2 AND e.seq <= $4 AND (
 			EXISTS (SELECT 1 FROM memberships m JOIN sessions s ON s.id = m.session_id
+				JOIN rooms r ON r.id = m.room_id AND r.kind = 'direct'
 				WHERE m.room_id = e.room_id AND s.workstation_id = $1 AND s.ended_at IS NULL)
 			OR (e.sessions <> '{}' AND EXISTS (SELECT 1 FROM sessions s
 				WHERE s.id = ANY(e.sessions) AND s.workstation_id = $1 AND s.ended_at IS NULL))
 			OR (e.person IS NOT NULL AND EXISTS (SELECT 1 FROM workstations w
 				WHERE w.id = $1 AND w.person = e.person))
-			OR (e.room_id IS NULL AND e.person IS NULL AND e.session_id IS NOT NULL AND (
-				EXISTS (SELECT 1 FROM sessions s WHERE s.id = e.session_id AND s.workstation_id = $1)
-				OR EXISTS (SELECT 1 FROM memberships m1
-					JOIN memberships m2 ON m2.room_id = m1.room_id
-					JOIN sessions s ON s.id = m2.session_id
-					WHERE m1.session_id = e.session_id AND s.workstation_id = $1 AND s.ended_at IS NULL)))
+			OR (e.room_id IS NULL AND e.person IS NULL AND EXISTS (SELECT 1 FROM sessions s
+				WHERE s.id = e.session_id AND s.workstation_id = $1))
 		)
 		ORDER BY e.seq LIMIT $3`, workstationID, after, limit, upTo)
 	if err != nil {

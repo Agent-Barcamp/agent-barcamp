@@ -56,9 +56,9 @@ func waiting(t *testing.T, got api.PostMessageResponse) {
 
 func three(t *testing.T) (r *replica, alice, bob, dave actor) {
 	r = newCluster(t, 1, nil)[0]
-	alice = join(t, r, "dev:alice:acme-devs", "acme/api")
-	bob = join(t, r, "dev:bob:acme-devs", "acme/api")
-	dave = join(t, r, "dev:dave:acme-devs", "acme/api")
+	alice = startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob = startActor(t, r, "dev:bob:acme-devs", "acme/api")
+	dave = startActor(t, r, "dev:dave:acme-devs", "acme/api")
 	return
 }
 
@@ -90,7 +90,7 @@ func TestQuestionWaitsForTheNextHolder(t *testing.T) {
 	if x.Waiting != 1 || len(x.Items) != 1 || x.Items[0].ID != q.ID {
 		t.Fatalf("bob's exchanges %+v", x)
 	}
-	bob.post(api.PostMessageRequest{SessionID: bob.id, RoomID: q.RoomID, Kind: api.KindAnswer, Body: "me", ThreadID: q.ID})
+	bob.post(api.PostMessageRequest{SessionID: bob.id, Kind: api.KindAnswer, Body: "me", ThreadID: q.ID})
 	want(t, "answered", bob.asked(r))
 	if n := alice.open(); n != 0 {
 		t.Fatalf("the asker waits for %d", n)
@@ -115,7 +115,7 @@ func TestQuestionWaitsForATouchOrAStandingRow(t *testing.T) {
 	want(t, "a standing branch", dave.asked(r), onBranch.ID)
 
 	// a session that starts on the ticket
-	erin := join(t, r, "dev:erin:acme-devs", "acme/api")
+	erin := startActor(t, r, "dev:erin:acme-devs", "acme/api")
 	list := []api.Scope{ticket}
 	erin.must(http.StatusOK, "POST", "/api/v1/sessions", api.RegisterSessionRequest{Harness: api.HarnessClaudeCode,
 		HarnessSessionID: "erinacme/api", Repo: "acme/api", Scopes: &list}, nil)
@@ -140,9 +140,9 @@ func TestWholeRepositoryQuestionWaitsForOneWhoSaysItHoldsIt(t *testing.T) {
 
 func TestWaitingQuestionFollowsThePermissionRules(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
-	erin := join(t, r, "dev:erin:acme-devs", "secret/x")
-	carol := join(t, r, "dev:carol", "secret/x")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
+	erin := startActor(t, r, "dev:erin:acme-devs", "secret/x")
+	carol := startActor(t, r, "dev:carol", "secret/x")
 	alert := api.Scope{Kind: api.ScopeAlert, Key: "DiskFull"}
 	// carol may not read bob's room
 	q := bob.say(api.KindQuestion, "who has it?", alert)
@@ -158,7 +158,7 @@ func TestWaitingQuestionFollowsThePermissionRules(t *testing.T) {
 
 func TestWaitingQuestionWaitsAgainAndEndsWithItsAsker(t *testing.T) {
 	r, alice, bob, dave := three(t)
-	erin := join(t, r, "dev:erin:acme-devs", "acme/api")
+	erin := startActor(t, r, "dev:erin:acme-devs", "acme/api")
 	alert := api.Scope{Kind: api.ScopeAlert, Key: "DiskFull"}
 	q := alice.say(api.KindQuestion, "who has it?", alert)
 	// asked a day after it was posted, it is asked for a day from then
@@ -212,9 +212,9 @@ func TestMentionedQuestionDoesNotWait(t *testing.T) {
 
 func TestWaitingQuestionGoesToOneOfTwoAtOnce(t *testing.T) {
 	cluster := newCluster(t, 2, nil)
-	alice := join(t, cluster[0], "dev:alice:acme-devs", "acme/api")
-	bob := join(t, cluster[0], "dev:bob:acme-devs", "acme/api")
-	dave := join(t, cluster[1], "dev:dave:acme-devs", "acme/api")
+	alice := startActor(t, cluster[0], "dev:alice:acme-devs", "acme/api")
+	bob := startActor(t, cluster[0], "dev:bob:acme-devs", "acme/api")
+	dave := startActor(t, cluster[1], "dev:dave:acme-devs", "acme/api")
 	for i := range 5 {
 		sc := api.Scope{Kind: api.ScopeAlert, Key: "A" + string(rune('a'+i))}
 		q := alice.say(api.KindQuestion, "who has it?", sc)
@@ -287,7 +287,7 @@ func TestHolderIsToldOfPinsWithoutTouching(t *testing.T) {
 	}
 
 	// a session start: the newest pins about exactly the repository
-	erin := join(t, r, "dev:erin:acme-devs", "acme/api")
+	erin := startActor(t, r, "dev:erin:acme-devs", "acme/api")
 	var told []string
 	for _, id := range repoPins {
 		if len(delivered(t, r, id, erin.id)) > 0 {
@@ -302,13 +302,13 @@ func TestHolderIsToldOfPinsWithoutTouching(t *testing.T) {
 func TestRepeatedPostOfAWaitingQuestion(t *testing.T) {
 	_, alice, _, _ := three(t)
 	sc := api.Scope{Kind: api.ScopeAlert, Key: "DiskFull"}
-	req := api.PostMessageRequest{SessionID: alice.id, RoomID: alice.room.ID, Kind: api.KindQuestion, Body: "who?", Scope: &sc}
+	req := api.PostMessageRequest{SessionID: alice.id, Kind: api.KindQuestion, Body: "who?", Scope: &sc}
 	first := alice.post(req, "Idempotency-Key", "k1")
 	var again api.PostMessageResponse
 	alice.must(http.StatusOK, "POST", "/api/v1/messages", req, &again, "Idempotency-Key", "k1")
 	if again.ID != first.ID || !again.Reach.Waiting {
 		t.Fatalf("repeat %+v", again)
 	}
-	req.Scope = nil
+	req.Scope, req.Body = new(repoScope("acme/api")), "something else"
 	alice.must(http.StatusOK, "POST", "/api/v1/messages", req, &again, "Idempotency-Key", "k1")
 }

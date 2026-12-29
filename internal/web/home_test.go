@@ -38,15 +38,15 @@ func row(t *testing.T, happened, text string) string {
 // message in its thread.
 func TestJustHappenedRows(t *testing.T) {
 	a := newApp(t, options{})
-	mine, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
+	mine, here := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
 	other, _ := a.register(aliceDev, "a2", "acme/api", "Client")
 	peer, _ := a.register(bobDev, "b1", "acme/api", "Metrics")
 	long := strings.Repeat("long ", 30)
-	warning := a.postAs(bobDev, api.PostMessageRequest{SessionID: peer.ID, RoomID: room.ID, Kind: api.KindWarning,
+	warning := a.postAs(bobDev, api.PostMessageRequest{SessionID: peer.ID, Scope: &here, Kind: api.KindWarning,
 		Subject: "main is frozen", Body: "hidden detail"})
-	answer := a.postAs(aliceDev, api.PostMessageRequest{SessionID: mine.ID, RoomID: room.ID, ThreadID: warning.ID, Kind: api.KindAnswer,
+	answer := a.postAs(aliceDev, api.PostMessageRequest{SessionID: mine.ID, ThreadID: warning.ID, Kind: api.KindAnswer,
 		Subject: "nothing unpushed", Body: "hidden detail"})
-	a.postAs(bobDev, api.PostMessageRequest{SessionID: peer.ID, RoomID: room.ID, Kind: api.KindNote,
+	a.postAs(bobDev, api.PostMessageRequest{SessionID: peer.ID, Scope: &here, Kind: api.KindNote,
 		Body: "\n  \n**docs** build " + long + "\nhidden detail"})
 	a.postAs(aliceDev, api.PostMessageRequest{SessionID: mine.ID, ToSessionID: other.ID, Kind: api.KindQuestion,
 		Subject: "between my own", Body: "hidden detail"})
@@ -88,9 +88,9 @@ func TestJustHappenedRows(t *testing.T) {
 // read, and take no place in the list.
 func TestStoppedSessionsAreCounted(t *testing.T) {
 	a := newApp(t, options{})
-	sess, room := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
+	sess, here := a.register(aliceDev, "a1", "acme/api", "Rate limiter")
 	for i := range 16 {
-		a.postAs(aliceDev, api.PostMessageRequest{SessionID: sess.ID, RoomID: room.ID, Kind: api.KindNote, Body: fmt.Sprintf("step %02d", i)})
+		a.postAs(aliceDev, api.PostMessageRequest{SessionID: sess.ID, Scope: &here, Kind: api.KindNote, Body: fmt.Sprintf("step %02d", i)})
 	}
 	for i := range 3 {
 		s, _ := a.register(bobDev, fmt.Sprintf("old%d", i), "acme/api", "done")

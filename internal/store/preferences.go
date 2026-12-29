@@ -24,8 +24,8 @@ func (s *Store) GetPreferences(ctx context.Context, person string) (Preferences,
 }
 
 // SetPreferences stores a person's preferences. Turning chat off takes the
-// person's open sessions out of their rooms, so they appear in no presence
-// and receive no messages.
+// person's open sessions out of their direct conversations, so they receive
+// no messages there.
 func (s *Store) SetPreferences(ctx context.Context, person string, p Preferences) error {
 	return s.tx(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `INSERT INTO preferences (person, memory, chat) VALUES ($1, $2, $3)

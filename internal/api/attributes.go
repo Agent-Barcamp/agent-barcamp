@@ -371,13 +371,6 @@ func (c RoomConfig) validate() error {
 	return nil
 }
 
-// RoomRef names a room by kind and key; the key of the general room may be
-// empty.
-type RoomRef struct {
-	Kind RoomKind `json:"kind"`
-	Key  string   `json:"key"`
-}
-
 // SessionConfig is the organization's session configuration that the
 // server publishes to helpers at GET /api/v1/session-config. It only
 // declares attributes, switches built-in derivations and sets room rules:
@@ -385,7 +378,8 @@ type RoomRef struct {
 // variable or file. The workstation's own configuration takes precedence.
 type SessionConfig struct {
 	Attributes []AttributeSpec `json:"attributes,omitempty"`
-	Rooms      RoomConfig      `json:"rooms"`
+	// Rooms is read from configuration files of before 0.19.0, and ignored.
+	Rooms RoomConfig `json:"rooms,omitzero"`
 }
 
 // Validate checks the configuration and refuses every source that is not

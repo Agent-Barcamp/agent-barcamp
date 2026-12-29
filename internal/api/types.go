@@ -71,7 +71,8 @@ const (
 	ReasonMention DeliveryReason = "mention"
 	// ReasonAnswer answers a question the session asked.
 	ReasonAnswer DeliveryReason = "answer"
-	// ReasonWarning is a warning in a room the session joined.
+	// ReasonWarning is a warning in a room the session joined; servers
+	// before 0.19.0 send it.
 	ReasonWarning DeliveryReason = "warning"
 	// ReasonDirect is any other message to the session alone.
 	ReasonDirect DeliveryReason = "direct"
@@ -114,26 +115,6 @@ type Principal struct {
 	Ticket string `json:"ticket,omitempty"`
 }
 
-// Room is a chat room.
-type Room struct {
-	ID       string     `json:"id"`
-	Kind     RoomKind   `json:"kind"`
-	Key      string     `json:"key"`
-	Title    string     `json:"title,omitempty"`
-	ClosedAt *time.Time `json:"closed_at,omitempty"`
-	Online   int        `json:"online"`
-	// Unread counts, up to MaxUnread, the messages others wrote after the
-	// caller's read marker; set in the room list.
-	Unread int `json:"unread"`
-	// LastMessageAt is when the room's newest message was written; set in
-	// the room list, which is ordered by it.
-	LastMessageAt *time.Time `json:"last_message_at,omitempty"`
-	// Joined is set in the room list for the caller's rooms: a session of
-	// theirs is a member (or was, in the last JoinedWindow), or they wrote
-	// in the room as a person.
-	Joined bool `json:"joined,omitempty"`
-}
-
 // Preference values.
 const (
 	PreferenceOn  = "on"
@@ -150,47 +131,19 @@ type Preferences struct {
 	Chat   string `json:"chat"`
 }
 
-// JoinedWindow is how long a room counts as the caller's after their last
-// session in it ended.
+// JoinedWindow is how long a repository or ticket counts as the caller's after
+// their last session there ended.
 const JoinedWindow = 14 * 24 * time.Hour
 
-// Participant is an open session in a room, as an addressee
-// (GET /api/v1/rooms/{id}/participants).
-type Participant struct {
-	SessionID     string `json:"session_id"`
-	SessionHandle string `json:"session_handle,omitempty"`
-	SessionName   string `json:"session_name"`
-	Person        string `json:"person"`
-	DisplayName   string `json:"display_name,omitempty"`
-	// Ticket is as Principal.Ticket.
-	Ticket string `json:"ticket,omitempty"`
-	// Online is set when the session was seen in the last 3 minutes.
-	Online bool         `json:"online"`
-	State  SessionState `json:"state"`
-}
-
-// JoinRoomResponse is the answer of POST /api/v1/rooms/join: the room,
-// and its recent warnings for the joining session to catch up on.
-type JoinRoomResponse struct {
-	Room
-	RecentWarnings []Message `json:"recent_warnings,omitempty"`
-}
-
-// Limits of the warnings a starting or joining session catches up on.
-const (
-	// RecentWarningsMax is how many warnings, newest first.
-	RecentWarningsMax = 5
-	// RecentWarningsWindow is how far back.
-	RecentWarningsWindow = 24 * time.Hour
-	// RecentWarningBody is the longest body of such a warning, in bytes;
-	// a longer one is cut and marked truncated.
-	RecentWarningBody = 500
-)
+// MaxNoticeBody is the longest body of a message a session is told of
+// unasked (ScopeNotice), in bytes; a longer one is cut and marked truncated.
+const MaxNoticeBody = 500
 
 // MessageLookup is the answer of GET /api/v1/messages/{id}: the message,
 // its room, and the root of its thread when it is a reply.
 type MessageLookup struct {
 	Message
+	// Room is rooms_old: the server does not send it.
 	Room       *RoomLink `json:"room,omitempty"`
 	ThreadRoot *Message  `json:"thread_root,omitempty"`
 	// Between names the two ends of a direct message's conversation.
@@ -214,20 +167,12 @@ type SessionDelivery struct {
 	ArrivedAt time.Time `json:"arrived_at"`
 }
 
-// MaxUnread caps a room's unread count.
-const MaxUnread = 100
-
-// RoomLink names a room in items that point to it.
-type RoomLink struct {
-	ID   string   `json:"id"`
-	Kind RoomKind `json:"kind"`
-	Key  string   `json:"key"`
-}
-
 // Message is one chat message.
 type Message struct {
-	ID     string      `json:"id"`
-	Seq    int64       `json:"seq"`
+	ID  string `json:"id"`
+	Seq int64  `json:"seq"`
+	// RoomID stays for the 0.18.0 connector, which reads it; 0.20.0 may
+	// drop it.
 	RoomID string      `json:"room_id"`
 	Author Principal   `json:"author"`
 	Kind   MessageKind `json:"kind"`
@@ -275,8 +220,7 @@ func CheckSubject(s string) error {
 	return nil
 }
 
-// MessagePage is a page of a room's history
-// (GET /api/v1/rooms/{id}/messages?format=page) or of a thread
+// MessagePage is a page of a thread
 // (GET /api/v1/messages/{id}/thread).
 type MessagePage struct {
 	Messages []Message `json:"messages"`
@@ -329,43 +273,26 @@ type RegisterSessionRequest struct {
 	Harness          Harness `json:"harness"`
 	HarnessSessionID string  `json:"harness_session_id"`
 	Repo             string  `json:"repo,omitempty"`
-	// Attributes are the session's attributes. A request without them
-	// (null) comes from a helper before 0.5.0, whose Branch and Ticket the
-	// server maps to attributes.
+	// Attributes are the session's attributes.
 	Attributes []Attribute `json:"attributes"`
-	// AutoJoin proposes the rooms the session joins. The server joins
-	// those whose kind and key its providers know and the session's person
-	// may read, and refuses the others.
+	// AutoJoin, Branch and Ticket are rooms_old: the server ignores them.
 	AutoJoin []RoomRef `json:"auto_join,omitempty"`
-	// Branch and Ticket come only from helpers before 0.5.0 and are
-	// accepted until 0.7.0.
-	Branch string `json:"branch,omitempty"`
-	Ticket string `json:"ticket,omitempty"`
+	Branch   string    `json:"branch,omitempty"`
+	Ticket   string    `json:"ticket,omitempty"`
 	// Scopes are what the attributes show of what the session works on:
 	// its branch, ticket and merge request. See UpdateSessionRequest.
 	Scopes *[]Scope `json:"scopes,omitempty"`
 }
 
-// RegisterSessionResponse returns the session and the rooms it joined.
+// RegisterSessionResponse returns the session.
 type RegisterSessionResponse struct {
 	Session Session `json:"session"`
-	Rooms   []Room  `json:"rooms"`
-	// Refused lists the proposed rooms the server did not join, and why.
-	Refused []RefusedRoom `json:"refused,omitempty"`
-	// RecentWarnings are the newest warnings of the joined rooms from the
-	// last RecentWarningsWindow, at most RecentWarningsMax, newest first,
-	// each body cut to RecentWarningBody bytes.
+	// Rooms and RecentWarnings are rooms_old: the server sends neither.
+	Rooms          []Room    `json:"rooms,omitempty"`
 	RecentWarnings []Message `json:"recent_warnings,omitempty"`
 	// Preferences are the person's opt-outs, for every workstation to
 	// follow.
 	Preferences *Preferences `json:"preferences,omitempty"`
-}
-
-// RefusedRoom is a proposed room the server did not join.
-type RefusedRoom struct {
-	RoomRef
-	Code   string `json:"code"`
-	Reason string `json:"reason"`
 }
 
 // UpdateSessionRequest changes mutable session fields; nil fields stay.
@@ -374,14 +301,10 @@ type UpdateSessionRequest struct {
 	Private *bool         `json:"private,omitempty"`
 	// Attributes, when set, replace the session's attributes.
 	Attributes *[]Attribute `json:"attributes,omitempty"`
-	// AutoJoin proposes rooms to join, as at registration.
+	// AutoJoin is rooms_old: the server ignores it.
 	AutoJoin []RoomRef `json:"auto_join,omitempty"`
 	// Repo, when set, is the repository the session works in now.
 	Repo *string `json:"repo,omitempty"`
-	// Branch and Ticket come only from helpers before 0.5.0 and are
-	// accepted until 0.7.0; they are ignored when Attributes is set.
-	Branch *string `json:"branch,omitempty"`
-	Ticket *string `json:"ticket,omitempty"`
 	// Scopes, when set, are the branch, ticket and merge request the
 	// session's attributes show: the server holds them as the session's
 	// derived working_on responsibilities, and no others of these. Not set
@@ -389,17 +312,11 @@ type UpdateSessionRequest struct {
 	Scopes *[]Scope `json:"scopes,omitempty"`
 }
 
-// JoinRoomRequest joins a session to a room keyed by something that exists.
-type JoinRoomRequest struct {
-	SessionID string   `json:"session_id"`
-	Kind      RoomKind `json:"kind"`
-	Key       string   `json:"key"`
-}
-
-// PostMessageRequest posts into a room or directly to a session.
-// Exactly one of RoomID and ToSessionID is set.
+// PostMessageRequest posts a message: about a scope, to a session or into a
+// thread.
 type PostMessageRequest struct {
-	SessionID   string      `json:"session_id,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
+	// RoomID is rooms_old: a post that names only it is refused.
 	RoomID      string      `json:"room_id,omitempty"`
 	ToSessionID string      `json:"to_session_id,omitempty"`
 	Kind        MessageKind `json:"kind"`
@@ -413,8 +330,7 @@ type PostMessageRequest struct {
 	Mentions      []string `json:"mentions,omitempty"`
 	// Scope addresses a question, warning or note by what it is about.
 	// A post names exactly one of Scope, ToSessionID and ThreadID, or
-	// ThreadID with ToSessionID; RoomID comes only from helpers before
-	// 0.18.0.
+	// ThreadID with ToSessionID.
 	Scope *Scope `json:"scope,omitempty"`
 }
 
@@ -426,8 +342,9 @@ const (
 	EventMessageCreated   EventType = "message.created"
 	EventMessageRetracted EventType = "message.retracted"
 	EventPresenceChanged  EventType = "presence.changed"
-	EventRoomClosed       EventType = "room.closed"
-	EventTurnQuarantined  EventType = "turn.quarantined"
+	// EventRoomClosed comes from servers before 0.19.0.
+	EventRoomClosed      EventType = "room.closed"
+	EventTurnQuarantined EventType = "turn.quarantined"
 	// EventTurnReleased tells the owner that a quarantined turn was released.
 	EventTurnReleased EventType = "turn.released"
 	// EventTurnDeleted tells the owner that a turn was deleted; without
@@ -440,7 +357,7 @@ const (
 	// the inbox's count when the event is sent.
 	EventInboxChanged EventType = "inbox.changed"
 	// EventMessagesRead tells a person's workstations that session_id read
-	// the messages message_ids of room_id through the room's history: the
+	// the messages message_ids of room_id by reading their thread: the
 	// helper drops them from what it would still deliver to that session.
 	EventMessagesRead EventType = "messages.read"
 )
@@ -535,8 +452,9 @@ type SearchHit struct {
 	Type      string `json:"type"` // "message", "turn" or "summary"
 	ID        string `json:"id"`
 	SessionID string `json:"session_id,omitempty"`
-	RoomID    string `json:"room_id,omitempty"`
-	Repo      string `json:"repo,omitempty"`
+	// RoomID is rooms_old: the server does not send it.
+	RoomID string `json:"room_id,omitempty"`
+	Repo   string `json:"repo,omitempty"`
 	// Repos are the repositories a turn touched, or those of the turns a
 	// summary was made from.
 	Repos   []string  `json:"repos,omitempty"`
@@ -782,11 +700,6 @@ type Workstation struct {
 	LastSeenAt *time.Time `json:"last_seen_at,omitempty"`
 }
 
-// LeaveRoomRequest takes a session out of a room.
-type LeaveRoomRequest struct {
-	SessionID string `json:"session_id"`
-}
-
 // AckDeliveryRequest acknowledges that a message reached a session.
 type AckDeliveryRequest struct {
 	MessageID string `json:"message_id"`
@@ -825,10 +738,9 @@ type InboxItem struct {
 	StoppedUntil *time.Time `json:"stopped_until,omitempty"`
 	// DismissedAt is set in the list of dismissed questions.
 	DismissedAt *time.Time `json:"dismissed_at,omitempty"`
-	// Room and ThreadID are set for questions: the thread to answer in is
-	// the question's thread, or the question itself.
-	Room     *RoomLink `json:"room,omitempty"`
-	ThreadID string    `json:"thread_id,omitempty"`
+	// ThreadID is set for questions: the thread to answer in is the
+	// question's thread, or the question itself.
+	ThreadID string `json:"thread_id,omitempty"`
 	// Author asked the question, or is the session of the held turn.
 	Author Principal `json:"author"`
 	Body   string    `json:"body,omitempty"`
@@ -868,8 +780,7 @@ const (
 type ActivityItem struct {
 	Type string    `json:"type"`
 	At   time.Time `json:"at"`
-	// Room, ID, ThreadID, Kind, Excerpt and Replies describe a message.
-	Room     *RoomLink   `json:"room,omitempty"`
+	// ID, ThreadID, Kind, Excerpt and Replies describe a message.
 	ID       string      `json:"id,omitempty"`
 	ThreadID string      `json:"thread_id,omitempty"`
 	Kind     MessageKind `json:"kind,omitempty"`
@@ -896,20 +807,12 @@ type Activity struct {
 	Items []ActivityItem `json:"items"`
 }
 
-// ReadRequest moves the caller's read marker of a room to a message: by
-// its seq, or by its id when MessageID is set.
-type ReadRequest struct {
-	Seq       int64  `json:"seq,omitempty"`
-	MessageID string `json:"message_id,omitempty"`
-}
-
 // Exchange is a sent or delivered message, never a history read.
 type Exchange struct {
 	Message
-	Room       RoomLink `json:"room"`
-	PeerID     string   `json:"peer_id,omitempty"`
-	PeerHandle string   `json:"peer_handle,omitempty"`
-	Waiting    bool     `json:"waiting,omitempty"`
+	PeerID     string `json:"peer_id,omitempty"`
+	PeerHandle string `json:"peer_handle,omitempty"`
+	Waiting    bool   `json:"waiting,omitempty"`
 }
 
 type Exchanges struct {

@@ -16,9 +16,10 @@ import (
 	"github.com/Agent-Barcamp/agent-barcamp/internal/store"
 )
 
-// urgencies applies docs/api.md's urgency rules to the open member sessions
-// of a room, and the others a message is for, leaving out the author's session and sessions with urgency none:
-// direct messages and mentions wake, warnings arrive at the turn boundary.
+// urgencies applies docs/api.md's urgency rules to the two sessions of a
+// direct conversation, and the others a message is for, leaving out the
+// author's session: direct messages and mentions wake. Whom a scope reaches
+// is scopeReader.resolve.
 func urgencies(room store.Room, members []store.Session, msg store.Message) []api.Delivery {
 	return threadUrgencies("")(room, members, msg)
 }
@@ -39,7 +40,6 @@ func deliveries(room store.Room, members []store.Session, msg store.Message, ask
 			continue
 		}
 		direct := room.Kind == api.RoomDirect
-		u := api.UrgencyWake
 		var reason api.DeliveryReason
 		switch {
 		case msg.Kind == api.KindAnswer && asker == m.ID:
@@ -50,13 +50,10 @@ func deliveries(room store.Room, members []store.Session, msg store.Message, ask
 			reason = api.ReasonMention
 		case direct, msg.Kind == api.KindAnswer && msg.ToSessionID == m.ID:
 			reason = api.ReasonDirect
-		// a warning with a scope reaches those responsible instead
-		case msg.Kind == api.KindWarning && msg.Scope == nil:
-			u, reason = api.UrgencyBoundary, api.ReasonWarning
 		default:
 			continue
 		}
-		out = append(out, api.Delivery{SessionID: m.ID, Urgency: u, Reason: reason})
+		out = append(out, api.Delivery{SessionID: m.ID, Urgency: api.UrgencyWake, Reason: reason})
 	}
 	return out
 }
@@ -85,7 +82,12 @@ func (s *Server) expiry(kind api.RoomKind, now time.Time) time.Time {
 }
 
 func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request, id auth.Identity) {
-	var req api.PostMessageRequest
+	var req struct {
+		api.PostMessageRequest
+		// RoomID is what helpers before 0.18.0 name. Beside a thread or a
+		// session it is ignored: the 0.18.0 connector still sends it.
+		RoomID string `json:"room_id"`
+	}
 	if !decode(w, r, &req) {
 		return
 	}
@@ -108,12 +110,6 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request, id au
 	req.Subject = strings.TrimSpace(req.Subject)
 	if err := api.CheckSubject(req.Subject); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
-		return
-	}
-	// helpers before 0.18.0 name a room_id; others name what the message is
-	// about, whom it is for or the thread it answers
-	if req.RoomID != "" && req.ToSessionID != "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "set exactly one of room_id and to_session_id")
 		return
 	}
 	if len(req.Mentions) > 50 {
@@ -149,7 +145,11 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request, id au
 		}
 		req.Scope = &scope
 	}
-	if req.RoomID == "" && (req.Scope != nil) == (req.ToSessionID != "" || req.ThreadID != "") {
+	if req.RoomID != "" && req.Scope == nil && req.ToSessionID == "" && req.ThreadID == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "rooms were removed: "+needsUpdate)
+		return
+	}
+	if (req.Scope != nil) == (req.ToSessionID != "" || req.ThreadID != "") {
 		writeError(w, http.StatusBadRequest, "bad_request",
 			"set exactly one of scope, to_session_id and thread_id, or thread_id with to_session_id")
 		return
@@ -179,19 +179,6 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request, id au
 	rd := s.reader(r.Context(), id)
 	var room store.Room
 	switch {
-	case req.RoomID != "":
-		if room, ok = s.readableRoom(w, r, id, req.RoomID); !ok || !participant(w, room, author.SessionID) {
-			return
-		}
-		if req.Scope != nil {
-			if room.Kind == api.RoomDirect {
-				writeError(w, http.StatusBadRequest, "bad_request", "scope is not for a direct conversation")
-				return
-			}
-			if req.Scope, ok = s.postedScope(w, r, rd, sess.Repo, *req.Scope); !ok {
-				return
-			}
-		}
 	case req.ToSessionID != "":
 		if room, ok = s.directRoom(w, r, id, author, req.ToSessionID); !ok {
 			return
@@ -211,7 +198,7 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request, id au
 
 	asker := ""
 	if req.ThreadID != "" {
-		root, ok := s.threadRoot(w, r, room, req)
+		root, ok := s.threadRoot(w, r, room, req.PostMessageRequest)
 		if !ok {
 			return
 		}
@@ -228,18 +215,16 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request, id au
 		return
 	}
 
-	// The sessions the message reaches without their having joined: those
-	// it mentions, and the asker it answers. A direct conversation named by
-	// room_id or to_session_id reaches its two sessions only, as before.
+	// The sessions the message reaches besides those of a direct
+	// conversation: those it mentions, and the asker it answers. A message to
+	// a session reaches the two only.
 	var also []string
-	if room.Kind != api.RoomDirect || req.RoomID == "" && req.ToSessionID == "" {
-		// a post without room_id refuses a mention that cannot be reached
-		strict := req.RoomID == "" && req.ToSessionID == ""
+	if req.ToSessionID == "" {
 		to := req.Mentions
 		if req.Kind == api.KindAnswer && asker != "" {
 			to = append(slices.Clone(to), asker)
 		}
-		if also, ok = s.reachable(w, r, rd, room, author.SessionID, to, len(req.Mentions), strict); !ok {
+		if also, ok = s.reachable(w, r, rd, room, author.SessionID, to, len(req.Mentions)); !ok {
 			return
 		}
 	}
@@ -258,11 +243,7 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request, id au
 	}
 	msg, existing, err := s.Store.PostMessage(r.Context(), post, threadUrgencies(asker))
 	if errors.Is(err, store.ErrRoomClosed) {
-		reason := "the room is closed"
-		if req.RoomID == "" {
-			reason = ticketDone
-		}
-		writeError(w, http.StatusConflict, "room_closed", reason)
+		writeError(w, http.StatusConflict, "room_closed", ticketDone)
 		return
 	}
 	if err != nil {
@@ -298,6 +279,9 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request, id au
 	writeJSON(w, http.StatusOK, api.PostMessageResponse{Message: msg.Message, Reach: reach})
 }
 
+// needsUpdate tells a client of an interface that is gone what to do.
+const needsUpdate = "this server needs agent-barcamp 0.18.0 or later"
+
 // ticketDone refuses a message about a ticket that is done.
 const ticketDone = "the ticket is done"
 
@@ -311,8 +295,7 @@ func participant(w http.ResponseWriter, room store.Room, session string) bool {
 	return true
 }
 
-// threadAudience returns the room of the thread a post without room_id
-// replies to: that of the message thread_id names, which the caller must
+// threadAudience returns the room of the thread a post replies to: that of the message thread_id names, which the caller must
 // read. A reply reopens a ticket's room closed for idleness, without linking
 // anything to it. It answers the request itself when it returns false.
 func (s *Server) threadAudience(w http.ResponseWriter, r *http.Request, id auth.Identity, threadID string) (store.Room, bool) {
@@ -393,12 +376,12 @@ func (s *Server) ticketRoom(ctx context.Context, rd *reader, sess store.Session,
 
 // reachable returns those of the sessions that a message of the room may
 // reach: their person may read it and has chat on. The first mentions of
-// them are those the message names; with strict set, one of these that
-// cannot be reached refuses the post, one that does not exist like one whose
+// them are those the message names: one of these that cannot be reached
+// refuses the post, one that does not exist like one whose
 // person may not read the message. It answers the request itself when it
 // returns false.
 func (s *Server) reachable(w http.ResponseWriter, r *http.Request, rd *reader, room store.Room, author string,
-	sessions []string, mentions int, strict bool) ([]string, bool) {
+	sessions []string, mentions int) ([]string, bool) {
 	if len(sessions) == 0 {
 		return nil, true
 	}
@@ -430,7 +413,7 @@ func (s *Server) reachable(w http.ResponseWriter, r *http.Request, rd *reader, r
 		case ok && !off:
 			out = append(out, target)
 		// one with chat off shows nowhere, so it answers like the others
-		case strict && i < mentions:
+		case i < mentions:
 			writeError(w, http.StatusNotFound, "not_found", "no session "+target)
 			return nil, false
 		}
@@ -516,6 +499,20 @@ func (s *Server) directRoom(w http.ResponseWriter, r *http.Request, id auth.Iden
 	return room, true
 }
 
+// aboutOr is what a message is about for people and agents: what it names, or
+// else the repository or ticket it was posted for, if any.
+func aboutOr(about *api.Scope, room store.Room) *api.Scope {
+	switch {
+	case about != nil:
+		return about
+	case room.Kind == api.RoomRepo:
+		return &api.Scope{Kind: api.ScopeRepo, Repo: room.Key}
+	case room.Kind == api.RoomTask:
+		return &api.Scope{Kind: api.ScopeTicket, Key: room.Key}
+	}
+	return nil
+}
+
 // readableMessage loads a message the caller may read, and its room. To
 // everybody else it does not exist, which missing says. It answers the
 // request itself when it returns false.
@@ -553,7 +550,8 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request, id aut
 	}
 	ctx := r.Context()
 	var err error
-	out := api.MessageLookup{Message: msg.Message, Room: roomLink(room)}
+	out := api.MessageLookup{Message: msg.Message}
+	out.About = aboutOr(out.About, room)
 	if msg.NeedsDecision {
 		if out.DecisionPending, err = s.Store.DecisionPending(ctx, msg.ID); err != nil {
 			s.fail(w, r, err)

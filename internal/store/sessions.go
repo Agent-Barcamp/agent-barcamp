@@ -369,12 +369,10 @@ func (s *Store) EndSilentSessions(ctx context.Context, silence time.Duration) er
 			if ids, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
 				return err
 			}
-			// only those who share a room with a session hear of its end
+			// only a workstation with another session running hears of an end
 			rows, err = tx.Query(ctx, `SELECT `+sessionColumns+sessionFrom+` WHERE s.id = ANY($1::uuid[])
-				AND EXISTS (SELECT 1 FROM memberships mine
-					JOIN memberships theirs ON theirs.room_id = mine.room_id AND theirs.session_id <> mine.session_id
-					JOIN sessions o ON o.id = theirs.session_id
-					WHERE mine.session_id = s.id AND o.ended_at IS NULL AND o.last_seen_at >= now() - $2::interval)`,
+				AND EXISTS (SELECT 1 FROM sessions o WHERE o.workstation_id = s.workstation_id AND o.id <> s.id
+					AND o.ended_at IS NULL AND o.last_seen_at >= now() - $2::interval)`,
 				ids, silence)
 			if err != nil {
 				return err
@@ -396,9 +394,8 @@ func (s *Store) EndSilentSessions(ctx context.Context, silence time.Duration) er
 	}
 }
 
-// presenceEvent records the session's presence. The event reaches the
-// workstations of everyone sharing a room with it, so it carries only the
-// attributes visible to readers.
+// presenceEvent records the session's presence, for its own workstation. The
+// event carries only the attributes visible to readers.
 func (s *Store) presenceEvent(ctx context.Context, tx pgx.Tx, sess Session) error {
 	p := sess.Presence()
 	p.Session.Attributes = api.ReaderAttributes(p.Session.Attributes)

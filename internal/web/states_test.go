@@ -13,8 +13,8 @@ import (
 // stopped.
 func TestSessionStatePages(t *testing.T) {
 	a := newApp(t, options{})
-	quiet, _ := a.repoRoom("dev:alice:acme-devs", "quiet", "acme/api")
-	stopped, _ := a.repoRoom("dev:alice:acme-devs", "stopped", "acme/api")
+	quiet, _ := a.inRepo("dev:alice:acme-devs", "quiet", "acme/api")
+	stopped, _ := a.inRepo("dev:alice:acme-devs", "stopped", "acme/api")
 	if s := a.apiAs("dev:alice:acme-devs", "POST", "/api/v1/sessions/"+stopped.ID+"/end", nil, nil); s != http.StatusOK {
 		t.Fatalf("end: %d", s)
 	}

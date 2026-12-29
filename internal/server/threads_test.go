@@ -41,18 +41,17 @@ func TestAnswersWakeTheAsker(t *testing.T) {
 	bob := r.client(t, "dev:bob:acme-devs")
 	aRes := alice.registerWorkingOn("a1", "acme/api", "Rate limiter")
 	bRes := bob.registerWorkingOn("b1", "acme/api", "Metrics")
-	room := roomOf(t, aRes, api.RoomRepo)
 	a, b := aRes.Session.ID, bRes.Session.ID
 	wakeA := []api.Delivery{{SessionID: a, Urgency: api.UrgencyWake}}
 
-	q := alice.post(api.PostMessageRequest{SessionID: a, RoomID: room.ID, Kind: api.KindQuestion, Body: "Who owns refill?"})
-	agent := bob.post(api.PostMessageRequest{SessionID: b, RoomID: room.ID, ThreadID: q.ID, Kind: api.KindAnswer, Body: "I do"})
+	q := alice.post(api.PostMessageRequest{SessionID: a, Scope: new(repoScope("acme/api")), Kind: api.KindQuestion, Body: "Who owns refill?"})
+	agent := bob.post(api.PostMessageRequest{SessionID: b, ThreadID: q.ID, Kind: api.KindAnswer, Body: "I do"})
 	if got := deliveriesOf(t, r, agent.ID); !slices.Equal(got, wakeA) {
 		t.Fatalf("agent answer in the room: deliveries %+v, want %+v", got, wakeA)
 	}
-	bob.must(http.StatusBadRequest, "POST", "/api/v1/messages", api.PostMessageRequest{RoomID: room.ID, ThreadID: q.ID, Kind: api.KindAnswer, Body: "personal reply"}, nil)
+	bob.must(http.StatusBadRequest, "POST", "/api/v1/messages", api.PostMessageRequest{ThreadID: q.ID, Kind: api.KindAnswer, Body: "personal reply"}, nil)
 	// a reply to a reply lands in the question's thread and wakes the asker
-	nested := bob.fixturePost(api.PostMessageRequest{RoomID: room.ID, ThreadID: agent.ID, Kind: api.KindAnswer, Body: "and more"})
+	nested := bob.fixturePost(api.PostMessageRequest{ThreadID: agent.ID, Kind: api.KindAnswer, Body: "and more"})
 	if nested.ThreadID != q.ID {
 		t.Fatalf("reply to a reply has thread %s, want the root %s", nested.ThreadID, q.ID)
 	}
@@ -64,18 +63,17 @@ func TestAnswersWakeTheAsker(t *testing.T) {
 	if stored.ThreadID != q.ID {
 		t.Fatalf("stored thread %s, want %s", stored.ThreadID, q.ID)
 	}
-	var thread []api.Message
-	bob.must(http.StatusOK, "GET", "/api/v1/rooms/"+room.ID+"/messages?thread="+q.ID, nil, &thread)
+	thread := bob.thread(q.ID, "").Messages
 	if len(thread) != 3 {
 		t.Fatalf("thread holds %d messages, want 3: %+v", len(thread), thread)
 	}
 
 	// the asker's own answer, a note in the thread and an answer to a
 	// warning wake nobody
-	own := alice.post(api.PostMessageRequest{SessionID: a, RoomID: room.ID, ThreadID: q.ID, Kind: api.KindAnswer, Body: "thanks"})
-	note := bob.post(api.PostMessageRequest{SessionID: b, RoomID: room.ID, ThreadID: q.ID, Kind: api.KindNote, Body: "fyi"})
-	w := alice.post(api.PostMessageRequest{SessionID: a, RoomID: room.ID, Kind: api.KindWarning, Body: "migrating"})
-	onWarning := bob.post(api.PostMessageRequest{SessionID: b, RoomID: room.ID, ThreadID: w.ID, Kind: api.KindAnswer, Body: "ok"})
+	own := alice.post(api.PostMessageRequest{SessionID: a, ThreadID: q.ID, Kind: api.KindAnswer, Body: "thanks"})
+	note := bob.post(api.PostMessageRequest{SessionID: b, ThreadID: q.ID, Kind: api.KindNote, Body: "fyi"})
+	w := alice.post(api.PostMessageRequest{SessionID: a, Scope: new(repoScope("acme/api")), Kind: api.KindWarning, Body: "migrating"})
+	onWarning := bob.post(api.PostMessageRequest{SessionID: b, ThreadID: w.ID, Kind: api.KindAnswer, Body: "ok"})
 	for _, m := range []api.Message{own, note, onWarning} {
 		if got := deliveriesOf(t, r, m.ID); len(got) != 0 {
 			t.Errorf("%q: deliveries %+v, want none", m.Body, got)
@@ -84,7 +82,7 @@ func TestAnswersWakeTheAsker(t *testing.T) {
 
 	// an ended asker is not woken
 	alice.must(http.StatusOK, "POST", "/api/v1/sessions/"+a+"/end", nil, nil)
-	late := bob.post(api.PostMessageRequest{SessionID: b, RoomID: room.ID, ThreadID: q.ID, Kind: api.KindAnswer, Body: "late"})
+	late := bob.post(api.PostMessageRequest{SessionID: b, ThreadID: q.ID, Kind: api.KindAnswer, Body: "late"})
 	if got := deliveriesOf(t, r, late.ID); len(got) != 0 {
 		t.Fatalf("answer to an ended session: deliveries %+v", got)
 	}
@@ -107,13 +105,12 @@ func TestInboxScope(t *testing.T) {
 	aRes := alice.registerWorkingOn("a1", "acme/api", "Rate limiter")
 	bRes := bob.registerWorkingOn("b1", "acme/api", "Metrics")
 	a2 := alice.registerWorkingOn("a2", "acme/api", "Docs").Session.ID
-	room := roomOf(t, aRes, api.RoomRepo)
 	a, b := aRes.Session.ID, bRes.Session.ID
 	toSession := bob.post(api.PostMessageRequest{SessionID: b, ToSessionID: a, Kind: api.KindQuestion, Body: "per key?"})
-	mentionsSession := bob.post(api.PostMessageRequest{SessionID: b, RoomID: room.ID, Kind: api.KindQuestion,
+	mentionsSession := bob.post(api.PostMessageRequest{SessionID: b, Scope: new(repoScope("acme/api")), Kind: api.KindQuestion,
 		Body: "who owns refill?", Mentions: []string{a}})
 	e := erin.registerWorkingOn("e", "acme/api", "test").Session.ID
-	bob.must(400, "POST", "/api/v1/messages", api.PostMessageRequest{SessionID: b, RoomID: room.ID, Kind: api.KindQuestion, Body: "hi", Mentions: []string{"alice"}}, nil)
+	bob.must(400, "POST", "/api/v1/messages", api.PostMessageRequest{SessionID: b, Scope: new(repoScope("acme/api")), Kind: api.KindQuestion, Body: "hi", Mentions: []string{"alice"}}, nil)
 	var in api.Inbox
 	check := func(session string, n int) {
 		t.Helper()
@@ -135,9 +132,9 @@ func TestInboxScope(t *testing.T) {
 	age(t, r, toSession.ID, 11*time.Minute)
 	check(a, 2)
 	check(a2, 0)
-	bob.post(api.PostMessageRequest{SessionID: b, RoomID: room.ID, ThreadID: mentionsSession.ID, Kind: api.KindAnswer, Body: "self"})
+	bob.post(api.PostMessageRequest{SessionID: b, ThreadID: mentionsSession.ID, Kind: api.KindAnswer, Body: "self"})
 	check(a, 2)
-	erin.post(api.PostMessageRequest{SessionID: e, RoomID: room.ID, ThreadID: mentionsSession.ID, Kind: api.KindAnswer, Body: "burst"})
+	erin.post(api.PostMessageRequest{SessionID: e, ThreadID: mentionsSession.ID, Kind: api.KindAnswer, Body: "burst"})
 	check(a, 1)
 	if _, err := r.srv.Store.EndSession(t.Context(), a); err != nil {
 		t.Fatal(err)
@@ -181,9 +178,8 @@ func TestInboxDismissIsUndoable(t *testing.T) {
 	alice := r.client(t, "dev:alice:acme-devs")
 	bob := r.client(t, "dev:bob:acme-devs")
 	ar := alice.registerWorkingOn("a1", "acme/api", "x")
-	room := roomOf(t, ar, api.RoomRepo)
-	q := bob.fixturePost(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindQuestion, Body: "alice?", Mentions: []string{ar.Session.ID}})
-	old := bob.fixturePost(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindQuestion, Body: "long ago?", Mentions: []string{ar.Session.ID}})
+	q := bob.fixturePost(api.PostMessageRequest{Scope: new(repoScope("acme/api")), Kind: api.KindQuestion, Body: "alice?", Mentions: []string{ar.Session.ID}})
+	old := bob.fixturePost(api.PostMessageRequest{Scope: new(repoScope("acme/api")), Kind: api.KindQuestion, Body: "long ago?", Mentions: []string{ar.Session.ID}})
 
 	alice.must(http.StatusNoContent, "POST", "/api/v1/me/inbox/"+q.ID+"/dismiss", nil, nil)
 	alice.must(http.StatusNoContent, "POST", "/api/v1/me/inbox/"+old.ID+"/dismiss", nil, nil)
@@ -214,4 +210,22 @@ func TestInboxDismissIsUndoable(t *testing.T) {
 	alice.must(http.StatusBadRequest, "POST", "/api/v1/me/inbox/"+api.HeldTurnID(q.ID, 1)+"/restore", nil, nil)
 	alice.must(http.StatusNotFound, "POST", "/api/v1/me/inbox/00000000-0000-0000-0000-000000000000/restore", nil, nil)
 	alice.must(http.StatusBadRequest, "GET", "/api/v1/me/inbox?dismissed=maybe", nil, nil)
+}
+
+// TestPostsWakeTheSessionsTheyMention checks that a session's post wakes the
+// sessions it mentions.
+func TestPostsWakeTheSessionsTheyMention(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	alice := r.client(t, "dev:alice:acme-devs")
+	bob := r.client(t, "dev:bob:acme-devs")
+	bRes := bob.registerWorkingOn("b1", "acme/api", "Metrics")
+
+	m := alice.fixturePost(api.PostMessageRequest{Scope: new(repoScope("acme/api")), Kind: api.KindQuestion, Body: "bob's agent, why?",
+		Mentions: []string{bRes.Session.ID}})
+	if len(m.MentionHandles) != 1 || m.MentionHandles[0] != bRes.Session.SessionHandle {
+		t.Fatal(m)
+	}
+	if got := deliveriesOf(t, r, m.ID); !slices.Equal(got, []api.Delivery{{SessionID: bRes.Session.ID, Urgency: api.UrgencyWake}}) {
+		t.Fatalf("mention deliveries %+v", got)
+	}
 }

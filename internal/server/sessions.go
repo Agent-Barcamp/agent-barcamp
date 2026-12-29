@@ -7,7 +7,6 @@ import (
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/auth"
-	"github.com/Agent-Barcamp/agent-barcamp/internal/providers"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/store"
 )
 
@@ -30,9 +29,6 @@ func (s *Server) handleRegisterSession(w http.ResponseWriter, r *http.Request, i
 		s.fail(w, r, err)
 		return
 	}
-	if req.Attributes == nil {
-		req.Attributes, req.AutoJoin = s.legacyRegistration(ws, req)
-	}
 	attrs, err := api.NormalizeAttributes(req.Attributes)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -50,92 +46,8 @@ func (s *Server) handleRegisterSession(w http.ResponseWriter, r *http.Request, i
 		s.fail(w, r, err)
 		return
 	}
-	var refused []api.RefusedRoom
-	if prefs.Chat {
-		refused = s.autoJoin(r.Context(), s.reader(r.Context(), id), sess, req.AutoJoin)
-	} else {
-		for _, ref := range req.AutoJoin {
-			refused = append(refused, api.RefusedRoom{RoomRef: ref, Code: "chat_off", Reason: chatOffReason})
-		}
-	}
-	stored, err := s.Store.SessionRooms(r.Context(), sess.ID)
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	rooms, err := s.withOnline(r.Context(), stored)
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	ids := make([]string, len(rooms))
-	for i, room := range rooms {
-		ids[i] = room.ID
-	}
-	warnings, err := s.recentWarnings(r.Context(), ids)
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
 	s.recordStanding(r.Context(), id, sess.ID, req.Scopes, true)
-	writeJSON(w, http.StatusOK, api.RegisterSessionResponse{Session: sess.Session, Rooms: rooms, Refused: refused,
-		RecentWarnings: warnings, Preferences: apiPreferences(prefs)})
-}
-
-// legacyRegistration maps the request of a helper before 0.5.0, which
-// sends a branch and a ticket instead of attributes, to the attributes and
-// rooms it got then: the workstation's name, the branch and the ticket
-// (from the branch by the task provider's pattern when not sent), and the
-// rooms of the repository, the ticket and general. Accepted until 0.7.0.
-func (s *Server) legacyRegistration(ws store.Workstation, req api.RegisterSessionRequest) ([]api.Attribute, []api.RoomRef) {
-	ticket := req.Ticket
-	if ticket == "" {
-		ticket = providers.TicketFromBranch(s.Tasks, req.Branch)
-	}
-	attrs := []api.Attribute{
-		{Name: "workstation", Label: "Workstation", Value: ws.Name},
-		{Name: "branch", Label: "Branch", Value: req.Branch},
-		{Name: "ticket", Label: "Ticket", Value: ticket},
-	}
-	return attrs, legacyRooms(req.Repo, ticket)
-}
-
-func legacyRooms(repo, ticket string) []api.RoomRef {
-	return []api.RoomRef{{Kind: api.RoomRepo, Key: repo}, {Kind: api.RoomTask, Key: ticket}, {Kind: api.RoomGeneral}}
-}
-
-// legacyUpdate maps a heartbeat of a helper before 0.5.0 that reports a
-// new branch or ticket: the attributes change in place, and a new ticket
-// joins its room. Accepted until 0.7.0.
-func (s *Server) legacyUpdate(sess store.Session, req *api.UpdateSessionRequest) {
-	if req.Branch == nil && req.Ticket == nil {
-		return
-	}
-	attrs := append([]api.Attribute(nil), sess.Attributes...)
-	set := func(name, label, value string) {
-		for i := range attrs {
-			if attrs[i].Name == name {
-				attrs[i].Value = value
-				return
-			}
-		}
-		attrs = append(attrs, api.Attribute{Name: name, Label: label, Value: value})
-	}
-	ticket := api.AttributeValue(attrs, "ticket")
-	if req.Branch != nil {
-		set("branch", "Branch", *req.Branch)
-		if t := providers.TicketFromBranch(s.Tasks, *req.Branch); t != "" {
-			ticket = t
-		}
-	}
-	if req.Ticket != nil {
-		ticket = *req.Ticket
-	}
-	if ticket != api.AttributeValue(attrs, "ticket") {
-		set("ticket", "Ticket", ticket)
-		req.AutoJoin = legacyRooms(sess.Repo, ticket)
-	}
-	req.Attributes = &attrs
+	writeJSON(w, http.StatusOK, api.RegisterSessionResponse{Session: sess.Session, Preferences: apiPreferences(prefs)})
 }
 
 func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request, id auth.Identity) {
@@ -155,9 +67,6 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request, id 
 			return
 		}
 	}
-	if req.Attributes == nil {
-		s.legacyUpdate(sess, &req)
-	}
 	upd := store.SessionUpdate{State: req.State, Private: req.Private}
 	if req.Repo != nil {
 		repo := strings.Trim(strings.TrimSpace(*req.Repo), "/")
@@ -175,16 +84,6 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request, id 
 	if err != nil {
 		s.fail(w, r, err)
 		return
-	}
-	if updated.EndedAt == nil && len(req.AutoJoin) > 0 {
-		off, err := s.chatOff(r.Context(), id.Person)
-		if err != nil {
-			s.fail(w, r, err)
-			return
-		}
-		if !off {
-			s.autoJoin(r.Context(), s.reader(r.Context(), id), updated, req.AutoJoin)
-		}
 	}
 	if updated.EndedAt == nil {
 		returned := sess.EndedAt != nil || readState(sess.State, sess.LastSeen) != sess.State

@@ -45,7 +45,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, id auth.Id
 	query := store.SearchQuery{
 		TSQuery: parsed.TSQuery(false), Clauses: parsed.Clauses(), Phrase: parsed.Phrase(),
 		Fragments: parsed.Fragments(), FragmentClauses: parsed.FragmentClauses(), Repo: strings.Trim(q.Get("repo"), "/"),
-		Person: q.Get("person"), Harness: q.Get("harness"), Room: q.Get("room"),
+		Person: q.Get("person"), Harness: q.Get("harness"),
 		ProseOnly: id.Service.OnlyProse(),
 	}
 	format := q.Get("format")
@@ -53,8 +53,8 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, id auth.Id
 		writeError(w, http.StatusBadRequest, "bad_request", "format must be page or empty")
 		return
 	}
-	if query.Room != "" && !validID(query.Room) {
-		writeError(w, http.StatusBadRequest, "bad_request", "room must be a room id")
+	if q.Has("room") {
+		writeError(w, http.StatusBadRequest, "bad_request", "search by room was removed: "+needsUpdate)
 		return
 	}
 	var ok bool
@@ -264,11 +264,11 @@ func candidateRepos(cands []store.SearchCandidate) []string {
 // the answers per room; the reader caches those per repository.
 func (s *Server) mayReadHit(rd *reader, c store.SearchCandidate, rooms map[string]bool) (bool, error) {
 	if c.Type == "message" {
-		if ok, cached := rooms[c.RoomID]; cached {
+		if ok, cached := rooms[c.Room.ID]; cached {
 			return ok, nil
 		}
 		ok, err := rd.room(c.Room)
-		rooms[c.RoomID] = ok
+		rooms[c.Room.ID] = ok
 		return ok, err
 	}
 	return rd.transcript(c.Owner.Person, c.Repos, c.Unscoped)

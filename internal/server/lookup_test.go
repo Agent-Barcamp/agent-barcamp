@@ -83,15 +83,7 @@ func TestGetMessage(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
 	alice := r.client(t, "dev:alice:acme-devs").enrol("laptop")
 	sess := alice.register("h1", "acme/api", "main").Session
-	var rooms []api.Room
-	alice.must(http.StatusOK, "GET", "/api/v1/rooms", nil, &rooms)
-	var repoRoom string
-	for _, room := range rooms {
-		if room.Kind == api.RoomRepo {
-			repoRoom = room.ID
-		}
-	}
-	m := alice.post(api.PostMessageRequest{SessionID: sess.ID, RoomID: repoRoom, Kind: api.KindNote, Body: "moved the queue"})
+	m := alice.post(api.PostMessageRequest{SessionID: sess.ID, Scope: new(repoScope("acme/api")), Kind: api.KindNote, Body: "moved the queue"})
 
 	var got api.Message
 	r.client(t, "dev:bob:acme-devs").must(http.StatusOK, "GET", "/api/v1/messages/"+m.ID, nil, &got)
@@ -111,4 +103,24 @@ func TestGetMessage(t *testing.T) {
 
 	alice.must(http.StatusNoContent, "DELETE", "/api/v1/messages/"+m.ID, nil, nil)
 	alice.must(http.StatusNotFound, "GET", "/api/v1/messages/"+m.ID, nil, nil)
+}
+
+// TestMessageLookup checks that a message comes with what it is about and the
+// root of its thread.
+func TestMessageLookup(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	alice := r.client(t, "dev:alice:acme-devs")
+	q := alice.fixturePost(api.PostMessageRequest{Scope: new(repoScope("acme/api")), Kind: api.KindQuestion, Body: "why?"})
+	reply := alice.fixturePost(api.PostMessageRequest{ThreadID: q.ID, Kind: api.KindAnswer, Body: "because"})
+	var got api.MessageLookup
+	alice.must(http.StatusOK, "GET", "/api/v1/messages/"+reply.ID, nil, &got)
+	if got.ID != reply.ID || got.Body != "because" || got.About == nil || got.About.Repo != "acme/api" ||
+		got.ThreadRoot == nil || got.ThreadRoot.ID != q.ID || got.ThreadRoot.Body != "why?" {
+		t.Fatalf("lookup %+v", got)
+	}
+	got = api.MessageLookup{}
+	alice.must(http.StatusOK, "GET", "/api/v1/messages/"+q.ID, nil, &got)
+	if got.ThreadRoot != nil || got.Replies != 1 {
+		t.Fatalf("lookup of a root %+v", got)
+	}
 }

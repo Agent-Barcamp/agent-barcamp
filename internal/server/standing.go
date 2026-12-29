@@ -149,9 +149,8 @@ func (s *Server) setStanding(ctx context.Context, sessionID string, req *standin
 	return errors.Join(append(linking, s.handOutWaiting(ctx, sessionID, holds), s.tellPins(rd, sess, added))...)
 }
 
-// linkTicket links the session's repository to a ticket it holds, as joining
-// the ticket's room does (ticketRoom), which helpers from 0.18.0 no longer
-// do. A linked one is left alone, but for a session that returned: that
+// linkTicket links the session's repository to a ticket it holds, as posting
+// about the ticket does (ticketRoom). A linked one is left alone, but for a session that returned: that
 // reopens a room closed for idleness.
 func (s *Server) linkTicket(ctx context.Context, rd *reader, sess store.Session, key string, returned bool) error {
 	if sess.Repo == "" {
@@ -163,7 +162,7 @@ func (s *Server) linkTicket(ctx context.Context, rd *reader, sess store.Session,
 		}
 	}
 	_, err := s.ticketRoom(ctx, rd, sess, key)
-	// what joining refuses is not linked
+	// what posting refuses is not linked
 	if errors.Is(err, errForbidden) || errors.Is(err, errUnknown) || errors.Is(err, store.ErrRoomClosed) {
 		return nil
 	}

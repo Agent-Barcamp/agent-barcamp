@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -52,11 +53,13 @@ func presences(t *testing.T, r *replica, sessionID string) []string {
 
 func TestSilentSessionsAreStopped(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
-	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
-	carol := join(t, r, "dev:carol:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
+	carol := startActor(t, r, "dev:carol:acme-devs", "acme/api")
 	file, long := pathScope("acme/api", "Makefile"), pathScope("acme/api", "long")
 	alice.declare(api.Claims, file)
+	// whose workstation hears of the stop
+	alice.bare("beside", "acme/web")
 	alice.must(http.StatusOK, "POST", "/api/v1/sessions/"+alice.id+"/responsibilities", api.DeclareRequest{
 		Kind: api.Claims, Scopes: []api.Scope{long}, Term: api.Term{DurationSeconds: 3600}}, nil)
 	before := len(presences(t, r, alice.id))
@@ -92,10 +95,12 @@ func TestSilentSessionsAreStopped(t *testing.T) {
 // registering.
 func TestSilentlyStoppedSessionComesBack(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
-	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
 	file := pathScope("acme/api", "Makefile")
 	alice.declare(api.Claims, file)
+	// whose workstation hears of the stop
+	alice.bare("beside", "acme/web")
 	before := len(presences(t, r, alice.id))
 	silence(t, r, alice.id, "64 hours")
 	maintain(t, r)
@@ -107,21 +112,17 @@ func TestSilentlyStoppedSessionComesBack(t *testing.T) {
 	want(t, "presence", presences(t, r, alice.id)[before:], "ended", "busy")
 	want(t, "the claim is back", holders(bob.lookup(file)), alice.id)
 	alice.say(api.KindNote, "awake", pathScope("acme/api", "x"))
-	var participants []api.Participant
-	bob.must(http.StatusOK, "GET", "/api/v1/rooms/"+bob.room.ID+"/participants", nil, &participants)
-	online := false
-	for _, p := range participants {
-		online = online || p.SessionID == alice.id && p.Online
-	}
-	if !online {
-		t.Fatalf("not back in its room: %+v", participants)
+	var online []api.Presence
+	bob.must(http.StatusOK, "GET", "/api/v1/presence?repo="+bob.repo, nil, &online)
+	if !slices.ContainsFunc(online, func(p api.Presence) bool { return p.Session.ID == alice.id }) {
+		t.Fatalf("not back online: %+v", online)
 	}
 }
 
 // Only the server's own stop is undone by a heartbeat.
 func TestLateHeartbeatLeavesAnEndedSessionEnded(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
 	for name, stop := range map[string]func(actor){
 		"ended by its helper": actor.end,
 		"ended by its helper after the server stopped it": func(a actor) {
@@ -132,8 +133,8 @@ func TestLateHeartbeatLeavesAnEndedSessionEnded(t *testing.T) {
 		"of a revoked workstation after the server stopped it": nil,
 	} {
 		t.Run(name, func(t *testing.T) {
-			alice := join(t, r, "dev:alice:acme-devs", "acme/"+strings.ReplaceAll(name, " ", "-"))
-			scope := pathScope(alice.room.Key, "Makefile")
+			alice := startActor(t, r, "dev:alice:acme-devs", "acme/"+strings.ReplaceAll(name, " ", "-"))
+			scope := pathScope(alice.repo, "Makefile")
 			alice.declare(api.Claims, scope)
 			if stop == nil {
 				silence(t, r, alice.id, "25 hours")
@@ -176,7 +177,7 @@ func TestHeartbeatRacingAStop(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
-			alice := join(t, r, "dev:alice:acme-devs", "acme/"+string(tc.state))
+			alice := startActor(t, r, "dev:alice:acme-devs", "acme/"+string(tc.state))
 			before := len(presences(t, r, alice.id))
 			tx, err := r.pool.Begin(ctx)
 			if err != nil {
@@ -208,8 +209,8 @@ func TestHeartbeatRacingAStop(t *testing.T) {
 
 func TestResumeRevivesASilentlyStoppedSession(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
-	bob := join(t, r, "dev:bob:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := startActor(t, r, "dev:bob:acme-devs", "acme/api")
 	file := pathScope("acme/api", "Makefile")
 	alice.declare(api.Claims, file)
 	alice.must(http.StatusOK, "PATCH", "/api/v1/sessions/"+alice.id, map[string]any{"private": true}, nil)
@@ -230,12 +231,14 @@ func TestResumeRevivesASilentlyStoppedSession(t *testing.T) {
 func TestSilentBacklog(t *testing.T) {
 	replicas := newCluster(t, 2, nil)
 	r := replicas[0]
-	alice := join(t, r, "dev:alice:acme-devs", "acme/api")
-	join(t, r, "dev:bob:acme-devs", "acme/api")
+	alice := startActor(t, r, "dev:alice:acme-devs", "acme/api")
+	startActor(t, r, "dev:bob:acme-devs", "acme/api")
 	sql(t, r, `INSERT INTO sessions (person, workstation_id, harness, harness_session_id, last_seen_at)
 		SELECT person, workstation_id, harness, 'old' || n, now() - interval '30 days'
 		FROM sessions, generate_series(1, 1234) n WHERE id = $1`, alice.id)
 	before := len(presences(t, r, alice.id))
+	// whose workstation hears of each stop, once
+	alice.bare("beside", "acme/api")
 	silence(t, r, alice.id, "25 hours")
 
 	var wg sync.WaitGroup
@@ -260,7 +263,7 @@ func TestSilentBacklog(t *testing.T) {
 		Scan(&open, &events); err != nil {
 		t.Fatal(err)
 	}
-	if open != 0 || events != 1 {
+	if open != 0 || events != 1235 {
 		t.Fatalf("%d still open, %d events", open, events)
 	}
 	want(t, "presence", presences(t, r, alice.id)[before:], "ended")

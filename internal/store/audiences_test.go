@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -73,14 +74,44 @@ func TestMigrationGivesOldThreadsTheirRoomsScope(t *testing.T) {
 			t.Errorf("message scope %q, untouched %t, want %q", got, untouched, expect)
 		}
 	}
-	// the migrated warning still counts as one for the whole room, the
-	// migrated ones show as their scope's
-	warnings, err := s.RecentWarnings(ctx, []string{rooms["repo"]}, time.Now().Add(-time.Hour), 10)
-	if err != nil || len(warnings) != 1 {
-		t.Fatalf("recent warnings %d %v", len(warnings), err)
-	}
+	// the migrated messages show as their scope's
 	history, err := s.ScopeMessages(ctx, api.Scope{Kind: api.ScopeTicket, Key: "PROJ-1"}, 0, nil, nil, 10)
 	if err != nil || len(history) != 1 {
 		t.Fatal(fmt.Sprint("ticket history ", len(history), err))
+	}
+}
+
+// TestMigrationKeepsDirectMembershipsOnly checks that a session stays in its
+// direct conversations and leaves every other room.
+func TestMigrationKeepsDirectMembershipsOnly(t *testing.T) {
+	ctx := context.Background()
+	pool, err := Connect(ctx, testdb.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	s := New(pool, nil)
+	if err := s.migrateThrough(ctx, 17); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `WITH w AS (
+			INSERT INTO workstations (person, name, credential_sha256) VALUES ('alice', 'laptop', 'x') RETURNING id),
+		s AS (INSERT INTO sessions (person, workstation_id, harness, harness_session_id)
+			SELECT 'alice', id, 'codex', 'h1' FROM w RETURNING id),
+		r AS (INSERT INTO rooms (kind, key)
+			VALUES ('repo', 'acme/api'), ('task', 'PROJ-1'), ('general', 'general'), ('direct', 'a|b') RETURNING id)
+		INSERT INTO memberships (room_id, session_id) SELECT r.id, s.id FROM r, s`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	if err := pool.QueryRow(ctx, `SELECT array_agg(r.kind) FROM memberships m JOIN rooms r ON r.id = m.room_id`).
+		Scan(&kinds); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(kinds, []string{"direct"}) {
+		t.Fatalf("memberships left: %v", kinds)
 	}
 }

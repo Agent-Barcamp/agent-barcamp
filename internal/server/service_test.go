@@ -42,17 +42,17 @@ func (c *client) registerA2A(name string) api.RegisterSessionResponse {
 	c.t.Helper()
 	var res api.RegisterSessionResponse
 	c.must(http.StatusOK, "POST", "/api/v1/sessions", api.RegisterSessionRequest{Harness: api.HarnessA2A, HarnessSessionID: name,
-		Attributes: []api.Attribute{}, AutoJoin: []api.RoomRef{{Kind: api.RoomGeneral}}}, &res)
+		Attributes: []api.Attribute{}}, &res)
 	return res
 }
 
 func TestServiceUnknown(t *testing.T) {
 	r := serviceCluster(t)
 	var e api.Error
-	if got := r.client(t, "svc.unknown.token").do("GET", "/api/v1/rooms", nil, &e); got != http.StatusUnauthorized || e.Code != "service_unknown" {
+	if got := r.client(t, "svc.unknown.token").do("GET", "/api/v1/sessions", nil, &e); got != http.StatusUnauthorized || e.Code != "service_unknown" {
 		t.Fatalf("status %d %+v, want 401 service_unknown", got, e)
 	}
-	if got := r.client(t, "not.a.service").do("GET", "/api/v1/rooms", nil, &e); got != http.StatusUnauthorized || e.Code != "unauthorized" {
+	if got := r.client(t, "not.a.service").do("GET", "/api/v1/sessions", nil, &e); got != http.StatusUnauthorized || e.Code != "unauthorized" {
 		t.Fatalf("status %d %+v, want 401 unauthorized", got, e)
 	}
 }
@@ -64,42 +64,31 @@ func TestServiceReadsOnlyConfiguredRooms(t *testing.T) {
 	if sess.Owner.Person != "team:platform" || sess.Owner.DisplayName != "helper" || sess.Harness != api.HarnessA2A {
 		t.Fatalf("session %+v", sess)
 	}
-	join := func(kind api.RoomKind, key string) int {
-		return svc.do("POST", "/api/v1/rooms/join", api.JoinRoomRequest{SessionID: sess.ID, Kind: kind, Key: key}, nil)
-	}
 	for _, c := range []struct {
-		kind api.RoomKind
-		key  string
-		want int
+		scope api.Scope
+		want  int
 	}{
-		{api.RoomRepo, "acme/api", http.StatusOK},
-		{api.RoomGeneral, "general", http.StatusOK},
-		{api.RoomTask, "PROJ-7", http.StatusOK},
-		{api.RoomRepo, "acme/web", http.StatusForbidden},
-		{api.RoomTask, "PROJ-8", http.StatusForbidden},
-		{api.RoomGeneral, "lobby", http.StatusNotFound},
+		{repoScope("acme/api"), http.StatusOK},
+		{ticketScope("PROJ-7"), http.StatusOK},
+		{repoScope("acme/web"), http.StatusForbidden},
+		{ticketScope("PROJ-8"), http.StatusForbidden},
 	} {
-		if got := join(c.kind, c.key); got != c.want {
-			t.Errorf("join %s %s: %d, want %d", c.kind, c.key, got, c.want)
+		req := api.PostMessageRequest{SessionID: sess.ID, Scope: &c.scope, Kind: api.KindNote, Body: "x"}
+		if got := svc.do("POST", "/api/v1/messages", req, nil); got != c.want {
+			t.Errorf("post about %s: %d, want %d", c.scope.Ref(""), got, c.want)
 		}
 	}
+	svc.must(http.StatusOK, "GET", "/api/v1/messages/"+generalRoomNote(t, r), nil, nil)
 
-	// a person's room the service may not read stays closed to it
-	alice := r.client(t, "dev:alice:acme-devs").enrol("laptop")
-	var webRoom string
-	for _, room := range alice.register("a1", "acme/web", "main").Rooms {
-		if room.Key == "acme/web" {
-			webRoom = room.ID
-		}
-	}
-	if got := svc.do("GET", "/api/v1/rooms/"+webRoom+"/messages", nil, nil); got != http.StatusForbidden {
-		t.Errorf("service read acme/web: %d", got)
-	}
-	var rooms []api.Room
-	svc.must(http.StatusOK, "GET", "/api/v1/rooms", nil, &rooms)
-	for _, room := range rooms {
-		if room.Key == "acme/web" {
-			t.Errorf("service lists %+v", room)
+	// a person's message the service may not read stays closed to it
+	alice := r.client(t, "dev:alice:acme-devs")
+	web := alice.fixturePost(api.PostMessageRequest{Scope: new(repoScope("acme/web")), Kind: api.KindNote, Body: "web news"})
+	svc.must(http.StatusNotFound, "GET", "/api/v1/messages/"+web.ID, nil, nil)
+	var feed api.Activity
+	svc.must(http.StatusOK, "GET", "/api/v1/me/activity?type=message", nil, &feed)
+	for _, it := range feed.Items {
+		if it.ID == web.ID {
+			t.Errorf("service lists %+v", it)
 		}
 	}
 }
@@ -107,22 +96,24 @@ func TestServiceReadsOnlyConfiguredRooms(t *testing.T) {
 func TestServiceConversation(t *testing.T) {
 	r := serviceCluster(t)
 	svc := r.client(t, "svc.helper.token")
-	bot := svc.registerA2A("bot").Session
-	var room api.Room
-	svc.must(http.StatusOK, "POST", "/api/v1/rooms/join", api.JoinRoomRequest{SessionID: bot.ID, Kind: api.RoomRepo, Key: "acme/api"}, &room)
+	// in a repository, so that people who read it may write to it
+	var registered api.RegisterSessionResponse
+	svc.must(http.StatusOK, "POST", "/api/v1/sessions", api.RegisterSessionRequest{Harness: api.HarnessA2A,
+		HarnessSessionID: "bot", Repo: "acme/api", Attributes: []api.Attribute{}}, &registered)
+	bot := registered.Session
 	events, _, _ := svc.stream("")
 
 	alice := r.client(t, "dev:alice:acme-devs").enrol("laptop")
 	asker := alice.register("a1", "acme/api", "main").Session
-	q := alice.post(api.PostMessageRequest{SessionID: asker.ID, RoomID: room.ID, Kind: api.KindQuestion,
-		Body: "who owns the api?", Mentions: []string{bot.ID}})
+	q := alice.post(api.PostMessageRequest{SessionID: asker.ID, ToSessionID: bot.ID, Kind: api.KindQuestion,
+		Body: "who owns the api?"})
 	ev := events.next(api.EventMessageCreated)
 	if ev.Event.Message.ID != q.ID || len(ev.Event.Deliveries) != 1 ||
-		ev.Event.Deliveries[0] != (api.Delivery{SessionID: bot.ID, Urgency: api.UrgencyWake, Reason: api.ReasonMention}) {
+		ev.Event.Deliveries[0] != (api.Delivery{SessionID: bot.ID, Urgency: api.UrgencyWake, Reason: api.ReasonQuestion}) {
 		t.Fatalf("event %+v", ev.Event)
 	}
 	svc.must(http.StatusNoContent, "POST", "/api/v1/deliveries", api.AckDeliveryRequest{MessageID: q.ID, SessionID: bot.ID}, nil)
-	a := svc.post(api.PostMessageRequest{SessionID: bot.ID, RoomID: room.ID, Kind: api.KindAnswer,
+	a := svc.post(api.PostMessageRequest{SessionID: bot.ID, Kind: api.KindAnswer,
 		Body: "team platform", ThreadID: q.ID, Mentions: []string{asker.ID}})
 	if a.Author.Person != "team:platform" || a.Author.SessionID != bot.ID {
 		t.Fatalf("answer author %+v", a.Author)

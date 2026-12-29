@@ -79,9 +79,6 @@ type SearchQuery struct {
 	// by their context, tool calls or tool output. Turns not chunked yet,
 	// whose text mixes these, do not match.
 	ProseOnly bool
-	// Room keeps the messages of a room and the turns and summaries of
-	// the sessions that joined it.
-	Room string
 }
 
 // SearchCandidate is one match before the permission check and without a
@@ -133,9 +130,6 @@ func sessionFilters(p, t string, q SearchQuery) string {
 	if q.Harness != "" {
 		f += " AND s.harness = @harness"
 	}
-	if q.Room != "" {
-		f += " AND EXISTS (SELECT 1 FROM memberships mb WHERE mb.room_id = @room::uuid AND mb.session_id = s.id)"
-	}
 	if len(q.SkipRepos) > 0 {
 		f += " AND NOT (" + t + ".repos && @skip AND " + p + ".person <> ALL(@own))"
 	}
@@ -157,9 +151,6 @@ func messageFilters(q SearchQuery) string {
 	}
 	if q.Harness != "" {
 		f += " AND s.harness = @harness"
-	}
-	if q.Room != "" {
-		f += " AND m.room_id = @room::uuid"
 	}
 	if len(q.SkipRepos) > 0 {
 		f += " AND NOT (r.kind = 'repo' AND r.key = ANY(@skip))"
@@ -337,7 +328,7 @@ func (s *Store) SearchCandidates(ctx context.Context, q SearchQuery, limit int) 
 	copy(frag, q.FragmentClauses)
 	args := pgx.NamedArgs{"tsquery": q.TSQuery, "clauses": nonNil(q.Clauses), "frag": frag, "phrase": q.Phrase, "repo": q.Repo, "attributes": attributeFilters(q.Attributes), "person": q.Person,
 		"harness": q.Harness, "skip": nonNil(q.SkipRepos), "own": nonNil(q.Own), "cap": searchCap, "limit": limit,
-		"after_score": nil, "after_at": nil, "after_key": "", "room": nullable(q.Room)}
+		"after_score": nil, "after_at": nil, "after_key": ""}
 	if q.Since != nil {
 		args["since"] = *q.Since
 	}
@@ -368,13 +359,13 @@ func (s *Store) SearchCandidates(ctx context.Context, q SearchQuery, limit int) 
 			kind string
 			tier int
 		)
-		err := r.Scan(&c.Type, &c.Key, &c.ID, &c.SessionID, &c.RoomID, &kind, &c.Room.Key, &c.Room.DirectPerson,
+		err := r.Scan(&c.Type, &c.Key, &c.ID, &c.SessionID, &c.Room.ID, &kind, &c.Room.Key, &c.Room.DirectPerson,
 			&c.Repo, &c.Repos, &c.Unscoped, &c.Harness, &c.Owner.Person, &c.Owner.DisplayName, &c.TurnSeq, &c.At, &c.Rank, &tier)
 		c.Match = []api.Match{api.MatchSome, api.MatchAll, api.MatchPhrase}[min(max(tier, 0), 2)]
 		if len(c.Repos) == 0 {
 			c.Repos = nil
 		}
-		c.Room.ID, c.Room.Kind = c.RoomID, api.RoomKind(kind)
+		c.Room.Kind = api.RoomKind(kind)
 		c.Owner.SessionID = c.SessionID
 		if c.Type == "turn" && c.Key != c.ID {
 			c.Chunk = c.Key

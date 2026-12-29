@@ -16,7 +16,7 @@ import (
 func TestMessageLinksToItsTurn(t *testing.T) {
 	a := newApp(t, options{})
 	const alice = "dev:alice:acme-devs"
-	sess, room := a.repoRoom(alice, "a1", "acme/api")
+	sess, here := a.inRepo(alice, "a1", "acme/api")
 	now := time.Now().UTC()
 	req := api.UploadTurnRequest{Entries: []api.TranscriptEntry{
 		{Key: "a", At: now.Add(-time.Minute), Role: "user", Content: "move the queue"},
@@ -26,7 +26,7 @@ func TestMessageLinksToItsTurn(t *testing.T) {
 		t.Fatalf("upload: %d", s)
 	}
 	var m api.Message
-	if s := a.apiAs(alice, "POST", "/api/v1/messages", api.PostMessageRequest{SessionID: sess.ID, RoomID: room.ID, Kind: api.KindNote, Body: "the queue moved"}, &m); s != http.StatusOK {
+	if s := a.apiAs(alice, "POST", "/api/v1/messages", api.PostMessageRequest{SessionID: sess.ID, Scope: &here, Kind: api.KindNote, Body: "the queue moved"}, &m); s != http.StatusOK {
 		t.Fatalf("post: %d", s)
 	}
 	bob := a.login("bob", "acme-devs")

@@ -122,13 +122,7 @@ func TestDeleteTurnsAndEvents(t *testing.T) {
 	w := mustWorkstation(t, s, "alice", "a")
 	other := mustWorkstation(t, s, "bob", "b")
 	sess := mustSession(t, s, w, "h", "acme/api")
-	room, _ := s.EnsureRoom(ctx, api.RoomRepo, "acme/api", "")
-	bobSess := mustSession(t, s, other, "hb", "acme/api")
-	for _, x := range []Session{sess, bobSess} {
-		if err := s.Join(ctx, room, x, 10); err != nil {
-			t.Fatal(err)
-		}
-	}
+	converse(t, s, sess, mustSession(t, s, other, "hb", "acme/api"))
 	// Turns 2 and 3 go to object storage.
 	bodies := &memBodies{threshold: 170, objects: map[string][]byte{}}
 	for seq := int64(1); seq <= 3; seq++ {
@@ -160,7 +154,7 @@ func TestDeleteTurnsAndEvents(t *testing.T) {
 	if got := eventTypes(t, s, w); !slices.Equal(got, []string{"turn.deleted:2", "turn.deleted:0"}) {
 		t.Fatalf("owner events %v", got)
 	}
-	// Turn events concern the owner only, not workstations sharing a room.
+	// Turn events concern the owner only, not those it talks with.
 	if got := eventTypes(t, s, other); len(got) != 0 {
 		t.Fatalf("other workstation got %v", got)
 	}

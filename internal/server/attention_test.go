@@ -12,28 +12,16 @@ import (
 	"github.com/Agent-Barcamp/agent-barcamp/internal/scan"
 )
 
-// registerWorkingOn registers a session that works on something, in a
-// repository's room.
+// registerWorkingOn registers a session that works on something in a
+// repository.
 func (c *client) registerWorkingOn(harnessID, repo, workingOn string) api.RegisterSessionResponse {
 	c.t.Helper()
 	var res api.RegisterSessionResponse
 	c.must(http.StatusOK, "POST", "/api/v1/sessions", api.RegisterSessionRequest{
 		Harness: api.HarnessClaudeCode, HarnessSessionID: harnessID, Repo: repo,
 		Attributes: []api.Attribute{{Name: "branch", Value: "feat/" + harnessID}, {Name: "working_on", Value: workingOn}},
-		AutoJoin:   []api.RoomRef{{Kind: api.RoomRepo, Key: repo}},
 	}, &res)
 	return res
-}
-
-func roomOf(t *testing.T, res api.RegisterSessionResponse, kind api.RoomKind) api.Room {
-	t.Helper()
-	for _, r := range res.Rooms {
-		if r.Kind == kind {
-			return r
-		}
-	}
-	t.Fatalf("no %s room in %+v", kind, res.Rooms)
-	return api.Room{}
 }
 
 func inboxIDs(in api.Inbox) []string {
@@ -52,8 +40,6 @@ func TestInbox(t *testing.T) {
 	aRes := alice.registerWorkingOn("a1", "acme/api", "Rate limiter")
 	bRes := bob.registerWorkingOn("b1", "acme/api", "Metrics for rejected requests")
 	cRes := carol.registerWorkingOn("c1", "secret/vault", "Vault rotation")
-	room := roomOf(t, aRes, api.RoomRepo)
-	vault := roomOf(t, cRes, api.RoomRepo)
 	a, b := aRes.Session.ID, bRes.Session.ID
 
 	ask := func(c *client, req api.PostMessageRequest) api.Message {
@@ -64,14 +50,17 @@ func TestInbox(t *testing.T) {
 		return c.post(req)
 	}
 	direct := ask(bob, api.PostMessageRequest{SessionID: b, ToSessionID: a, Body: "Is the limiter per key?"})
-	mentionSession := ask(bob, api.PostMessageRequest{SessionID: b, RoomID: room.ID, Body: "Who owns refill?", Mentions: []string{a}})
-	mentionPerson := ask(bob, api.PostMessageRequest{SessionID: b, RoomID: room.ID, Body: "Alice, rate or burst?", Mentions: []string{a}})
-	ask(bob, api.PostMessageRequest{SessionID: b, RoomID: room.ID, Body: "Anyone on metrics?"})                                            // asks nobody
-	ask(bob, api.PostMessageRequest{SessionID: b, RoomID: room.ID, Kind: api.KindNote, Body: "fyi", Mentions: []string{a}})                // not a question
-	ask(alice, api.PostMessageRequest{SessionID: a, RoomID: room.ID, Body: "Bob, why?", Mentions: []string{b}})                            // asks bob
-	ask(carol, api.PostMessageRequest{SessionID: cRes.Session.ID, RoomID: vault.ID, Body: "Alice, the vault key?", Mentions: []string{a}}) // alice may not read the room
+	mentionSession := ask(bob, api.PostMessageRequest{SessionID: b, Scope: new(repoScope("acme/api")), Body: "Who owns refill?", Mentions: []string{a}})
+	mentionPerson := ask(bob, api.PostMessageRequest{SessionID: b, Scope: new(repoScope("acme/api")), Body: "Alice, rate or burst?", Mentions: []string{a}})
+	ask(bob, api.PostMessageRequest{SessionID: b, Scope: new(repoScope("acme/api")), Body: "Anyone on metrics?"})                             // asks nobody
+	ask(bob, api.PostMessageRequest{SessionID: b, Scope: new(repoScope("acme/api")), Kind: api.KindNote, Body: "fyi", Mentions: []string{a}}) // not a question
+	ask(alice, api.PostMessageRequest{SessionID: a, Scope: new(repoScope("acme/api")), Body: "Bob, why?", Mentions: []string{b}})             // asks bob
+	// a session nobody else may tell of cannot mention alice
+	carol.must(http.StatusNotFound, "POST", "/api/v1/messages", api.PostMessageRequest{SessionID: cRes.Session.ID, Scope: new(repoScope("secret/vault")),
+		Kind: api.KindQuestion, Body: "Alice, the vault key?", Mentions: []string{a}}, nil)
+	vaultNote := carol.post(api.PostMessageRequest{SessionID: cRes.Session.ID, Scope: new(repoScope("secret/vault")), Kind: api.KindNote, Body: "vault"})
 	// a question inside a thread is answered in that thread
-	inThread := ask(bob, api.PostMessageRequest{SessionID: b, RoomID: room.ID, ThreadID: mentionPerson.ID, Body: "And the window?",
+	inThread := ask(bob, api.PostMessageRequest{SessionID: b, ThreadID: mentionPerson.ID, Body: "And the window?",
 		Mentions: []string{a}})
 
 	var in api.Inbox
@@ -82,11 +71,11 @@ func TestInbox(t *testing.T) {
 	}
 	first := in.Items[3]
 	if first.Type != api.InboxQuestion || first.Body != "Is the limiter per key?" || first.ToSessionID != a ||
-		first.ThreadID != direct.ID || first.Room == nil || first.Room.Kind != api.RoomDirect ||
+		first.ThreadID != direct.ID || !first.Direct || first.About != nil ||
 		first.Author.Person != "bob" || first.Author.SessionID != b || first.Author.SessionName != "Metrics for rejected requests" {
 		t.Fatalf("direct question item %+v", first)
 	}
-	if it := in.Items[0]; it.ThreadID != mentionPerson.ID || it.Room.ID != room.ID || it.Room.Key != "acme/api" {
+	if it := in.Items[0]; it.ThreadID != mentionPerson.ID || it.About == nil || it.About.Repo != "acme/api" {
 		t.Fatalf("question in a thread %+v", it)
 	}
 	var bobs api.Inbox
@@ -97,10 +86,10 @@ func TestInbox(t *testing.T) {
 
 	// A note in the thread keeps a question; an answer by alice or one of
 	// her sessions removes it, and so do dismissing and deleting.
-	alice.fixturePost(api.PostMessageRequest{RoomID: room.ID, ThreadID: mentionSession.ID, Kind: api.KindNote, Body: "looking"})
-	bob.post(api.PostMessageRequest{SessionID: b, RoomID: room.ID, ThreadID: inThread.ID, Kind: api.KindAnswer, Body: "not alice"})
+	alice.fixturePost(api.PostMessageRequest{ThreadID: mentionSession.ID, Kind: api.KindNote, Body: "looking"})
+	bob.post(api.PostMessageRequest{SessionID: b, ThreadID: inThread.ID, Kind: api.KindAnswer, Body: "not alice"})
 	alice.post(api.PostMessageRequest{SessionID: a, ToSessionID: b, ThreadID: direct.ID, Kind: api.KindAnswer, Body: "per key"})
-	alice.fixturePost(api.PostMessageRequest{RoomID: room.ID, ThreadID: mentionPerson.ID, Kind: api.KindAnswer, Body: "rate"})
+	alice.fixturePost(api.PostMessageRequest{ThreadID: mentionPerson.ID, Kind: api.KindAnswer, Body: "rate"})
 	alice.must(http.StatusOK, "GET", "/api/v1/me/inbox", nil, &in)
 	// alice's answer in the thread came after both of its questions
 	if got := inboxIDs(in); !slices.Equal(got, []string{mentionSession.ID}) {
@@ -120,9 +109,7 @@ func TestInbox(t *testing.T) {
 	}
 	// Dismissing is for questions alice may read.
 	alice.must(http.StatusNotFound, "POST", "/api/v1/me/inbox/00000000-0000-0000-0000-000000000000/dismiss", nil, nil)
-	var vaultMsgs []api.Message
-	carol.must(http.StatusOK, "GET", "/api/v1/rooms/"+vault.ID+"/messages", nil, &vaultMsgs)
-	alice.must(http.StatusNotFound, "POST", "/api/v1/me/inbox/"+vaultMsgs[0].ID+"/dismiss", nil, nil)
+	alice.must(http.StatusNotFound, "POST", "/api/v1/me/inbox/"+vaultNote.ID+"/dismiss", nil, nil)
 	alice.must(http.StatusBadRequest, "POST", "/api/v1/me/inbox/"+api.HeldTurnID(a, 1)+"/dismiss", nil, nil)
 	// Bob's dismissal does not touch alice's inbox.
 	again := ask(bob, api.PostMessageRequest{SessionID: b, ToSessionID: a, Body: "Still per key?"})
@@ -176,7 +163,7 @@ func TestInboxHeldTurnsAndEvents(t *testing.T) {
 	}
 	held := in.Items[0]
 	if held.Type != api.InboxHeldTurn || held.ID != api.HeldTurnID(a, 1) || held.SessionID != a || held.TurnSeq != 1 ||
-		!slices.Equal(held.Rules, []string{"Fake"}) || held.Author.SessionName != "Rate limiter" || held.Room != nil {
+		!slices.Equal(held.Rules, []string{"Fake"}) || held.Author.SessionName != "Rate limiter" || held.About != nil {
 		t.Fatalf("held turn %+v", held)
 	}
 	// Bob reads the session but never sees alice's held turn.
@@ -216,90 +203,23 @@ func TestInboxHeldTurnsAndEvents(t *testing.T) {
 	}
 }
 
-func TestReadMarkersAndRoomList(t *testing.T) {
-	r := newCluster(t, 1, nil)[0]
-	alice := r.client(t, "dev:alice:acme-devs")
-	bob := r.client(t, "dev:bob:acme-devs")
-	api1 := roomOf(t, alice.registerWorkingOn("a1", "acme/api", "x"), api.RoomRepo)
-	web := roomOf(t, alice.registerWorkingOn("a2", "acme/web", "y"), api.RoomRepo)
-	quiet := roomOf(t, alice.registerWorkingOn("a3", "acme/quiet", "z"), api.RoomRepo)
-	bob.registerWorkingOn("b1", "acme/api", "w")
-
-	note := func(c *client, room string, body string) api.Message {
-		return c.fixturePost(api.PostMessageRequest{RoomID: room, Kind: api.KindNote, Body: body})
-	}
-	note(bob, api1.ID, "one")
-	m2 := note(bob, api1.ID, "two")
-	note(alice, api1.ID, "mine") // not unread for alice
-	note(bob, web.ID, "web")     // the newest room
-
-	var rooms []api.Room
-	alice.must(http.StatusOK, "GET", "/api/v1/rooms", nil, &rooms)
-	byKey := map[string]api.Room{}
-	var order []string
-	for _, rm := range rooms {
-		byKey[rm.Key] = rm
-		order = append(order, rm.Key)
-	}
-	if !slices.Equal(order, []string{"acme/web", "acme/api", "acme/quiet"}) {
-		t.Fatalf("order %v", order)
-	}
-	if byKey["acme/api"].Unread != 2 || byKey["acme/web"].Unread != 1 || byKey["acme/quiet"].Unread != 0 {
-		t.Fatalf("unread %+v", rooms)
-	}
-	if byKey["acme/web"].LastMessageAt == nil || byKey["acme/quiet"].LastMessageAt != nil || byKey["acme/api"].Online != 2 {
-		t.Fatalf("last message and online %+v", rooms)
-	}
-
-	alice.must(http.StatusNoContent, "POST", "/api/v1/rooms/"+api1.ID+"/read", api.ReadRequest{Seq: m2.Seq}, nil)
-	// an older marker never moves it back
-	alice.must(http.StatusNoContent, "POST", "/api/v1/rooms/"+api1.ID+"/read", api.ReadRequest{Seq: 1}, nil)
-	alice.must(http.StatusOK, "GET", "/api/v1/rooms", nil, fresh(&rooms))
-	for _, rm := range rooms {
-		if rm.Key == "acme/api" && rm.Unread != 0 {
-			t.Fatalf("after reading %+v", rm)
-		}
-	}
-	// Bob's marker is his own.
-	bob.must(http.StatusOK, "GET", "/api/v1/rooms", nil, fresh(&rooms))
-	for _, rm := range rooms {
-		if rm.Key == "acme/api" && rm.Unread != 1 {
-			t.Fatalf("bob's unread %+v", rm)
-		}
-	}
-	// Deleted messages are not unread.
-	n := note(bob, quiet.ID, "gone")
-	bob.must(http.StatusNoContent, "DELETE", "/api/v1/messages/"+n.ID, nil, nil)
-	alice.must(http.StatusOK, "GET", "/api/v1/rooms", nil, fresh(&rooms))
-	for _, rm := range rooms {
-		if rm.Key == "acme/quiet" && (rm.Unread != 0 || rm.LastMessageAt != nil) {
-			t.Fatalf("deleted message counted %+v", rm)
-		}
-	}
-
-	r.client(t, "dev:eve").must(http.StatusForbidden, "POST", "/api/v1/rooms/"+api1.ID+"/read", api.ReadRequest{Seq: 1}, nil)
-	alice.must(http.StatusBadRequest, "POST", "/api/v1/rooms/"+api1.ID+"/read", api.ReadRequest{Seq: -1}, nil)
-}
-
 func TestActivity(t *testing.T) {
 	r := newCluster(t, 1, nil)[0]
 	alice := r.client(t, "dev:alice:acme-devs")
 	bob := r.client(t, "dev:bob:acme-devs")
 	carol := r.client(t, "dev:carol")
 	bRes := bob.registerWorkingOn("b1", "acme/api", "Metrics for rejected requests")
-	room := roomOf(t, bRes, api.RoomRepo)
 	cRes := carol.registerWorkingOn("c1", "secret/vault", "Vault rotation")
-	vault := roomOf(t, cRes, api.RoomRepo)
 	private := bob.registerWorkingOn("b2", "acme/api", "Private work")
 	yes := true
 	bob.must(http.StatusOK, "PATCH", "/api/v1/sessions/"+private.Session.ID, api.UpdateSessionRequest{Private: &yes}, nil)
 
-	q := bob.post(api.PostMessageRequest{SessionID: bRes.Session.ID, RoomID: room.ID, Kind: api.KindQuestion,
+	q := bob.post(api.PostMessageRequest{SessionID: bRes.Session.ID, Scope: new(repoScope("acme/api")), Kind: api.KindQuestion,
 		Body: "Is anyone changing the **rate limiter**?\nSecond line"})
-	bob.post(api.PostMessageRequest{SessionID: bRes.Session.ID, RoomID: room.ID, ThreadID: q.ID, Kind: api.KindAnswer, Body: "no"})
-	gone := bob.fixturePost(api.PostMessageRequest{RoomID: room.ID, Kind: api.KindNote, Body: "deleted soon"})
+	bob.post(api.PostMessageRequest{SessionID: bRes.Session.ID, ThreadID: q.ID, Kind: api.KindAnswer, Body: "no"})
+	gone := bob.fixturePost(api.PostMessageRequest{Scope: new(repoScope("acme/api")), Kind: api.KindNote, Body: "deleted soon"})
 	bob.must(http.StatusNoContent, "DELETE", "/api/v1/messages/"+gone.ID, nil, nil)
-	carol.fixturePost(api.PostMessageRequest{RoomID: vault.ID, Kind: api.KindNote, Body: "vault secret"})
+	carol.fixturePost(api.PostMessageRequest{Scope: new(repoScope("secret/vault")), Kind: api.KindNote, Body: "vault secret"})
 	// a direct room between dave and bob's session is not alice's
 	r.client(t, "dev:dave:acme-devs").fixturePost(api.PostMessageRequest{ToSessionID: bRes.Session.ID, Kind: api.KindNote, Body: "direct to carol"})
 	bob.must(http.StatusOK, "POST", "/api/v1/sessions/"+bRes.Session.ID+"/end", nil, nil)
@@ -325,8 +245,8 @@ func TestActivity(t *testing.T) {
 		t.Fatalf("activity\n%v\nwant\n%v", got, want)
 	}
 	question := act.Items[2]
-	if question.Replies != 1 || question.Kind != api.KindQuestion || question.ID != q.ID || question.Room == nil ||
-		question.Room.Key != "acme/api" || question.Author.SessionName != "Metrics for rejected requests" {
+	if question.Replies != 1 || question.Kind != api.KindQuestion || question.ID != q.ID || question.About == nil ||
+		question.About.Repo != "acme/api" || question.Author.SessionName != "Metrics for rejected requests" {
 		t.Fatalf("question item %+v", question)
 	}
 	if reply := act.Items[1]; reply.ThreadID != q.ID {
@@ -362,7 +282,6 @@ func TestSessionNameEverywhere(t *testing.T) {
 	alice.must(http.StatusOK, "POST", "/api/v1/sessions", api.RegisterSessionRequest{
 		Harness: api.HarnessClaudeCode, HarnessSessionID: "a3", Repo: "acme/api",
 		Attributes: []api.Attribute{{Name: "working_on", Value: "Secret plan", Visibility: api.VisibleToOwner}},
-		AutoJoin:   []api.RoomRef{{Kind: api.RoomRepo, Key: "acme/api"}},
 	}, &hidden)
 	var sess api.Session
 	bob.must(http.StatusOK, "GET", "/api/v1/sessions/"+hidden.Session.ID, nil, &sess)
@@ -374,17 +293,14 @@ func TestSessionNameEverywhere(t *testing.T) {
 		t.Fatalf("alice's own name: %+v", sess)
 	}
 
-	room := roomOf(t, res, api.RoomRepo)
-	msg := alice.post(api.PostMessageRequest{SessionID: res.Session.ID, RoomID: room.ID, Kind: api.KindNote, Body: "budget for retries"})
+	msg := alice.post(api.PostMessageRequest{SessionID: res.Session.ID, Scope: new(repoScope("acme/api")), Kind: api.KindNote, Body: "budget for retries"})
 	if msg.Author.SessionName != "Rate limiter" {
 		t.Fatalf("posted %+v", msg.Author)
 	}
-	hiddenMsg := alice.post(api.PostMessageRequest{SessionID: hidden.Session.ID, RoomID: room.ID, Kind: api.KindNote, Body: "hidden"})
-	var msgs []api.Message
-	bob.must(http.StatusOK, "GET", "/api/v1/rooms/"+room.ID+"/messages", nil, &msgs)
-	for _, m := range msgs {
-		if m.ID == msg.ID && m.Author.SessionName != "Rate limiter" || m.ID == hiddenMsg.ID && m.Author.SessionName != hidden.Session.ID[:8] {
-			t.Fatalf("history author %+v", m.Author)
+	hiddenMsg := alice.post(api.PostMessageRequest{SessionID: hidden.Session.ID, Scope: new(repoScope("acme/api")), Kind: api.KindNote, Body: "hidden"})
+	for _, m := range bob.thread(hiddenMsg.ID, "").Messages {
+		if m.Author.SessionName != hidden.Session.ID[:8] {
+			t.Fatalf("thread author %+v", m.Author)
 		}
 	}
 	var one api.Message
@@ -393,7 +309,7 @@ func TestSessionNameEverywhere(t *testing.T) {
 		t.Fatalf("message %+v", one.Author)
 	}
 	var presence []api.Presence
-	bob.must(http.StatusOK, "GET", "/api/v1/rooms/"+room.ID+"/presence", nil, &presence)
+	bob.must(http.StatusOK, "GET", "/api/v1/presence?repo=acme/api", nil, &presence)
 	names := map[string]string{}
 	for _, p := range presence {
 		names[p.Session.ID] = p.Session.SessionName
@@ -413,22 +329,12 @@ func TestSessionNameEverywhere(t *testing.T) {
 	if len(hits) != 1 || hits[0].Owner.SessionName != "Rate limiter" {
 		t.Fatalf("search hits %+v", hits)
 	}
-	// The room filter of search keeps a room's messages.
-	other := roomOf(t, alice.registerWorkingOn("a4", "acme/web", "Web"), api.RoomRepo)
-	alice.fixturePost(api.PostMessageRequest{RoomID: other.ID, Kind: api.KindNote, Body: "retries on the web"})
-	bob.must(http.StatusOK, "GET", "/api/v1/search?q=retries&room="+room.ID, nil, fresh(&hits))
-	if len(hits) != 1 || hits[0].RoomID != room.ID {
-		t.Fatalf("search in a room %+v", hits)
-	}
-	bob.must(http.StatusBadRequest, "GET", "/api/v1/search?q=retries&room=nope", nil, nil)
 
-	// The thread root counts its replies in the room history.
-	alice.fixturePost(api.PostMessageRequest{RoomID: room.ID, ThreadID: msg.ID, Kind: api.KindNote, Body: "reply"})
-	bob.must(http.StatusOK, "GET", "/api/v1/rooms/"+room.ID+"/messages", nil, fresh(&msgs))
-	for _, m := range msgs {
-		if m.ID == msg.ID && m.Replies != 1 {
-			t.Fatalf("replies %+v", m)
-		}
+	// The thread root counts its replies.
+	alice.fixturePost(api.PostMessageRequest{ThreadID: msg.ID, Kind: api.KindNote, Body: "reply"})
+	bob.must(http.StatusOK, "GET", "/api/v1/messages/"+msg.ID, nil, &one)
+	if one.Replies != 1 {
+		t.Fatalf("replies %+v", one)
 	}
 }
 
@@ -442,8 +348,7 @@ func TestSessionExchanges(t *testing.T) {
 	if me.SessionHandle == "" || me.SessionHandle != first.Session.SessionHandle || me.SessionHandle == peer.SessionHandle || me.SessionName != "changed" {
 		t.Fatal(me, peer)
 	}
-	room := first.Rooms[0]
-	b.post(api.PostMessageRequest{SessionID: peer.ID, RoomID: room.ID, Kind: api.KindNote, Body: "history only"})
+	b.post(api.PostMessageRequest{SessionID: peer.ID, Scope: new(repoScope("acme/api")), Kind: api.KindNote, Body: "history only"})
 	q := a.post(api.PostMessageRequest{SessionID: me.ID, ToSessionID: peer.ID, Kind: api.KindQuestion, Body: "ready?"})
 	path := "/api/v1/sessions/" + me.ID + "/exchanges"
 	b.must(403, "GET", path, nil, nil)

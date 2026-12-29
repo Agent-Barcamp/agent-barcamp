@@ -2,12 +2,14 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"time"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/auth"
 	"github.com/Agent-Barcamp/agent-barcamp/internal/store"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/transcript"
 )
 
 // handleThread answers a page of the thread of a message, its first message
@@ -61,6 +63,37 @@ func (s *Server) handleThread(w http.ResponseWriter, r *http.Request, id auth.Id
 		}
 	}
 	writeJSON(w, http.StatusOK, page)
+}
+
+// historyPage keeps the newest messages whose JSON fits into limit bytes.
+// The newest message always stays, its body cut to fit when it alone is
+// too long.
+func historyPage(msgs []api.Message, limit int) api.MessagePage {
+	page := api.MessagePage{Messages: []api.Message{}}
+	size := 0
+	for i, m := range msgs {
+		n := jsonSize(m)
+		if size+n > limit {
+			if i == 0 {
+				over := n - limit
+				m.Body, _ = transcript.Cut(m.Body, max(len(m.Body)-over-32, 0)) // 32: room for "truncated":true
+				m.Truncated = true
+				page.Messages = append(page.Messages, m)
+			}
+			page.Truncated = true
+			page.NextBefore = page.Messages[len(page.Messages)-1].Seq
+			return page
+		}
+		size += n
+		page.Messages = append(page.Messages, m)
+	}
+	return page
+}
+
+// jsonSize is the length of v in JSON.
+func jsonSize(v any) int {
+	data, _ := json.Marshal(v)
+	return len(data)
 }
 
 // handleScopePresence lists the online sessions of a repository or a ticket:
