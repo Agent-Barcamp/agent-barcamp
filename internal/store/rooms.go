@@ -116,6 +116,14 @@ func (s *Store) DirectParticipants(ctx context.Context, roomID string) ([]string
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
+const linkRepoSQL = `INSERT INTO room_repos (room_id, repo) VALUES ($1, $2) ON CONFLICT DO NOTHING`
+
+// LinkRepo links a repository to a task room: its readers read the room.
+func (s *Store) LinkRepo(ctx context.Context, roomID, repo string) error {
+	_, err := s.pool.Exec(ctx, linkRepoSQL, roomID, repo)
+	return err
+}
+
 // Join makes a session a member of a repo, task or general room. Joining a
 // repo or task room past limit such rooms returns ErrRoomLimit. Joining a
 // task room links the session's repository to it.
@@ -125,8 +133,7 @@ func (s *Store) Join(ctx context.Context, room Room, sess Session, limit int) er
 			return err
 		}
 		if room.Kind == api.RoomTask && sess.Repo != "" {
-			if _, err := tx.Exec(ctx, `INSERT INTO room_repos (room_id, repo) VALUES ($1, $2)
-				ON CONFLICT DO NOTHING`, room.ID, sess.Repo); err != nil {
+			if _, err := tx.Exec(ctx, linkRepoSQL, room.ID, sess.Repo); err != nil {
 				return err
 			}
 		}
@@ -195,8 +202,5 @@ func roomMembers(ctx context.Context, q querier, roomID string, since time.Time)
 		JOIN memberships m ON m.session_id = s.id
 		WHERE m.room_id = $1 AND s.ended_at IS NULL AND s.last_seen_at >= $2
 		ORDER BY s.started_at`, roomID, since)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Session, error) { return scanSession(r) })
+	return collectSessions(rows, err)
 }

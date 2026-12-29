@@ -613,9 +613,26 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, c caller) {
 			writeError(w, 400, "bad_request", "body required")
 			return
 		}
-		if (req.RoomID == "") == (req.ToSessionID == "") {
-			writeError(w, 400, "bad_request", "exactly one of room_id and to_session_id")
+		if req.RoomID != "" && req.ToSessionID != "" ||
+			req.RoomID == "" && (req.Scope != nil) == (req.ToSessionID != "" || req.ThreadID != "") {
+			writeError(w, 400, "bad_request", "set exactly one of scope, to_session_id and thread_id, or thread_id with to_session_id")
 			return
+		}
+		if req.Scope != nil && (req.Kind == api.KindAnswer || req.ToSessionID != "") {
+			writeError(w, 400, "bad_request", "scope is for a question, warning or note")
+			return
+		}
+		if req.Scope != nil && strings.HasPrefix(req.Scope.Repo+req.Scope.Key, "forbidden") {
+			writeError(w, 403, "forbidden", "no read access")
+			return
+		}
+		if req.RoomID == "" && req.ToSessionID == "" {
+			for _, mention := range req.Mentions {
+				if _, ok := s.sessions[mention]; !ok {
+					writeError(w, 404, "not_found", "no session "+mention)
+					return
+				}
+			}
 		}
 		if key := r.Header.Get("Idempotency-Key"); key != "" {
 			if m, ok := s.idempotency[key]; ok {
@@ -806,7 +823,28 @@ func (s *Server) joinAllLocked(sessionID string, refs []api.RoomRef) []api.Room 
 	return rooms
 }
 
+// audienceLocked is the room of a post about a scope: the ticket's, or the
+// repository's, which for an alert or incident is the author's.
+func (s *Server) audienceLocked(author string, sc api.Scope) string {
+	switch {
+	case sc.Kind == api.ScopeTicket:
+		return s.ensureRoomLocked(api.RoomTask, sc.Key)
+	case sc.Kind.InRepo():
+		return s.ensureRoomLocked(api.RoomRepo, sc.Repo)
+	}
+	if sess, ok := s.sessions[author]; ok {
+		return s.ensureRoomLocked(api.RoomRepo, sess.Repo)
+	}
+	return ""
+}
+
 func (s *Server) joinLocked(sessionID string, kind api.RoomKind, key string) string {
+	id := s.ensureRoomLocked(kind, key)
+	s.members[id][sessionID] = true
+	return id
+}
+
+func (s *Server) ensureRoomLocked(kind api.RoomKind, key string) string {
 	id, ok := s.roomKeys[string(kind)+"/"+key]
 	if !ok {
 		id = s.id("room")
@@ -814,7 +852,6 @@ func (s *Server) joinLocked(sessionID string, kind api.RoomKind, key string) str
 		s.roomKeys[string(kind)+"/"+key] = id
 		s.members[id] = map[string]bool{}
 	}
-	s.members[id][sessionID] = true
 	return id
 }
 
@@ -836,8 +873,13 @@ func (s *Server) postLocked(author api.Principal, req api.PostMessageRequest) (a
 		if author.SessionID != "" {
 			s.members[roomID][author.SessionID] = true
 		}
-	} else if _, ok := s.rooms[roomID]; !ok {
-		return api.Message{}, fmt.Errorf("no such room %s", roomID)
+	} else if parent, ok := s.messages[req.ThreadID]; roomID == "" && ok {
+		roomID = parent.RoomID
+	} else if roomID == "" && req.Scope != nil {
+		roomID = s.audienceLocked(author.SessionID, *req.Scope)
+	}
+	if _, ok := s.rooms[roomID]; !ok {
+		return api.Message{}, fmt.Errorf("no such message %s", req.ThreadID)
 	}
 	// threads do not nest: a reply to a reply joins the root's thread, and
 	// an answer there wakes the session that asked the root question

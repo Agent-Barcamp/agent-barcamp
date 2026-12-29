@@ -6,9 +6,13 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Agent-Barcamp/agent-barcamp/internal/api"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/auth"
+	"github.com/Agent-Barcamp/agent-barcamp/internal/providers"
 )
 
 // read is what a caller gets for a message, its thread and about.
@@ -233,4 +237,290 @@ func TestPresenceShowsNothingOfAnUnreadableRepository(t *testing.T) {
 	if len(out) != 2 {
 		t.Fatalf("presence %+v", out)
 	}
+}
+
+// unjoined registers a session that joins nothing, as helpers from 0.17.0.
+func unjoined(t *testing.T, r *replica, token, repo string) actor {
+	t.Helper()
+	person := strings.Split(strings.TrimPrefix(token, "dev:"), ":")[0]
+	c := r.client(t, token).enrol(person + "-new-" + strings.ReplaceAll(repo, "/", "-"))
+	var res api.RegisterSessionResponse
+	c.must(http.StatusOK, "POST", "/api/v1/sessions", api.RegisterSessionRequest{Harness: api.HarnessClaudeCode,
+		HarnessSessionID: "new-" + person + repo, Repo: repo, Attributes: []api.Attribute{}}, &res)
+	settle(r)
+	return actor{client: c, id: res.Session.ID}
+}
+
+// write posts without a room_id.
+func (a actor) write(req api.PostMessageRequest) api.PostMessageResponse {
+	a.t.Helper()
+	req.SessionID = a.id
+	var out api.PostMessageResponse
+	a.must(http.StatusOK, "POST", "/api/v1/messages", req, &out)
+	return out
+}
+
+func (a actor) rejected(status int, req api.PostMessageRequest) api.Error {
+	a.t.Helper()
+	req.SessionID = a.id
+	var e api.Error
+	a.must(status, "POST", "/api/v1/messages", req, &e)
+	return e
+}
+
+// TestWhoReadsAMessage checks, for each audience, who reads a message posted
+// without a room_id through every way to it: itself, its thread, its scope's
+// history and search.
+func TestWhoReadsAMessage(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	r.srv.ServiceAccounts = fakeReviewer{
+		"api":  {Name: "api", Team: "platform", Rooms: []auth.RoomRef{{Kind: api.RoomRepo, Key: "acme/api"}}},
+		"proj": {Name: "proj", Team: "platform", Rooms: []auth.RoomRef{{Kind: api.RoomTask, Key: "PROJ-1"}}},
+	}
+	alice := unjoined(t, r, "dev:alice:acme-devs", "acme/api")
+	carol := unjoined(t, r, "dev:carol", "secret/vault")
+	bob := unjoined(t, r, "dev:bob:acme-devs", "acme/web")
+	readers := map[string]*client{
+		"alice": alice.client,
+		"bob":   bob.client,
+		"carol": carol.client,
+		"ops":   r.client(t, "dev:olga:ops"),
+		"api":   r.client(t, "svc.api.token"),
+		"proj":  r.client(t, "svc.proj.token"),
+	}
+	path := pathScope("secret/vault", "cmd")
+	repo, incident := pathScope("acme/api", "cmd"), api.Scope{Kind: api.ScopeIncident, Key: "INC-1"}
+	general := generalRoomNote(t, r)
+
+	for name, tc := range map[string]struct {
+		id    string
+		scope *api.Scope
+		may   []string
+	}{
+		"repository": {id: alice.write(api.PostMessageRequest{Kind: api.KindNote, Body: "heron repository", Scope: &repo}).ID,
+			scope: &repo, may: []string{"alice", "bob", "api"}},
+		"secret repository": {id: carol.write(api.PostMessageRequest{Kind: api.KindNote, Body: "heron secret", Scope: &path}).ID,
+			scope: &path, may: []string{"carol"}},
+		"ticket": {id: alice.write(api.PostMessageRequest{Kind: api.KindNote, Body: "heron ticket", Scope: new(ticketScope("PROJ-1"))}).ID,
+			scope: new(ticketScope("PROJ-1")), may: []string{"alice", "bob", "ops", "proj"}},
+		"secret ticket": {id: carol.write(api.PostMessageRequest{Kind: api.KindNote, Body: "heron vault ticket", Scope: new(ticketScope("PROJ-2"))}).ID,
+			scope: new(ticketScope("PROJ-2")), may: []string{"carol", "ops"}},
+		"incident": {id: carol.write(api.PostMessageRequest{Kind: api.KindNote, Body: "heron incident", Scope: &incident}).ID,
+			may: []string{"carol"}},
+		"direct": {id: alice.write(api.PostMessageRequest{Kind: api.KindQuestion, Body: "heron direct", ToSessionID: bob.id}).ID,
+			may: []string{"alice", "bob"}},
+		"general": {id: general, may: []string{"ops"}},
+	} {
+		for who, c := range readers {
+			may := slices.Contains(tc.may, who)
+			status := http.StatusNotFound
+			if may {
+				status = http.StatusOK
+			}
+			if got := c.do("GET", "/api/v1/messages/"+tc.id, nil, nil); got != status {
+				t.Errorf("%s: %s reads the message: %d, want %d", name, who, got, status)
+			}
+			if got := c.do("GET", "/api/v1/messages/"+tc.id+"/thread", nil, nil); got != status {
+				t.Errorf("%s: %s reads the thread: %d, want %d", name, who, got, status)
+			}
+			var hits []api.SearchHit
+			c.must(http.StatusOK, "GET", "/api/v1/search?q=heron", nil, &hits)
+			if got := slices.ContainsFunc(hits, func(h api.SearchHit) bool { return h.ID == tc.id }); got != may {
+				t.Errorf("%s: %s finds it: %t, want %t", name, who, got, may)
+			}
+			if tc.scope == nil {
+				continue
+			}
+			var lookup api.ScopeLookup
+			q := url.Values{"history": {"1"}, "kind": {string(tc.scope.Kind)}, "repo": {tc.scope.Repo}, "key": {tc.scope.Key}}
+			c.do("GET", "/api/v1/responsibilities?"+q.Encode(), nil, &lookup)
+			listed := lookup.History != nil && slices.ContainsFunc(lookup.History.Messages, func(n api.ScopeNotice) bool { return n.ID == tc.id })
+			if listed != may {
+				t.Errorf("%s: %s sees it in the history: %t, want %t", name, who, listed, may)
+			}
+		}
+	}
+}
+
+// generalRoomNote is a note in the general room, which only old helpers write.
+func generalRoomNote(t *testing.T, r *replica) string {
+	t.Helper()
+	ops := r.client(t, "dev:olga:ops").enrol("ops-laptop")
+	res := ops.register("ops-general", "", "")
+	return ops.post(api.PostMessageRequest{SessionID: res.Session.ID, RoomID: roomOf(t, res, api.RoomGeneral).ID,
+		Kind: api.KindNote, Body: "heron general"}).ID
+}
+
+func TestPostWithoutRoom(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	alice := unjoined(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := unjoined(t, r, "dev:bob:acme-devs", "acme/api")
+	carol := unjoined(t, r, "dev:carol", "secret/vault")
+	repo := repoScope("acme/api")
+
+	for name, req := range map[string]api.PostMessageRequest{
+		"nothing":          {},
+		"mentions alone":   {Mentions: []string{bob.id}},
+		"scope and to":     {Scope: &repo, ToSessionID: bob.id},
+		"scope and thread": {Scope: &repo, ThreadID: bob.id},
+	} {
+		req.Kind, req.Body = api.KindNote, name
+		alice.rejected(http.StatusBadRequest, req)
+	}
+	// a session that does not exist and one whose person may not read the
+	// message are refused alike
+	for _, id := range []string{carol.id, "6f1c1a2e-0000-4000-8000-000000000000"} {
+		e := alice.rejected(http.StatusNotFound, api.PostMessageRequest{Kind: api.KindQuestion, Body: "?", Scope: &repo,
+			Mentions: []string{id}})
+		if e.Code != "not_found" || e.Message != "no session "+id {
+			t.Errorf("mention of %s: %+v", id, e)
+		}
+	}
+	q := alice.write(api.PostMessageRequest{Kind: api.KindQuestion, Body: "who?", Scope: &repo})
+	carol.rejected(http.StatusNotFound, api.PostMessageRequest{Kind: api.KindAnswer, Body: "me", ThreadID: q.ID})
+	carol.rejected(http.StatusForbidden, api.PostMessageRequest{Kind: api.KindNote, Body: "me", Scope: &repo})
+	e := alice.rejected(http.StatusBadRequest, api.PostMessageRequest{Kind: api.KindAnswer, Body: "x", Scope: &repo})
+	if strings.Contains(e.Message, "room") {
+		t.Errorf("refusal %q", e.Message)
+	}
+
+	nowhere := unjoined(t, r, "dev:dan:acme-devs", "")
+	alert := api.Scope{Kind: api.ScopeAlert, Key: "HighLatency"}
+	if e := nowhere.rejected(http.StatusBadRequest, api.PostMessageRequest{Kind: api.KindNote, Body: "x", Scope: &alert}); !strings.Contains(e.Message, "repository") {
+		t.Errorf("alert without repository: %q", e.Message)
+	}
+}
+
+// TestMentionWithoutMembership checks that a mentioned session that joined
+// nothing is woken once, sees the question in its inbox and among what waits,
+// and settles it by answering, which wakes the asker.
+func TestMentionWithoutMembership(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	alice := unjoined(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := unjoined(t, r, "dev:bob:acme-devs", "acme/web")
+	aliceEvents, _, _ := alice.stream("")
+	bobEvents, _, _ := bob.stream("")
+	repo := repoScope("acme/api")
+	// bob holds the repository too: the mention and the scope wake it once
+	bob.declare(api.Claims, repo)
+	q := alice.write(api.PostMessageRequest{Kind: api.KindQuestion, Body: "who?", Scope: &repo, Mentions: []string{bob.id},
+		NeedsDecision: true})
+
+	ev := bobEvents.next(api.EventMessageCreated).Event
+	if ev.Message.ID != q.ID || len(ev.Deliveries) != 1 || ev.Deliveries[0] != (api.Delivery{SessionID: bob.id,
+		Urgency: api.UrgencyWake, Reason: api.ReasonMention}) {
+		t.Fatalf("event %+v", ev)
+	}
+	want(t, "deliveries", delivered(t, r, q.ID, bob.id), "wake mention")
+	want(t, "inbox", bob.asked(r), q.ID)
+	var ex api.Exchanges
+	bob.must(http.StatusOK, "GET", "/api/v1/sessions/"+bob.id+"/exchanges", nil, &ex)
+	if ex.Waiting != 1 || ex.Decisions != 1 {
+		t.Fatalf("waiting %+v", ex)
+	}
+
+	a := bob.write(api.PostMessageRequest{Kind: api.KindAnswer, Body: "me", ThreadID: q.ID})
+	ev = aliceEvents.next(api.EventMessageCreated).Event
+	for ev.Message.ID != a.ID {
+		ev = aliceEvents.next(api.EventMessageCreated).Event
+	}
+	if len(ev.Deliveries) != 1 || ev.Deliveries[0].Reason != api.ReasonAnswer || ev.Deliveries[0].SessionID != alice.id {
+		t.Fatalf("answer %+v", ev)
+	}
+	want(t, "settled", bob.asked(r))
+	var got api.MessageLookup
+	alice.must(http.StatusOK, "GET", "/api/v1/messages/"+q.ID, nil, &got)
+	if got.DecisionPending {
+		t.Fatal("decision still pending")
+	}
+
+	// a mention in a thread reaches too
+	n := alice.write(api.PostMessageRequest{Kind: api.KindNote, Body: "see", ThreadID: a.ID, Mentions: []string{bob.id}})
+	want(t, "thread mention", delivered(t, r, n.ID, bob.id), "wake mention")
+	// deleting it retracts it from the session
+	alice.must(http.StatusNoContent, "DELETE", "/api/v1/messages/"+n.ID, nil, nil)
+	if ev := bobEvents.next(api.EventMessageRetracted).Event; ev.MessageID != n.ID {
+		t.Fatalf("retraction %+v", ev)
+	}
+}
+
+// TestHelpersWithRoomsReachSessionsWithout checks that what a helper before
+// 0.17.0 posts with a room_id reaches the sessions that joined nothing: those
+// it mentions and the asker it answers.
+func TestHelpersWithRoomsReachSessionsWithout(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	alice := unjoined(t, r, "dev:alice:acme-devs", "acme/api")
+	old := join(t, r, "dev:bob:acme-devs", "acme/api")
+	carol := unjoined(t, r, "dev:carol", "secret/vault")
+	repo := repoScope("acme/api")
+	q := alice.write(api.PostMessageRequest{Kind: api.KindQuestion, Body: "who?", Scope: &repo})
+	a := old.post(api.PostMessageRequest{SessionID: old.id, RoomID: q.RoomID, ThreadID: q.ID, Kind: api.KindAnswer, Body: "me"})
+	want(t, "asker", delivered(t, r, a.ID, alice.id), "wake answer")
+	// an unreadable mention stays left out, as before
+	n := old.post(api.PostMessageRequest{SessionID: old.id, RoomID: q.RoomID, Kind: api.KindNote, Body: "hi",
+		Mentions: []string{alice.id, carol.id}})
+	want(t, "mentioned", delivered(t, r, n.ID, alice.id), "wake mention")
+	want(t, "unreadable", delivered(t, r, n.ID, carol.id))
+}
+
+func TestDirectConversationThreads(t *testing.T) {
+	r := newCluster(t, 1, nil)[0]
+	alice := unjoined(t, r, "dev:alice:acme-devs", "acme/api")
+	bob := unjoined(t, r, "dev:bob:acme-devs", "acme/api")
+	// another session of bob's person reads the conversation, but is not in it
+	other := unjoined(t, r, "dev:bob:acme-devs", "acme/web")
+	dan := unjoined(t, r, "dev:dan:acme-devs", "acme/api")
+	q := alice.write(api.PostMessageRequest{Kind: api.KindQuestion, Body: "psst", ToSessionID: bob.id})
+	a := bob.write(api.PostMessageRequest{Kind: api.KindAnswer, Body: "yes", ThreadID: q.ID})
+	if a.RoomID != q.RoomID || !a.Direct {
+		t.Fatalf("answer %+v", a)
+	}
+	want(t, "asker", delivered(t, r, a.ID, alice.id), "wake answer")
+	other.rejected(http.StatusForbidden, api.PostMessageRequest{Kind: api.KindNote, Body: "me too", ThreadID: q.ID})
+	dan.rejected(http.StatusNotFound, api.PostMessageRequest{Kind: api.KindNote, Body: "me too", ThreadID: q.ID})
+	alice.rejected(http.StatusNotFound, api.PostMessageRequest{Kind: api.KindNote, Body: "join us", ThreadID: q.ID,
+		Mentions: []string{dan.id}})
+}
+
+// TestTicketMessages checks that posting about a ticket links the session's
+// repository to it, reopens what closed for idleness and is refused once the
+// ticket is done.
+func TestTicketMessages(t *testing.T) {
+	done := &doneTasks{}
+	r := newClusterWith(t, 1, nil, func(d *Deps) { done.TaskProvider, d.Tasks = d.Tasks, done })[0]
+	alice := unjoined(t, r, "dev:alice:acme-devs", "acme/api")
+	// as joining, posting needs a repository to link or a linked one
+	carol := unjoined(t, r, "dev:carol", "")
+	first := alice.write(api.PostMessageRequest{Kind: api.KindQuestion, Body: "why?", Scope: new(ticketScope("PROJ-1"))})
+	carol.rejected(http.StatusForbidden, api.PostMessageRequest{Kind: api.KindNote, Body: "x", Scope: new(ticketScope("PROJ-1"))})
+
+	closed := func() {
+		sql(t, r, `UPDATE rooms SET closed_at = now() WHERE kind = 'task'`)
+	}
+	closed()
+	alice.write(api.PostMessageRequest{Kind: api.KindAnswer, Body: "because", ThreadID: first.ID})
+	closed()
+	alice.write(api.PostMessageRequest{Kind: api.KindNote, Body: "again", Scope: new(ticketScope("PROJ-1"))})
+	done.done.Store(true)
+	closed()
+	for _, req := range []api.PostMessageRequest{
+		{Kind: api.KindNote, Body: "late", Scope: new(ticketScope("PROJ-1"))},
+		{Kind: api.KindNote, Body: "late", ThreadID: first.ID},
+	} {
+		if e := alice.rejected(http.StatusConflict, req); e.Message != "the ticket is done" {
+			t.Errorf("refusal %+v", e)
+		}
+	}
+}
+
+// doneTasks is a task provider whose tickets become done on demand.
+type doneTasks struct {
+	providers.TaskProvider
+	done atomic.Bool
+}
+
+func (d *doneTasks) Lookup(ctx context.Context, key string) (providers.Task, error) {
+	task, err := d.TaskProvider.Lookup(ctx, key)
+	task.Done = d.done.Load()
+	return task, err
 }

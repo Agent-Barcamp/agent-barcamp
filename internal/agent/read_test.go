@@ -77,3 +77,26 @@ func TestThreadAndPresenceAreForwarded(t *testing.T) {
 		t.Fatalf("presence %+v", online)
 	}
 }
+
+// The fake takes posts without room_id, as the server does: about a scope,
+// and as a reply in a thread.
+func TestPostsWithoutRoomAreForwarded(t *testing.T) {
+	srv := fake.New(t)
+	h := startHelper(t, srv, nil)
+	reg := h.register(t, api.HelperRegisterRequest{Harness: api.HarnessClaudeCode, HarnessSessionID: "c8"})
+	post := func(req api.PostMessageRequest) api.Message {
+		t.Helper()
+		req.SessionID, req.Body = reg.Session.ID, "x"
+		var m api.Message
+		if err := h.local.Do(context.Background(), "POST", "/v1/messages", req, &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	scope := api.Scope{Kind: api.ScopePath, Repo: "acme/api", Key: "cmd"}
+	q := post(api.PostMessageRequest{Kind: api.KindQuestion, Scope: &scope})
+	a := post(api.PostMessageRequest{Kind: api.KindAnswer, ThreadID: q.ID})
+	if a.RoomID != q.RoomID || a.About == nil || *a.About != scope || a.Scope != nil || a.Direct {
+		t.Fatalf("question %+v, answer %+v", q, a)
+	}
+}

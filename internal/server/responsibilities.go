@@ -1068,17 +1068,10 @@ func (p *scopeReader) resolve(list []store.Responsibility, members []store.Sessi
 	return out, nil
 }
 
-// addressScope adds a scope to a post: whether it is pinned, and how it is
-// resolved inside the post's transaction. The returned reach is filled by
-// the resolution. It answers the request itself when it returns false.
-func (s *Server) addressScope(w http.ResponseWriter, r *http.Request, id auth.Identity, room store.Room,
-	post *store.NewMessage, linked string, sc api.Scope) (*api.ScopeReach, bool) {
+// postedScope checks and resolves the scope a session posts about, from the
+// repository linked. It answers the request itself when it returns false.
+func (s *Server) postedScope(w http.ResponseWriter, r *http.Request, rd *reader, linked string, sc api.Scope) (*api.Scope, bool) {
 	ctx := r.Context()
-	if room.Kind == api.RoomDirect {
-		writeError(w, http.StatusBadRequest, "bad_request", "scope is for a question, warning or note posted to a room")
-		return nil, false
-	}
-	rd := s.reader(ctx, id)
 	if sc.Kind.InRepo() {
 		ok, err := rd.repo(sc.Repo)
 		if err != nil {
@@ -1106,6 +1099,15 @@ func (s *Server) addressScope(w http.ResponseWriter, r *http.Request, id auth.Id
 		writeError(w, no.status, no.code, no.reason)
 		return nil, false
 	}
+	return &sc, true
+}
+
+// addressScope adds a resolved scope to a post: whether it is pinned, and how
+// it is resolved inside the post's transaction. The returned reach is filled
+// by the resolution. It answers the request itself when it returns false.
+func (s *Server) addressScope(w http.ResponseWriter, r *http.Request, rd *reader, room store.Room,
+	post *store.NewMessage, sc api.Scope) (*api.ScopeReach, bool) {
+	ctx := r.Context()
 	p := s.scopeReader(rd, room, post.Kind, post.Author.SessionID, sc)
 	post.Scope, post.Resolve = &sc, p.resolve
 	if post.Kind == api.KindNote || post.Kind == api.KindWarning {

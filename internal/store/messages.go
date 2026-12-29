@@ -35,6 +35,9 @@ type NewMessage struct {
 	// Resolve, with Scope, decides whom the scope reaches, among the
 	// responsibilities covering it as the transaction of the post sees them.
 	Resolve func(list []Responsibility, members []Session) ([]api.Delivery, error)
+	// Also are sessions that the delivery rules consider besides the room's
+	// members, such as those it mentions that did not join.
+	Also []string
 }
 
 // Message is a stored message.
@@ -124,8 +127,8 @@ func scanMessage(row pgx.Row) (Message, error) {
 	return r.message(), nil
 }
 
-// DeliveryFunc decides which member sessions of a room get a new message
-// pushed, and how urgently.
+// DeliveryFunc decides which of a room's member sessions, and of the others
+// a message is for, get it pushed, and how urgently.
 type DeliveryFunc func(room Room, members []Session, msg Message) []api.Delivery
 
 // PostMessage stores a message, its deliveries and its message.created
@@ -188,7 +191,14 @@ func (s *Store) PostMessage(ctx context.Context, n NewMessage, deliver DeliveryF
 		if err != nil {
 			return err
 		}
-		deliveries := deliver(room, members, out)
+		others, err := collectSessions(tx.Query(ctx, `SELECT `+sessionColumns+sessionFrom+`
+			WHERE s.id = ANY($1::uuid[]) AND s.ended_at IS NULL
+				AND NOT EXISTS (SELECT FROM memberships m WHERE m.room_id = $2 AND m.session_id = s.id)`,
+			nonNil(n.Also), n.RoomID))
+		if err != nil {
+			return err
+		}
+		deliveries := deliver(room, append(slices.Clip(members), others...), out)
 		// the sessions the scope reaches need not be members of the room
 		var scoped []string
 		if n.Scope != nil && n.Resolve != nil {
@@ -226,8 +236,13 @@ func (s *Store) PostMessage(ctx context.Context, n NewMessage, deliver DeliveryF
 				return err
 			}
 		}
+		// whom it reaches gets the event, member of the room or not
+		reached := make([]string, len(deliveries))
+		for i, d := range deliveries {
+			reached[i] = d.SessionID
+		}
 		seq, err := s.insertEvent(ctx, tx, api.Event{Type: api.EventMessageCreated, Message: &out.Message, RoomID: n.RoomID},
-			eventRef{RoomID: n.RoomID, MessageID: id, Sessions: scoped})
+			eventRef{RoomID: n.RoomID, MessageID: id, Sessions: reached})
 		if err != nil {
 			return err
 		}

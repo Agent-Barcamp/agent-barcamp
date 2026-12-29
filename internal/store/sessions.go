@@ -137,6 +137,10 @@ func (s *Store) PresentSessions(ctx context.Context, ids []string, repo string, 
 			AND s.ended_at IS NULL AND s.last_seen_at >= $3 AND NOT s.private
 			AND NOT EXISTS (SELECT 1 FROM preferences p WHERE p.person = s.person AND NOT p.chat)
 		ORDER BY s.started_at`, nonNil(ids), repo, since)
+	return collectSessions(rows, err)
+}
+
+func collectSessions(rows pgx.Rows, err error) ([]Session, error) {
 	if err != nil {
 		return nil, err
 	}
